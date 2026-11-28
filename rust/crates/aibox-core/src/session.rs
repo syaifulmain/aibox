@@ -898,6 +898,33 @@ pub fn redact_session_main(log_path: &str, sessions_dir: &str) -> i32 {
     0
 }
 
+/// Normalizes a session recording override (`"on"`/`"off"`/`"inherit"`).
+pub fn normalize_session_record_override(raw_mode: &str) -> &'static str {
+    match raw_mode.trim().to_ascii_lowercase().as_str() {
+        "on" | "true" | "1" => "true",
+        "off" | "false" | "0" => "false",
+        _ => "inherit",
+    }
+}
+
+/// Builds the shell script to set or unset `user.aibox.record` on an environment.
+pub fn build_set_session_recording_script(environment_name: &str, normalized_mode: &str) -> String {
+    let quoted_name = shell_quote(environment_name);
+    if normalized_mode == "inherit" {
+        format!(
+            "set -euo pipefail\necho '@@STAGE:50:Updating session recording setting...'\n\
+             incus config unset {quoted_name} user.aibox.record >/dev/null 2>&1 || true\n\
+             echo '@@STAGE:100:Session recording updated.'"
+        )
+    } else {
+        format!(
+            "set -euo pipefail\necho '@@STAGE:50:Updating session recording setting...'\n\
+             incus config set {quoted_name} user.aibox.record={normalized_mode}\n\
+             echo '@@STAGE:100:Session recording updated.'"
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

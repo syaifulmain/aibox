@@ -991,8 +991,9 @@ impl qobject::Backend {
         if self.demo_mode {
             return;
         }
+        const IDLE_SAMPLE_RETENTION_MS: i64 = 25 * 60 * 60 * 1000;
         let now_ms = now_epoch_millis();
-        let cutoff_ms = now_ms - 25 * 60 * 60 * 1000;
+        let cutoff_ms = now_ms - IDLE_SAMPLE_RETENTION_MS;
         let busy = *self.busy();
         let active_task_env = if busy {
             read_task_meta(Path::new(&self.engine.paths.state_dir))

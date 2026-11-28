@@ -63,6 +63,11 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### Stage 7 Code Standardization — `session`, `history`, `task`, `engine`, & `cli` (`aibox-core`, `aibox-app`)
+
+- **Moved session recording script out of `qt_backend_sessions.rs`**: Added `normalize_session_record_override` and `build_set_session_recording_script` to `aibox-core::session` and removed inline `user.aibox.record` shell construction from the Qt bridge.
+- **Cleaned up `cli/commands/manifest.rs` & `qt_backend_task.rs`**: Extracted `resolve_manifest_launch_params` from `run_up` for single-level flow readability and replaced the magic 25-hour idle sample retention literal with `IDLE_SAMPLE_RETENTION_MS`.
+
 ### Stage 6 Code Standardization — `snapshot`, `workspace`, & `backup` (`aibox-core`, `aibox-app`)
 
 - **Removed the remaining `#[allow(clippy::too_many_arguments)]` in `aibox-core`**: Introduced `AutoSnapshotRequest` + `MIN_AUTO_SNAPSHOT_INTERVAL_SECS` (`snapshot/auto.rs`), `AddExtraMountRequest` (`workspace/mounts.rs`), and `ExportAndWipeSpec` (`backup/scripts.rs`).

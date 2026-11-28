@@ -14,6 +14,50 @@ use crate::provision::create::{
 use crate::provision::ResourceQuotasSpec;
 use crate::util::paths::{cache_base_path, workspace_path_for};
 
+struct ManifestLaunchParams {
+    local_alias: String,
+    remote_image: String,
+    host_workspace_path: String,
+    cache_base_path: String,
+    is_vm: bool,
+    profile_flags: &'static str,
+}
+
+fn resolve_manifest_launch_params(
+    engine: &Engine,
+    manifest: &crate::config::manifest::EnvManifest,
+) -> ManifestLaunchParams {
+    let os_entry = engine
+        .config
+        .os_catalog
+        .iter()
+        .find(|entry| entry.id == manifest.os || entry.name.eq_ignore_ascii_case(&manifest.os));
+    let local_alias = os_entry
+        .map(|entry| format!("aibox-{}", entry.id))
+        .unwrap_or_else(|| format!("aibox-{}", manifest.os));
+    let remote_image = os_entry
+        .map(|entry| format!("images:{}", entry.alias))
+        .unwrap_or_else(|| format!("images:{}", manifest.os));
+    let host_workspace_path = workspace_path_for(&engine.paths.workspace_base, &[], &manifest.name);
+    let cache_base_path = cache_base_path(&engine.paths.os_storage_path, &manifest.os);
+    let is_vm = manifest.preset.eq_ignore_ascii_case("vm");
+    let profile_flags = if is_vm {
+        "--vm"
+    } else if manifest.preset.eq_ignore_ascii_case("gui") {
+        "-p default -p ai-gui"
+    } else {
+        "-p default"
+    };
+    ManifestLaunchParams {
+        local_alias,
+        remote_image,
+        host_workspace_path,
+        cache_base_path,
+        is_vm,
+        profile_flags,
+    }
+}
+
 pub fn run_export_config(
     engine: &mut Engine,
     parsed: &ParsedArgs,
@@ -101,35 +145,15 @@ pub fn run_up(
         );
     }
 
-    let os_entry = engine
-        .config
-        .os_catalog
-        .iter()
-        .find(|o| o.id == manifest.os || o.name.eq_ignore_ascii_case(&manifest.os));
-    let local_alias = os_entry
-        .map(|o| format!("aibox-{}", o.id))
-        .unwrap_or_else(|| format!("aibox-{}", manifest.os));
-    let remote_image = os_entry
-        .map(|o| format!("images:{}", o.alias))
-        .unwrap_or_else(|| format!("images:{}", manifest.os));
-    let ws = workspace_path_for(&engine.paths.workspace_base, &[], &manifest.name);
-    let cache_base = cache_base_path(&engine.paths.os_storage_path, &manifest.os);
-    let is_vm = manifest.preset.eq_ignore_ascii_case("vm");
-    let profile_flags = if is_vm {
-        "--vm"
-    } else if manifest.preset.eq_ignore_ascii_case("gui") {
-        "-p default -p ai-gui"
-    } else {
-        "-p default"
-    };
+    let launch = resolve_manifest_launch_params(engine, &manifest);
 
     let create_script = build_create_environment_script(&CreateScriptSpec {
         environment_name: &manifest.name,
-        local_alias: &local_alias,
-        remote_image: &remote_image,
-        host_workspace_path: &ws,
-        cache_base_path: &cache_base,
-        profile_flags,
+        local_alias: &launch.local_alias,
+        remote_image: &launch.remote_image,
+        host_workspace_path: &launch.host_workspace_path,
+        cache_base_path: &launch.cache_base_path,
+        profile_flags: launch.profile_flags,
         quotas: ResourceQuotasSpec {
             cpu_cores: manifest.cpu,
             ram_limit_spec: &manifest.memory,
@@ -139,7 +163,7 @@ pub fn run_up(
             swap_limit: &manifest.swap,
         },
         has_x11: manifest.desktop,
-        is_vm,
+        is_vm: launch.is_vm,
         display_bridge: DisplayBridgeSetup::LegacyX11Socket,
         user_setup_snippet: "",
     });
