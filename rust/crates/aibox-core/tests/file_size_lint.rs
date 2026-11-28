@@ -5,10 +5,7 @@ const MAX_LINES: usize = 1500;
 
 /// Legacy files tracked for splitting in their own module maintenance plans.
 /// They are capped near their current size so they cannot grow further.
-const LEGACY_ALLOWLIST: &[(&str, usize)] = &[
-    // TODO(app-backend): split qt_backend.rs below 1500 lines.
-    ("rust/crates/aibox-app/src/qt_backend.rs", 1650),
-];
+const LEGACY_ALLOWLIST: &[(&str, usize)] = &[];
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))

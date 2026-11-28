@@ -39,7 +39,8 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 | [rust/crates/aibox-app/src/main.rs](rust/crates/aibox-app/src/main.rs) & [lib.rs](rust/crates/aibox-app/src/lib.rs) | Source (Rust) | Process entry point dispatching `--redact-session` and headless CLI in Rust, and calling `aibox_gui_main` for the QML GUI. |
 | [rust/crates/aibox-app/src/qt_backend*.rs](rust/crates/aibox-app/src/qt_backend.rs) | Source (Rust) | `cxx-qt` `Backend` QObject wrapping `Engine` and GUI state, split by feature module (`config`, `secrets`, `snapshot`, `workspace`, `network`, `backup`, `health`, `provision`, `sessions`, `task`). |
 | [rust/crates/aibox-app/src/qt_theme.rs](rust/crates/aibox-app/src/qt_theme.rs), [qt_translator.rs](rust/crates/aibox-app/src/qt_translator.rs) & [qt_watcher.rs](rust/crates/aibox-app/src/qt_watcher.rs) | Source (Rust) | `cxx-qt` `Theme` and `TranslatorState` QObjects backed by a shared debounced directory watcher (`notify`) and Hyprland rounding query. |
-| [rust/crates/aibox-app/src/variant.rs](rust/crates/aibox-app/src/variant.rs) | Source (Rust) | `serde_json::Value` to `QVariant` / `QVariantList` / `QVariantMap` / `QStringList` converters. |
+| [rust/crates/aibox-app/src/qt_convert.rs](rust/crates/aibox-app/src/qt_convert.rs) | Source (Rust) | `serde_json::Value` to `QVariant` / `QVariantList` / `QVariantMap` / `QStringList` converters. |
+| [rust/crates/aibox-app/src/qt_backend_runtime.rs](rust/crates/aibox-app/src/qt_backend_runtime.rs) | Source (Rust) | `Backend` QObject lifecycle, runtime catalog, demo state, and UI/path helpers. |
 | [rust/crates/aibox-app/cpp/main.cpp](rust/crates/aibox-app/cpp/main.cpp) | Source (C++) | QML GUI entry point (`aibox_gui_main`) setting up `QGuiApplication` + `QQmlApplicationEngine`. |
 | [rust/crates/aibox-app/cpp/shim/](rust/crates/aibox-app/cpp/shim) | Source (C++) | Tiny C++ shims (`translator_shim.{h,cpp}`, `clipboard_shim.{h,cpp}`, `qml_helpers.{h,cpp}`, `test_helpers.{h,cpp}`). |
 | [rust/crates/aibox-app/tests/](rust/crates/aibox-app/tests) | Integration Tests | Offscreen Qt/QML integration tests (`backend_qobject.rs` for QObject/signal/async tests, `qml_smoke.rs` loading `qrc:/Main.qml`, all settings sections, and all dialogs with zero-warning enforcement, `qml_color_lint.rs` enforcing zero hardcoded colors or legacy tokens in `src/qml/`, and `theme_matrix.rs` for ignored offscreen screenshot matrix generation). |
@@ -62,6 +63,11 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 ---
 
 ## 3. Changelog
+
+### Stage 8 Code Standardization — `theme`, `i18n`, `aibox-app`, & QML (`aibox-app`, `aibox-core`, `CATALOG.md`)
+
+- **Split `qt_backend.rs` below 1500 lines**: Extracted `impl cxx_qt::Initialize for qobject::Backend` and `Backend` runtime/lifecycle/UI helpers into `rust/crates/aibox-app/src/qt_backend_runtime.rs` (bringing `qt_backend.rs` under 1300 lines), cleaned up local abbreviations (`idx`, `msg`, `tmpl`, `name_s`) and `STATUS_CLEAR_DELAY_MS`, and removed the `LEGACY_ALLOWLIST` entry from `rust/crates/aibox-core/tests/file_size_lint.rs`.
+- **Updated `CATALOG.md` inventory**: Replaced the stale `variant.rs` reference with `rust/crates/aibox-app/src/qt_convert.rs` and added `rust/crates/aibox-app/src/qt_backend_runtime.rs`.
 
 ### Stage 7 Code Standardization — `session`, `history`, `task`, `engine`, & `cli` (`aibox-core`, `aibox-app`)
 

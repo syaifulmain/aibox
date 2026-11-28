@@ -11,6 +11,7 @@ mod qt_backend_health;
 mod qt_backend_network;
 mod qt_backend_provision;
 mod qt_backend_refresh;
+mod qt_backend_runtime;
 mod qt_backend_secrets;
 mod qt_backend_sessions;
 mod qt_backend_snapshot;
