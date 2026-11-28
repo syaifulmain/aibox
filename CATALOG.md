@@ -36,6 +36,7 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 | [rust/Cargo.toml](rust/Cargo.toml) | Workspace | Cargo workspace (`aibox-core`, `aibox-app`), version `0.3.0`. |
 | [rust/crates/aibox-core/src/](rust/crates/aibox-core/src) | Source (Rust) | Pure Rust application core: `util`, `config`, `theme`, `i18n`, `secrets`, `session`, `history`, `snapshot`, `workspace`, `network`, `display`, `backup`, `health`, `provision`, `incus`, `task`, `engine`, and headless `cli`. |
 | [rust/crates/aibox-core/tests/golden/](rust/crates/aibox-core/tests/golden) | Golden Fixtures | Committed `.jsonl` parity fixtures replayed by `aibox-core` `golden.rs`. |
+| [rust/crates/aibox-core/tests/](rust/crates/aibox-core/tests) | Integration Tests | `script_syntax.rs` parses every generated shell script with `bash -n`, `i18n_catalog_lint.rs` checks QML `qsTr` parity with `en.json`, `file_size_lint.rs` enforces the 1500-line ceiling, and `theme_palette_golden.rs` snapshots the theme palette. Shared helpers live in `tests/common/mod.rs`. |
 | [rust/crates/aibox-app/src/main.rs](rust/crates/aibox-app/src/main.rs) & [lib.rs](rust/crates/aibox-app/src/lib.rs) | Source (Rust) | Process entry point dispatching `--redact-session` and headless CLI in Rust, and calling `aibox_gui_main` for the QML GUI. |
 | [rust/crates/aibox-app/src/qt_backend*.rs](rust/crates/aibox-app/src/qt_backend.rs) | Source (Rust) | `cxx-qt` `Backend` QObject wrapping `Engine` and GUI state, split by feature module (`config`, `secrets`, `snapshot`, `workspace`, `network`, `backup`, `health`, `provision`, `sessions`, `task`). |
 | [rust/crates/aibox-app/src/qt_theme.rs](rust/crates/aibox-app/src/qt_theme.rs), [qt_translator.rs](rust/crates/aibox-app/src/qt_translator.rs) & [qt_watcher.rs](rust/crates/aibox-app/src/qt_watcher.rs) | Source (Rust) | `cxx-qt` `Theme` and `TranslatorState` QObjects backed by a shared debounced directory watcher (`notify`) and Hyprland rounding query. |
@@ -63,6 +64,14 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 ---
 
 ## 3. Changelog
+
+### Shell Script Syntax Lint (`rust/crates/aibox-core/tests/script_syntax.rs`, `tests/common/mod.rs`)
+
+- **Every generated script is parsed by `bash -n`**: New `script_syntax` integration test replays all 78 non-empty golden rows whose `fn` ends in `Script`, `Snippet`, or `ScriptText` and parses each one with `bash -n`, matching the `/bin/bash -c` execution path. Golden replay alone could not catch a quoting bug once the fixture was regenerated.
+- **Full scripts vs fragments**: Outputs containing `set -euo pipefail` or starting with a shebang are parsed as standalone programs; everything else is wrapped in a function so `return`, `exit`, and `local` stay valid. Fragments are additionally re-checked inside `build_task_script_wrapper`, and all full scripts are checked through the same wrapper.
+- **Detached launch one-liner**: `build_detached_launch_command` output is parsed with `bash -n -c` using a state path that contains a quote and a space.
+- **Negative guard**: `checker_rejects_broken_scripts` proves the checker fails on `if then`, on broken fragments, on a broken task wrapper, and on an unterminated quote; failure messages name the `fn`, `case`, and fixture line.
+- **Shared `TempDir` helper**: `tests/common/mod.rs` gained a PID + timestamp + atomic-counter scratch directory that removes itself on drop, for reuse by later integration tests.
 
 ### Non-Root Default User and Resilient Instance Creation (`src/qml/`, `rust/crates/aibox-core/src/provision/`, `bin/setup-system`, `README.md`)
 

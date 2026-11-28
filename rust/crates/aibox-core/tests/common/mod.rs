@@ -1,12 +1,21 @@
+//! Shared helpers for integration test binaries.
+//!
+//! Each binary compiles its own copy of this module, so helpers a given binary
+//! does not use must not warn.
+#![allow(dead_code)]
+
 use std::env;
 use std::ffi::OsString;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
+static TEMP_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 pub fn golden_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -68,6 +77,38 @@ impl Drop for GoldenEnvGuard {
         } else {
             env::remove_var("TZ");
         }
+    }
+}
+
+/// Per-test scratch directory that removes itself on drop.
+pub struct TempDir(PathBuf);
+
+impl TempDir {
+    /// Names the directory with PID, timestamp, and a process-wide counter so
+    /// parallel test threads and repeated runs never collide.
+    pub fn new(prefix: &str) -> Self {
+        let counter = TEMP_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let path = env::temp_dir().join(format!(
+            "aibox-test-{prefix}-{}-{nanos}-{counter}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path)
+            .unwrap_or_else(|e| panic!("failed to create {}: {e}", path.display()));
+        Self(path)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
