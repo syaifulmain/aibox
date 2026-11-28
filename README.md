@@ -163,6 +163,19 @@ QT_QPA_PLATFORM=offscreen cargo test --manifest-path rust/Cargo.toml \
   -p aibox-core --release --locked --test e2e_lifecycle -- --nocapture --test-threads=1
 ```
 
+The cross-process task lock has its own harness-less binary,
+`rust/crates/aibox-core/tests/task_lock_concurrency.rs`. It re-executes itself
+with `AIBOX_LOCK_CHILD_DIR` so eight real processes race on one `task.flock`,
+then checks stale and reused PIDs, crash recovery, live-PID reattach, and the
+release contract. Helpers park on a readiness/`go` barrier and are polled with
+10 ms deadlines, so the run is deterministic, finishes in under a second, and
+needs no Incus daemon, btrfs, network, or desktop session:
+
+```bash
+QT_QPA_PLATFORM=offscreen cargo test --manifest-path rust/Cargo.toml \
+  -p aibox-core --release --locked --test task_lock_concurrency -- --nocapture
+```
+
 Source layout:
 
 - `rust/crates/aibox-core/` holds the pure Rust core (config, secrets,
