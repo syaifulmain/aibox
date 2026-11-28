@@ -64,6 +64,10 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### Host Shutdown and Boot Behaviour (`bin/setup-system`, `README.md`)
+
+- **Stop everything on shutdown, start only Start-on-Boot environments**: `bin/setup-system` now sets `boot.autostart=false`, `boot.host_shutdown_action=stop`, and `boot.host_shutdown_timeout=60` on the `ai-gui` profile, so Incus no longer restores previously running environments after a reboot. Environments with `boot.autostart=true` still start automatically.
+
 ### Performance Maintenance, Optimization, & Bug Fixes (`aibox-core`, `aibox-app`, `src/qml/`, `src/i18n/`)
 
 - **Security & subprocess hardening (`secrets/redact.rs`, `secrets/inject.rs`, `task/progress.rs`, `process.rs`)**: Fixed Aho-Corasick dictionary-suffix walking so overlapping prefixes never leak shorter suffix secrets; switched `wait_child_with_timeout` to `WNOWAIT` so PIDs cannot be recycled before `SIGKILL`; wrote redacted temp logs with `0600` permissions; spawned timed `SystemRunner` commands in their own process group (`SIGKILL` on `-pid`) with a zero-thread fast path for untimed commands; and reused `SecretRedactor` across streaming chunks while skipping ANSI regex on plain lines.

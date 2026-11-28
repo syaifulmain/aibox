@@ -80,6 +80,9 @@ if ! sudo incus profile show ai-gui >/dev/null 2>&1; then
     sudo incus profile create ai-gui
 fi
 sudo incus profile set ai-gui security.nesting=true
+# Stop every environment on host shutdown and never restore the last running
+# state at boot; only environments with boot.autostart=true start on their own.
+sudo incus profile set ai-gui boot.autostart=false boot.host_shutdown_action=stop boot.host_shutdown_timeout=60
 sudo incus profile device remove ai-gui gpu >/dev/null 2>&1 || true
 sudo incus profile device add ai-gui gpu gpu mode=0666
 sudo incus profile device remove ai-gui kvm >/dev/null 2>&1 || true
