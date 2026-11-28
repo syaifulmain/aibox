@@ -30,6 +30,7 @@ use aibox_core::workspace::file_access::{
 };
 use aibox_core::workspace::mounts::{
     prepare_add_extra_mount, remove_extra_mount_script, validate_extra_mount_path,
+    AddExtraMountRequest,
 };
 use aibox_core::workspace::paste::{
     pasted_image_container_path, prepare_pasted_image_path, prune_stale_pasted_images,
@@ -327,18 +328,21 @@ impl qobject::Backend {
             })
             .unwrap_or_default();
 
-        let prepared = match prepare_add_extra_mount(
-            &name_s,
-            *self.busy(),
-            &host_path.to_string(),
-            &mount_name.to_string(),
-            read_only,
-            confirm_read_write,
-            &forbidden,
-            env.is_some(),
-            &existing_mounts,
-        ) {
-            Ok(p) => p,
+        let environment_name = name.to_string();
+        let host_path_text = host_path.to_string();
+        let mount_name_text = mount_name.to_string();
+        let prepared = match prepare_add_extra_mount(&AddExtraMountRequest {
+            environment_name: &environment_name,
+            is_busy: *self.busy(),
+            host_path: &host_path_text,
+            mount_name: &mount_name_text,
+            is_read_only: read_only,
+            has_confirmed_read_write: confirm_read_write,
+            forbidden_config_paths: &forbidden,
+            has_existing_environment: env.is_some(),
+            existing_mounts: &existing_mounts,
+        }) {
+            Ok(prepared) => prepared,
             Err(err) => return QString::from(err.as_str()),
         };
         let mode_label = if read_only { "RO" } else { "RW" };
@@ -349,7 +353,7 @@ impl qobject::Backend {
             ),
             &prepared.script,
             "",
-            &name_s,
+            &environment_name,
         );
         QString::default()
     }

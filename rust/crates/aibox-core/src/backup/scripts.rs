@@ -139,39 +139,41 @@ pub fn export_and_wipe_environment_script(
     sessions_env_dir: &str,
     environment_secrets_path: &str,
 ) -> String {
-    export_and_wipe_environment_script_with_options(
-        name,
+    export_and_wipe_environment_script_with_options(&ExportAndWipeSpec {
+        environment_name: name,
         backup_file,
         workspace_path,
         workspace_archive_file,
-        delete_workspace_files,
+        should_delete_workspace_files: delete_workspace_files,
         sessions_env_dir,
         environment_secrets_path,
-        CompressionCodec::Gzip,
-        false,
-    )
+        compression: CompressionCodec::Gzip,
+        should_write_manifest: false,
+    })
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ExportAndWipeSpec<'a> {
+    pub environment_name: &'a str,
+    pub backup_file: &'a str,
+    pub workspace_path: &'a str,
+    pub workspace_archive_file: &'a str,
+    pub should_delete_workspace_files: bool,
+    pub sessions_env_dir: &'a str,
+    pub environment_secrets_path: &'a str,
+    pub compression: CompressionCodec,
+    pub should_write_manifest: bool,
 }
 
 /// Builds the export-and-wipe shell script with selectable compression and manifest generation.
-#[allow(clippy::too_many_arguments)]
-pub fn export_and_wipe_environment_script_with_options(
-    name: &str,
-    backup_file: &str,
-    workspace_path: &str,
-    workspace_archive_file: &str,
-    delete_workspace_files: bool,
-    sessions_env_dir: &str,
-    environment_secrets_path: &str,
-    compression: CompressionCodec,
-    write_manifest: bool,
-) -> String {
-    let q_backup = shell_quote(backup_file);
+pub fn export_and_wipe_environment_script_with_options(spec: &ExportAndWipeSpec<'_>) -> String {
+    let q_backup = shell_quote(spec.backup_file);
     let mut script = build_export_steps_with_options(
-        name,
-        backup_file,
-        workspace_path,
-        workspace_archive_file,
-        compression,
+        spec.environment_name,
+        spec.backup_file,
+        spec.workspace_path,
+        spec.workspace_archive_file,
+        spec.compression,
         false,
     );
     script.push_str(&format!(
@@ -181,9 +183,9 @@ pub fn export_and_wipe_environment_script_with_options(
          exit 1\n\
          fi\n"
     ));
-    if !workspace_path.trim().is_empty() && !workspace_archive_file.trim().is_empty() {
-        let q_ws = shell_quote(workspace_path);
-        let q_ws_out = shell_quote(workspace_archive_file);
+    if !spec.workspace_path.trim().is_empty() && !spec.workspace_archive_file.trim().is_empty() {
+        let q_ws = shell_quote(spec.workspace_path);
+        let q_ws_out = shell_quote(spec.workspace_archive_file);
         script.push_str(&format!(
             "if [ -d {q_ws} ] && [ ! -s {q_ws_out} ]; then\n    \
              echo 'Export verification failed: workspace archive is missing or empty; aborting wipe.' >&2\n    \
@@ -191,15 +193,15 @@ pub fn export_and_wipe_environment_script_with_options(
              fi\n"
         ));
     }
-    if write_manifest {
-        let q_name = shell_quote(name);
-        let manifest_path = manifest_path_for(backup_file);
+    if spec.should_write_manifest {
+        let q_name = shell_quote(spec.environment_name);
+        let manifest_path = manifest_path_for(spec.backup_file);
         let q_manifest = shell_quote(&manifest_path.to_string_lossy());
-        let q_comp = shell_quote(compression.as_str());
-        let ws_block = if !workspace_path.trim().is_empty()
-            && !workspace_archive_file.trim().is_empty()
+        let q_comp = shell_quote(spec.compression.as_str());
+        let ws_block = if !spec.workspace_path.trim().is_empty()
+            && !spec.workspace_archive_file.trim().is_empty()
         {
-            let q_ws_out = shell_quote(workspace_archive_file);
+            let q_ws_out = shell_quote(spec.workspace_archive_file);
             format!(
                 "WS_JSON=''\n\
                  if [ -f {q_ws_out} ]; then\n    \
@@ -225,11 +227,11 @@ pub fn export_and_wipe_environment_script_with_options(
         ));
     }
     script.push_str(&wipe_environment_script(
-        name,
-        workspace_path,
-        delete_workspace_files,
-        sessions_env_dir,
-        environment_secrets_path,
+        spec.environment_name,
+        spec.workspace_path,
+        spec.should_delete_workspace_files,
+        spec.sessions_env_dir,
+        spec.environment_secrets_path,
     ));
     script
 }

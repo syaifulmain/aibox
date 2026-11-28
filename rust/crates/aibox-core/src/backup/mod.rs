@@ -36,7 +36,7 @@ pub use scripts::{
     build_export_steps, build_export_steps_with_options, export_and_wipe_environment_script,
     export_and_wipe_environment_script_with_options, export_environment_script,
     export_environment_script_with_options, import_environment_script,
-    import_environment_script_with_options,
+    import_environment_script_with_options, ExportAndWipeSpec,
 };
 pub use space::{
     available_disk_bytes, check_export_space, check_export_space_json, directory_size_bytes,

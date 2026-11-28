@@ -36,7 +36,7 @@ use aibox_core::secrets::inject::{
 use aibox_core::session::{
     build_session_wrap_command, prepare_recorded_session_paths, sessions_dir_path,
 };
-use aibox_core::snapshot::auto::decide_auto_snapshot;
+use aibox_core::snapshot::auto::{decide_auto_snapshot, AutoSnapshotRequest};
 use aibox_core::task::files::read_task_meta;
 use aibox_core::task::lock::is_task_lock_active;
 use aibox_core::task::progress::{
@@ -542,18 +542,19 @@ impl qobject::Backend {
             .iter()
             .find(|e| e.name == env_name)
             .and_then(|env| {
-                decide_auto_snapshot(
-                    &env.name,
-                    env.is_template,
-                    env.auto_snapshot_enabled,
-                    &env.snapshots,
-                    &env.workspace_path,
-                    env.workspace_snapshot_enabled,
-                    self.engine.config.auto_snapshot_keep,
-                    None,
-                    now_epoch_secs(),
-                    &now_compact_stamp(),
-                )
+                let now_stamp = now_compact_stamp();
+                decide_auto_snapshot(&AutoSnapshotRequest {
+                    environment_name: &env.name,
+                    is_template: env.is_template,
+                    is_auto_snapshot_enabled: env.auto_snapshot_enabled,
+                    snapshots: &env.snapshots,
+                    workspace_path: &env.workspace_path,
+                    is_workspace_snapshot_enabled: env.workspace_snapshot_enabled,
+                    keep_count: self.engine.config.auto_snapshot_keep,
+                    last_attempt_epoch: None,
+                    now_epoch: now_epoch_secs(),
+                    now_local_stamp: &now_stamp,
+                })
             })
             .unwrap_or_default()
     }

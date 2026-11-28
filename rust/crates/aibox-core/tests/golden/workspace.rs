@@ -104,15 +104,17 @@ fn dispatch(fn_name: &str, _case: &str, args: &Value) -> Value {
                 .as_bool()
                 .expect("confirmReadWrite");
             let res = workspace::mounts::prepare_add_extra_mount(
-                name,
-                false,
-                host_path,
-                mount_name,
-                read_only,
-                confirm_rw,
-                &[],
-                false,
-                &[],
+                &workspace::mounts::AddExtraMountRequest {
+                    environment_name: name,
+                    is_busy: false,
+                    host_path,
+                    mount_name,
+                    is_read_only: read_only,
+                    has_confirmed_read_write: confirm_rw,
+                    forbidden_config_paths: &[],
+                    has_existing_environment: false,
+                    existing_mounts: &[],
+                },
             )
             .err()
             .unwrap_or_default();

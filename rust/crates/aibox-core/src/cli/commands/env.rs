@@ -30,7 +30,7 @@ use crate::session::{
     prepare_recorded_session_paths, prune_recorded_sessions, redact_session_log_file,
     sessions_dir_path, DEFAULT_PRUNE_MAX_PER_ENV, DEFAULT_PRUNE_MAX_TOTAL_BYTES,
 };
-use crate::snapshot::auto::decide_auto_snapshot;
+use crate::snapshot::auto::{decide_auto_snapshot, AutoSnapshotRequest};
 use crate::snapshot::workspace::container_workspace_path_for;
 use crate::workspace::file_access::attach_file_access_fields;
 
@@ -38,18 +38,18 @@ fn build_auto_snapshot_if_needed(engine: &Engine, env: &Environment) -> String {
     let now = Local::now();
     let now_epoch = now.timestamp();
     let now_local_stamp = now.format("%Y%m%d-%H%M%S").to_string();
-    decide_auto_snapshot(
-        &env.name,
-        env.is_template,
-        env.auto_snapshot_enabled,
-        &env.snapshots,
-        &env.workspace_path,
-        env.workspace_snapshot_enabled,
-        engine.config.auto_snapshot_keep,
-        None,
+    decide_auto_snapshot(&AutoSnapshotRequest {
+        environment_name: &env.name,
+        is_template: env.is_template,
+        is_auto_snapshot_enabled: env.auto_snapshot_enabled,
+        snapshots: &env.snapshots,
+        workspace_path: &env.workspace_path,
+        is_workspace_snapshot_enabled: env.workspace_snapshot_enabled,
+        keep_count: engine.config.auto_snapshot_keep,
+        last_attempt_epoch: None,
         now_epoch,
-        &now_local_stamp,
-    )
+        now_local_stamp: &now_local_stamp,
+    })
     .unwrap_or_default()
 }
 

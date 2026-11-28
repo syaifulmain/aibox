@@ -242,49 +242,64 @@ pub fn auto_snapshot_shell_snippet(
     lines.join("\n")
 }
 
+pub const MIN_AUTO_SNAPSHOT_INTERVAL_SECS: i64 = 300;
+
+#[derive(Debug, Clone, Copy)]
+pub struct AutoSnapshotRequest<'a> {
+    pub environment_name: &'a str,
+    pub is_template: bool,
+    pub is_auto_snapshot_enabled: bool,
+    pub snapshots: &'a [String],
+    pub workspace_path: &'a str,
+    pub is_workspace_snapshot_enabled: bool,
+    pub keep_count: i32,
+    pub last_attempt_epoch: Option<i64>,
+    pub now_epoch: i64,
+    pub now_local_stamp: &'a str,
+}
+
 /// Pure decision logic for `Backend::buildAutoSnapshotIfNeeded`.
-#[allow(clippy::too_many_arguments)]
-pub fn decide_auto_snapshot(
-    name: &str,
-    is_template: bool,
-    auto_snapshot_enabled: bool,
-    snapshots: &[String],
-    workspace_path: &str,
-    workspace_snapshot_enabled: bool,
-    keep_count: i32,
-    last_attempt_epoch: Option<i64>,
-    now_epoch: i64,
-    now_local_stamp: &str,
-) -> Option<String> {
-    if name.is_empty() || is_template || !auto_snapshot_enabled {
-        return None;
-    }
-    if let Some(last) = last_attempt_epoch {
-        if now_epoch - last < 300 {
-            return None;
-        }
-    }
-    if !should_create_auto_snapshot(snapshots, now_epoch, 300) {
-        return None;
-    }
-    if workspace_snapshot_enabled
-        && workspace_unchanged_since_last_snapshot(workspace_path, name, snapshots)
+pub fn decide_auto_snapshot(request: &AutoSnapshotRequest<'_>) -> Option<String> {
+    if request.environment_name.is_empty()
+        || request.is_template
+        || !request.is_auto_snapshot_enabled
     {
         return None;
     }
-    let new_snap = format!("auto-{now_local_stamp}");
-    if snapshots.iter().any(|s| s == &new_snap) {
+    if let Some(last) = request.last_attempt_epoch {
+        if request.now_epoch - last < MIN_AUTO_SNAPSHOT_INTERVAL_SECS {
+            return None;
+        }
+    }
+    if !should_create_auto_snapshot(
+        request.snapshots,
+        request.now_epoch,
+        MIN_AUTO_SNAPSHOT_INTERVAL_SECS,
+    ) {
         return None;
     }
-    let mut all_snaps = snapshots.to_vec();
+    if request.is_workspace_snapshot_enabled
+        && workspace_unchanged_since_last_snapshot(
+            request.workspace_path,
+            request.environment_name,
+            request.snapshots,
+        )
+    {
+        return None;
+    }
+    let new_snap = format!("auto-{}", request.now_local_stamp);
+    if request.snapshots.iter().any(|s| s == &new_snap) {
+        return None;
+    }
+    let mut all_snaps = request.snapshots.to_vec();
     all_snaps.push(new_snap.clone());
-    let prune_names = auto_snapshots_to_prune(&all_snaps, keep_count);
+    let prune_names = auto_snapshots_to_prune(&all_snaps, request.keep_count);
     Some(auto_snapshot_shell_snippet(
-        name,
+        request.environment_name,
         &new_snap,
         &prune_names,
-        workspace_path,
-        workspace_snapshot_enabled,
+        request.workspace_path,
+        request.is_workspace_snapshot_enabled,
     ))
 }
 
@@ -397,50 +412,52 @@ mod tests {
 
         // 299s later: still within 300s interval
         let t1 = clock.advance(299);
+        let stamp_t1 = clock.stamp();
         assert!(!should_create_auto_snapshot(&snaps, t1, 300));
-        assert!(decide_auto_snapshot(
-            "dev-box",
-            false,
-            true,
-            &snaps,
-            "",
-            false,
-            5,
-            None,
-            t1,
-            &clock.stamp(),
-        )
+        assert!(decide_auto_snapshot(&AutoSnapshotRequest {
+            environment_name: "dev-box",
+            is_template: false,
+            is_auto_snapshot_enabled: true,
+            snapshots: &snaps,
+            workspace_path: "",
+            is_workspace_snapshot_enabled: false,
+            keep_count: 5,
+            last_attempt_epoch: None,
+            now_epoch: t1,
+            now_local_stamp: &stamp_t1,
+        })
         .is_none());
 
         // +1s (300s total): boundary reached -> allowed
         let t2 = clock.advance(1);
+        let stamp_t2 = clock.stamp();
         assert!(should_create_auto_snapshot(&snaps, t2, 300));
         // Unless last_attempt_epoch was 60s ago
-        assert!(decide_auto_snapshot(
-            "dev-box",
-            false,
-            true,
-            &snaps,
-            "",
-            false,
-            5,
-            Some(t2 - 60),
-            t2,
-            &clock.stamp(),
-        )
+        assert!(decide_auto_snapshot(&AutoSnapshotRequest {
+            environment_name: "dev-box",
+            is_template: false,
+            is_auto_snapshot_enabled: true,
+            snapshots: &snaps,
+            workspace_path: "",
+            is_workspace_snapshot_enabled: false,
+            keep_count: 5,
+            last_attempt_epoch: Some(t2 - 60),
+            now_epoch: t2,
+            now_local_stamp: &stamp_t2,
+        })
         .is_none());
-        assert!(decide_auto_snapshot(
-            "dev-box",
-            false,
-            true,
-            &snaps,
-            "",
-            false,
-            5,
-            Some(t2 - 300),
-            t2,
-            &clock.stamp(),
-        )
+        assert!(decide_auto_snapshot(&AutoSnapshotRequest {
+            environment_name: "dev-box",
+            is_template: false,
+            is_auto_snapshot_enabled: true,
+            snapshots: &snaps,
+            workspace_path: "",
+            is_workspace_snapshot_enabled: false,
+            keep_count: 5,
+            last_attempt_epoch: Some(t2 - 300),
+            now_epoch: t2,
+            now_local_stamp: &stamp_t2,
+        })
         .is_some());
 
         // Negative or zero min_interval_seconds always allows creation
@@ -523,35 +540,36 @@ mod tests {
         let old_epoch = parse_auto_snapshot_timestamp_epoch("auto-20261113-100000").expect("epoch");
 
         // Workspace is unchanged since old_snap -> skipped even after 600s.
-        assert!(decide_auto_snapshot(
-            "dev-box",
-            false,
-            true,
-            &snaps,
-            &ws.to_string_lossy(),
-            true,
-            5,
-            None,
-            old_epoch + 600,
-            "20261113-101000",
-        )
+        let ws_str = ws.to_string_lossy().to_string();
+        assert!(decide_auto_snapshot(&AutoSnapshotRequest {
+            environment_name: "dev-box",
+            is_template: false,
+            is_auto_snapshot_enabled: true,
+            snapshots: &snaps,
+            workspace_path: &ws_str,
+            is_workspace_snapshot_enabled: true,
+            keep_count: 5,
+            last_attempt_epoch: None,
+            now_epoch: old_epoch + 600,
+            now_local_stamp: "20261113-101000",
+        })
         .is_none());
 
         // Modify a file in workspace -> mtime advances -> auto-snapshot created.
         std::thread::sleep(std::time::Duration::from_millis(20));
         std::fs::write(ws.join("code.rs"), "fn main() { println!(\"hi\"); }\n").expect("modify");
-        assert!(decide_auto_snapshot(
-            "dev-box",
-            false,
-            true,
-            &snaps,
-            &ws.to_string_lossy(),
-            true,
-            5,
-            None,
-            old_epoch + 600,
-            "20261113-101000",
-        )
+        assert!(decide_auto_snapshot(&AutoSnapshotRequest {
+            environment_name: "dev-box",
+            is_template: false,
+            is_auto_snapshot_enabled: true,
+            snapshots: &snaps,
+            workspace_path: &ws_str,
+            is_workspace_snapshot_enabled: true,
+            keep_count: 5,
+            last_attempt_epoch: None,
+            now_epoch: old_epoch + 600,
+            now_local_stamp: "20261113-101000",
+        })
         .is_some());
 
         let _ = std::fs::remove_dir_all(&tmp);

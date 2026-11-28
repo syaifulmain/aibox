@@ -63,6 +63,11 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### Stage 6 Code Standardization — `snapshot`, `workspace`, & `backup` (`aibox-core`, `aibox-app`)
+
+- **Removed the remaining `#[allow(clippy::too_many_arguments)]` in `aibox-core`**: Introduced `AutoSnapshotRequest` + `MIN_AUTO_SNAPSHOT_INTERVAL_SECS` (`snapshot/auto.rs`), `AddExtraMountRequest` (`workspace/mounts.rs`), and `ExportAndWipeSpec` (`backup/scripts.rs`).
+- **Moved snapshot & pre-subvolume scripts out of `qt_backend_snapshot.rs`**: Added `build_set_auto_snapshot_script`, `build_set_workspace_snapshot_script`, and `build_delete_pre_subvol_backup_script` in `snapshot/scripts.rs`, and updated all callers in `qt_backend_{provision,snapshot,task,workspace,backup}.rs`, `cli/commands/env.rs`, and `tests/golden/workspace.rs`.
+
 ### Stage 5 Code Standardization — `incus`, `health`, & `network` (`aibox-core`, `aibox-app`)
 
 - **Removed `#[allow(clippy::too_many_arguments)]` in `health` & `network`**: Introduced `HealthCheckRunRequest` for `HealthCheckCache::run_with_cadence` (`health/checks/mod.rs`) and `AddPortForwardRequest` + port range constants (`MIN_HOST_PORT`, `MIN_GUEST_PORT`, `MAX_PORT`) for `validate_add_port_forward_with_bind` (`network/ports.rs`).

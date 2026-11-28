@@ -22,7 +22,7 @@ use aibox_core::provision::user::NewUserSpec;
 use aibox_core::provision::{
     has_resolvable_allowlist_hostnames, is_vm_environment_type, ResourceQuotasSpec,
 };
-use aibox_core::snapshot::auto::decide_auto_snapshot;
+use aibox_core::snapshot::auto::{decide_auto_snapshot, AutoSnapshotRequest};
 use aibox_core::task::lock::is_task_lock_active;
 use aibox_core::util::paths::CONTAINER_WORKSPACE_PATH;
 use aibox_core::util::time::{now_compact_stamp, now_epoch_secs};
@@ -303,18 +303,19 @@ impl qobject::Backend {
             } else {
                 environment.workspace_path.clone()
             };
-            decide_auto_snapshot(
-                &environment_name,
-                environment.is_template,
-                environment.auto_snapshot_enabled,
-                &environment.snapshots,
-                &workspace_path,
-                environment.workspace_snapshot_enabled,
-                self.engine.config.auto_snapshot_keep,
-                None,
-                now_epoch_secs(),
-                &now_compact_stamp(),
-            )
+            let now_stamp = now_compact_stamp();
+            decide_auto_snapshot(&AutoSnapshotRequest {
+                environment_name: &environment_name,
+                is_template: environment.is_template,
+                is_auto_snapshot_enabled: environment.auto_snapshot_enabled,
+                snapshots: &environment.snapshots,
+                workspace_path: &workspace_path,
+                is_workspace_snapshot_enabled: environment.workspace_snapshot_enabled,
+                keep_count: self.engine.config.auto_snapshot_keep,
+                last_attempt_epoch: None,
+                now_epoch: now_epoch_secs(),
+                now_local_stamp: &now_stamp,
+            })
             .unwrap_or_default()
         };
         let session_bridge_script = if environment.running {

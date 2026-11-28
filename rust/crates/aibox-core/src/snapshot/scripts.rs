@@ -7,6 +7,41 @@ use crate::snapshot::workspace::{
 use crate::util::paths::clean_path;
 use crate::util::shell::shell_quote;
 
+/// Builds the shell script to update `user.aibox.autosnap` on an environment.
+pub fn build_set_auto_snapshot_script(environment_name: &str, is_enabled: bool) -> String {
+    let flag = if is_enabled { "true" } else { "false" };
+    format!(
+        "set -euo pipefail\necho '@@STAGE:50:Updating auto-snapshot setting...'\n\
+         incus config set {} user.aibox.autosnap={}\n\
+         echo '@@STAGE:100:Auto-snapshot updated.'",
+        shell_quote(environment_name),
+        flag
+    )
+}
+
+/// Builds the shell script to update `user.aibox.wssnap` on an environment.
+pub fn build_set_workspace_snapshot_script(environment_name: &str, is_enabled: bool) -> String {
+    let flag = if is_enabled { "true" } else { "false" };
+    format!(
+        "set -euo pipefail\necho '@@STAGE:50:Updating workspace snapshot setting...'\n\
+         incus config set {} user.aibox.wssnap={}\n\
+         echo '@@STAGE:100:Workspace snapshot setting updated.'",
+        shell_quote(environment_name),
+        flag
+    )
+}
+
+/// Builds the shell script to delete the `.pre-subvol` workspace backup directory.
+pub fn build_delete_pre_subvol_backup_script(pre_subvol_path: &str) -> String {
+    format!(
+        "set -euo pipefail\n\
+         echo '@@STAGE:40:Removing pre-subvolume workspace backup...'\n\
+         rm -rf {}\n\
+         echo '@@STAGE:100:Backup removed.'",
+        shell_quote(pre_subvol_path)
+    )
+}
+
 /// Builds the shell script for creating an Incus snapshot (and optional workspace Btrfs snapshot).
 pub fn create_snapshot_script(
     name: &str,

@@ -8,13 +8,13 @@ use aibox_core::incus::list::environment_by_name;
 use aibox_core::secrets::store::environment_secrets_store_path;
 use aibox_core::session::sessions_dir_path;
 use aibox_core::snapshot::scripts::{
-    create_snapshot_script, delete_snapshot_script, restore_snapshot_script,
-    wipe_environment_script,
+    build_delete_pre_subvol_backup_script, build_set_auto_snapshot_script,
+    build_set_workspace_snapshot_script, create_snapshot_script, delete_snapshot_script,
+    restore_snapshot_script, wipe_environment_script,
 };
 use aibox_core::snapshot::workspace::convert_workspace_to_subvolume_script;
 use aibox_core::util::names::sanitize_name;
 use aibox_core::util::paths::clean_path;
-use aibox_core::util::shell::shell_quote;
 use aibox_core::util::time::{now_compact_stamp, now_epoch_secs};
 use aibox_core::workspace::file_access::stop_file_access_process;
 
@@ -22,23 +22,16 @@ use crate::qt_backend::qobject;
 
 impl qobject::Backend {
     pub fn set_environment_auto_snapshot(mut self: Pin<&mut Self>, name: &QString, enabled: bool) {
-        let name_s = name.to_string();
-        if name_s.is_empty() || *self.busy() {
+        let environment_name = name.to_string();
+        if environment_name.is_empty() || *self.busy() {
             return;
         }
-        let val = if enabled { "true" } else { "false" };
-        let script = format!(
-            "set -euo pipefail\necho '@@STAGE:50:Updating auto-snapshot setting...'\n\
-             incus config set {} user.aibox.autosnap={}\n\
-             echo '@@STAGE:100:Auto-snapshot updated.'",
-            shell_quote(&name_s),
-            val
-        );
+        let script = build_set_auto_snapshot_script(&environment_name, enabled);
         self.as_mut().run_shell_task(
-            &format!("Updating auto-snapshot for '{name_s}'"),
+            &format!("Updating auto-snapshot for '{environment_name}'"),
             &script,
             "",
-            &name_s,
+            &environment_name,
         );
     }
 
@@ -47,23 +40,16 @@ impl qobject::Backend {
         name: &QString,
         enabled: bool,
     ) {
-        let name_s = name.to_string();
-        if name_s.is_empty() || *self.busy() {
+        let environment_name = name.to_string();
+        if environment_name.is_empty() || *self.busy() {
             return;
         }
-        let val = if enabled { "true" } else { "false" };
-        let script = format!(
-            "set -euo pipefail\necho '@@STAGE:50:Updating workspace snapshot setting...'\n\
-             incus config set {} user.aibox.wssnap={}\n\
-             echo '@@STAGE:100:Workspace snapshot setting updated.'",
-            shell_quote(&name_s),
-            val
-        );
+        let script = build_set_workspace_snapshot_script(&environment_name, enabled);
         self.as_mut().run_shell_task(
-            &format!("Updating workspace snapshots for '{name_s}'"),
+            &format!("Updating workspace snapshots for '{environment_name}'"),
             &script,
             "",
-            &name_s,
+            &environment_name,
         );
     }
 
@@ -92,29 +78,23 @@ impl qobject::Backend {
     }
 
     pub fn delete_pre_subvol_backup(mut self: Pin<&mut Self>, name: &QString) {
-        let name_s = name.to_string();
-        if name_s.is_empty() || *self.busy() {
+        let environment_name = name.to_string();
+        if environment_name.is_empty() || *self.busy() {
             return;
         }
-        let pre_path = format!(
+        let pre_subvol_path = format!(
             "{}.pre-subvol",
-            clean_path(&self.workspace_path_for(&name_s))
+            clean_path(&self.workspace_path_for(&environment_name))
         );
-        if !Path::new(&pre_path).exists() {
+        if !Path::new(&pre_subvol_path).exists() {
             return;
         }
-        let script = format!(
-            "set -euo pipefail\n\
-             echo '@@STAGE:40:Removing pre-subvolume workspace backup...'\n\
-             rm -rf {}\n\
-             echo '@@STAGE:100:Backup removed.'",
-            shell_quote(&pre_path)
-        );
+        let script = build_delete_pre_subvol_backup_script(&pre_subvol_path);
         self.as_mut().run_shell_task(
-            &format!("Removing pre-subvolume backup for '{name_s}'"),
+            &format!("Removing pre-subvolume backup for '{environment_name}'"),
             &script,
             "",
-            &name_s,
+            &environment_name,
         );
     }
 

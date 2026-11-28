@@ -11,7 +11,7 @@ use aibox_core::backup::orphans::{
 };
 use aibox_core::backup::scripts::{
     export_and_wipe_environment_script_with_options, export_environment_script_with_options,
-    import_environment_script_with_options,
+    import_environment_script_with_options, ExportAndWipeSpec,
 };
 use aibox_core::backup::{
     backups_dir_path, check_export_space, delete_backup_files, validate_export_request,
@@ -296,17 +296,17 @@ impl qobject::Backend {
             environment_secrets_store_path(&self.engine.secrets.secrets_path, clean);
         stop_file_access_process(&state_dir, clean);
 
-        let script = export_and_wipe_environment_script_with_options(
-            clean,
-            &backup_file,
-            ws_path,
-            &ws_archive_file,
-            delete_workspace_files,
-            &env_sessions_dir,
-            &env_secrets_path,
-            codec,
-            true,
-        );
+        let script = export_and_wipe_environment_script_with_options(&ExportAndWipeSpec {
+            environment_name: clean,
+            backup_file: &backup_file,
+            workspace_path: ws_path,
+            workspace_archive_file: &ws_archive_file,
+            should_delete_workspace_files: delete_workspace_files,
+            sessions_env_dir: &env_sessions_dir,
+            environment_secrets_path: &env_secrets_path,
+            compression: codec,
+            should_write_manifest: true,
+        });
         self.as_mut()
             .run_shell_task(&format!("Exporting & wiping '{clean}'"), &script, "", clean);
     }
