@@ -452,6 +452,66 @@ mod tests {
     }
 
     #[test]
+    fn restore_single_file_traversal_absolute_links_and_hardlinks_stay_contained() {
+        let dir = TempDirGuard::new("restore-hostile");
+        let outside = dir.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("sentinel.txt"), "unchanged\n").unwrap();
+
+        let ws = dir.path().join("workspaces/box1");
+        let snap_dir = workspace_snapshot_dir(ws.to_str().unwrap(), "box1");
+        let snap = Path::new(&snap_dir).join("s1");
+        fs::create_dir_all(&ws).unwrap();
+        fs::create_dir_all(&snap).unwrap();
+        fs::write(snap.join("plain.txt"), "plain\n").unwrap();
+
+        let ws_str = ws.to_str().unwrap();
+        for bad in ["../escape", "/etc/passwd", "a/../../b", ""] {
+            assert!(
+                restore_single_file("box1", "s1", ws_str, bad).is_err(),
+                "expected rejection for {bad:?}"
+            );
+        }
+
+        // A snapshot symlink to an outside directory is recreated as a link;
+        // restoring it must never touch the outside target.
+        symlink(&outside, snap.join("dir_link")).unwrap();
+        restore_single_file("box1", "s1", ws_str, "dir_link").unwrap();
+        assert_eq!(fs::read_link(ws.join("dir_link")).unwrap(), outside);
+        assert_eq!(
+            fs::read_to_string(outside.join("sentinel.txt")).unwrap(),
+            "unchanged\n"
+        );
+
+        // Chained destination symlinks that eventually escape the workspace
+        // must be rejected before the atomic rename.
+        fs::write(snap.join("a"), "restored\n").unwrap();
+        symlink("b", ws.join("a")).unwrap();
+        symlink(outside.join("sentinel.txt"), ws.join("b")).unwrap();
+        let err = restore_single_file("box1", "s1", ws_str, "a")
+            .expect_err("chained escaping symlink must be rejected");
+        assert!(err.contains("outside workspace"), "unexpected err: {err}");
+        assert_eq!(
+            fs::read_to_string(outside.join("sentinel.txt")).unwrap(),
+            "unchanged\n"
+        );
+
+        // A hardlinked snapshot file is copied, not re-linked, so writing the
+        // restored file cannot modify the outside sibling.
+        fs::hard_link(outside.join("sentinel.txt"), snap.join("hard.txt")).unwrap();
+        restore_single_file("box1", "s1", ws_str, "hard.txt").unwrap();
+        fs::write(ws.join("hard.txt"), "modified\n").unwrap();
+        assert_eq!(
+            fs::read_to_string(outside.join("sentinel.txt")).unwrap(),
+            "unchanged\n"
+        );
+        assert_eq!(
+            fs::read_to_string(ws.join("hard.txt")).unwrap(),
+            "modified\n"
+        );
+    }
+
+    #[test]
     fn restore_single_file_symlink_race_never_writes_outside_root() {
         let dir = TempDirGuard::new("sym-race");
         let outside = dir.path().join("outside");

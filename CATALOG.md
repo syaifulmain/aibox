@@ -36,7 +36,7 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 | [rust/Cargo.toml](rust/Cargo.toml) | Workspace | Cargo workspace (`aibox-core`, `aibox-app`), version `0.3.0`. |
 | [rust/crates/aibox-core/src/](rust/crates/aibox-core/src) | Source (Rust) | Pure Rust application core: `util`, `config`, `theme`, `i18n`, `secrets`, `session`, `history`, `snapshot`, `workspace`, `network`, `display`, `backup`, `health`, `provision`, `incus`, `task`, `engine`, and headless `cli`. |
 | [rust/crates/aibox-core/tests/golden/](rust/crates/aibox-core/tests/golden) | Golden Fixtures | Committed `.jsonl` parity fixtures replayed by `aibox-core` `golden.rs`. |
-| [rust/crates/aibox-core/tests/](rust/crates/aibox-core/tests) | Integration Tests | `script_syntax.rs` parses every generated shell script with `bash -n`, `i18n_catalog_lint.rs` checks QML `qsTr` parity with `en.json`, `file_size_lint.rs` enforces the 1500-line ceiling, and `theme_palette_golden.rs` snapshots the theme palette. Shared helpers live in `tests/common/mod.rs`. |
+| [rust/crates/aibox-core/tests/](rust/crates/aibox-core/tests) | Integration Tests | `script_syntax.rs` parses every generated shell script with `bash -n`, `archive_security.rs` extracts adversarial workspace tarballs (`../`, absolute paths, escaping symlinks, hardlinks), `i18n_catalog_lint.rs` checks QML `qsTr` parity with `en.json`, `file_size_lint.rs` enforces the 1500-line ceiling, and `theme_palette_golden.rs` snapshots the theme palette. Shared helpers live in `tests/common/mod.rs`. |
 | [rust/crates/aibox-app/src/main.rs](rust/crates/aibox-app/src/main.rs) & [lib.rs](rust/crates/aibox-app/src/lib.rs) | Source (Rust) | Process entry point dispatching `--redact-session` and headless CLI in Rust, and calling `aibox_gui_main` for the QML GUI. |
 | [rust/crates/aibox-app/src/qt_backend*.rs](rust/crates/aibox-app/src/qt_backend.rs) | Source (Rust) | `cxx-qt` `Backend` QObject wrapping `Engine` and GUI state, split by feature module (`config`, `secrets`, `snapshot`, `workspace`, `network`, `backup`, `health`, `provision`, `sessions`, `task`). |
 | [rust/crates/aibox-app/src/qt_theme.rs](rust/crates/aibox-app/src/qt_theme.rs), [qt_translator.rs](rust/crates/aibox-app/src/qt_translator.rs) & [qt_watcher.rs](rust/crates/aibox-app/src/qt_watcher.rs) | Source (Rust) | `cxx-qt` `Theme` and `TranslatorState` QObjects backed by a shared debounced directory watcher (`notify`) and Hyprland rounding query. |
@@ -64,6 +64,15 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 ---
 
 ## 3. Changelog
+
+### Archive Path Security (`rust/crates/aibox-core/src/backup/`, `tests/archive_security.rs`, `src/workspace/diff/restore.rs`)
+
+- **Workspace tarballs are validated before extraction**: `import_environment_script_with_options` now lists the workspace archive first (`tar -tPf`, including `.tar.zst` via `zstd -d`) and aborts on any member name that is absolute or contains a `..` component. GNU tar already strips those names by default; this guard fails the import before tar runs instead of relying on that behaviour.
+- **Escaping symlinks are removed and fail the import**: after extraction, `aibox_assert_workspace_symlinks` resolves every workspace symlink and rejects absolute targets or targets outside the workspace root, removing the offending link first.
+- **Rust mirror for manifest-less checks**: `is_safe_archive_member` and `unsafe_archive_members` expose the same lexical rule to callers and tests. `incus import` extraction remains Incus's responsibility and is not covered by this guard.
+- **Adversarial integration tests**: `tests/archive_security.rs` builds real tarballs for `../escape.txt`, an absolute member, absolute and relative escaping symlinks, a safe archive with an internal symlink, and a hardlink archive, then runs the generated import script through `/bin/bash` and verifies no outside file is created or modified.
+- **Manifest and cache robustness**: new tests cover wrong workspace size/SHA-256, corrupt or incomplete manifests, manifest-listed workspace archives that are missing, corrupt `.archive-index.json` recovery, and stale cache entries for deleted archives.
+- **Single-file restore coverage**: tests now cover `../` and absolute paths, snapshot symlinks to outside directories, chained destination symlinks, and hardlinked snapshot files staying contained.
 
 ### Shell Script Syntax Lint (`rust/crates/aibox-core/tests/script_syntax.rs`, `tests/common/mod.rs`)
 

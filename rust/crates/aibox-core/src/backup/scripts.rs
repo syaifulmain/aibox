@@ -5,6 +5,61 @@ use crate::snapshot::{wipe_environment_script, workspace_create_snippet};
 use crate::util::paths::CONTAINER_WORKSPACE_PATH;
 use crate::util::shell::shell_quote;
 
+/// Shell helpers that reject unsafe archive members and escaping symlinks.
+///
+/// Workspace tarballs are extracted with GNU tar, which already strips leading
+/// `/` and `..` by default. These guards are a second layer: they fail before
+/// extraction when a member name is hostile, and remove symlinks that point
+/// outside the workspace after extraction.
+pub fn build_archive_guard_snippet() -> &'static str {
+    r#"aibox_list_archive_members() {
+    case "$1" in
+        *.tar.zst|*.zst) tar --use-compress-program='zstd -d' -tPf "$1" ;;
+        *) tar -tPf "$1" ;;
+    esac
+}
+
+aibox_assert_safe_archive() {
+    local archive="$1"
+    local list_file="$2"
+    if ! aibox_list_archive_members "$archive" > "$list_file"; then
+        echo "Cannot read archive: $archive" >&2
+        return 1
+    fi
+    if grep -Eq '(^/|(^|/)\.\.(/|$))' "$list_file"; then
+        echo "Unsafe archive member in $archive" >&2
+        return 1
+    fi
+}
+
+aibox_assert_workspace_symlinks() {
+    local root="$1"
+    local root_canon link target resolved
+    root_canon=$(cd "$root" 2>/dev/null && pwd -P) || return 1
+    while IFS= read -r -d '' link; do
+        target=$(readlink -- "$link") || continue
+        case "$target" in
+            /*)
+                echo "Unsafe absolute symlink target in $link" >&2
+                rm -f -- "$link"
+                return 1
+                ;;
+        esac
+        resolved=$(realpath -m -- "$(dirname -- "$link")/$target" 2>/dev/null || true)
+        case "$resolved" in
+            "$root_canon"|"$root_canon"/*) ;;
+            *)
+                echo "Unsafe symlink target in $link" >&2
+                rm -f -- "$link"
+                return 1
+                ;;
+        esac
+    done < <(find "$root_canon" -type l -print0 2>/dev/null)
+    return 0
+}
+"#
+}
+
 /// Builds the common `incus export` and optional workspace tarball steps (legacy gzip defaults).
 pub fn build_export_steps(
     name: &str,
@@ -338,10 +393,20 @@ pub fn import_environment_script_with_options(
         } else {
             format!("tar -xzf {q_ws_arc} -C {q_ws}")
         };
+        // Instance archives are extracted by Incus, but the workspace tarball is
+        // opened here, so it must be validated before tar touches it.
+        script.push_str(&format!("\n{}", build_archive_guard_snippet()));
         script.push_str(&format!(
-            "\nif [ -f {q_ws_arc} ]; then\n    \
+            "if [ -f {q_ws_arc} ]; then\n    \
              echo '@@STAGE:82:Extracting workspace archive...'\n    \
-             {extract_cmd}\n\
+             AIBOX_WS_LIST=$(mktemp)\n    \
+             if ! aibox_assert_safe_archive {q_ws_arc} \"$AIBOX_WS_LIST\"; then\n        \
+             rm -f \"$AIBOX_WS_LIST\"\n        \
+             exit 1\n    \
+             fi\n    \
+             rm -f \"$AIBOX_WS_LIST\"\n    \
+             {extract_cmd}\n    \
+             aibox_assert_workspace_symlinks {q_ws} || exit 1\n\
              fi"
         ));
     }

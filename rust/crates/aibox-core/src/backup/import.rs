@@ -9,6 +9,26 @@ use crate::backup::export::{
 };
 use crate::util::names::sanitize_name;
 
+/// Returns `true` when a tar member name cannot escape the extraction root.
+///
+/// Absolute names, NUL bytes, and any `..` path component are rejected. This is
+/// the Rust mirror of the shell guard used before workspace extraction.
+pub fn is_safe_archive_member(name: &str) -> bool {
+    if name.is_empty() || name.contains('\0') || name.starts_with('/') {
+        return false;
+    }
+    !name.split('/').any(|segment| segment == "..")
+}
+
+/// Returns every member name from `names` that must not be extracted.
+pub fn unsafe_archive_members(names: &[String]) -> Vec<String> {
+    names
+        .iter()
+        .filter(|name| !is_safe_archive_member(name))
+        .cloned()
+        .collect()
+}
+
 /// Result of verifying a backup archive (and optional workspace archive) before import.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArchiveVerification {
@@ -229,5 +249,47 @@ pub fn delete_backup_files(backup_file: &str, workspace_archive_file: &str) {
     let w = workspace_archive_file.trim();
     if !w.is_empty() {
         let _ = fs::remove_file(w);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn archive_member_names_are_validated_lexically() {
+        for safe in ["./ok", "a/b.txt", "dir/", "...", "a..b/c.d", ".hidden"] {
+            assert!(is_safe_archive_member(safe), "expected safe: {safe:?}");
+        }
+        for unsafe_name in [
+            "",
+            "..",
+            "../escape.txt",
+            "/abs",
+            "/etc/passwd",
+            "a/../b",
+            "a/..",
+            "./../x",
+            "a\0b",
+        ] {
+            assert!(
+                !is_safe_archive_member(unsafe_name),
+                "expected unsafe: {unsafe_name:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn unsafe_member_filter_preserves_order() {
+        let names = vec![
+            "ok.txt".to_string(),
+            "../escape".to_string(),
+            "dir/ok".to_string(),
+            "/abs".to_string(),
+        ];
+        assert_eq!(
+            unsafe_archive_members(&names),
+            vec!["../escape".to_string(), "/abs".to_string()]
+        );
     }
 }

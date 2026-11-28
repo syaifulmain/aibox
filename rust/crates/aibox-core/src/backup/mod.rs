@@ -23,8 +23,8 @@ pub use export::{
     BackupError, BackupManifest, CompressionCodec, ScheduledBackupPlan, ScheduledBackupPolicy,
 };
 pub use import::{
-    delete_backup_files, read_backup_manifest, validate_import_request, verify_backup_archive,
-    ArchiveVerification,
+    delete_backup_files, is_safe_archive_member, read_backup_manifest, unsafe_archive_members,
+    validate_import_request, verify_backup_archive, ArchiveVerification,
 };
 pub use orphans::{
     admin_delete_script_text, delete_orphan_script, detect_orphans, execute_orphan_cleanup,
@@ -33,9 +33,9 @@ pub use orphans::{
     OrphanPlanItem,
 };
 pub use scripts::{
-    build_export_steps, build_export_steps_with_options, export_and_wipe_environment_script,
-    export_and_wipe_environment_script_with_options, export_environment_script,
-    export_environment_script_with_options, import_environment_script,
+    build_archive_guard_snippet, build_export_steps, build_export_steps_with_options,
+    export_and_wipe_environment_script, export_and_wipe_environment_script_with_options,
+    export_environment_script, export_environment_script_with_options, import_environment_script,
     import_environment_script_with_options, ExportAndWipeSpec,
 };
 pub use space::{
@@ -694,6 +694,110 @@ mod tests {
         let missing = dir.path().join("missing.tar.gz");
         let err = verify_backup_archive(&missing.to_string_lossy(), "").unwrap_err();
         assert!(matches!(err, BackupError::NotFound(_)));
+    }
+
+    #[test]
+    fn manifest_mismatch_corruption_and_missing_workspace_are_structured() {
+        let dir = TempDir::new("manifest-errors");
+        let backup_file = dir.path().join("env.tar.gz");
+        let ws_archive = dir.path().join("env-workspace.tar.gz");
+        fs::write(&backup_file, b"\x1f\x8binstance-bytes").unwrap();
+        fs::write(&ws_archive, b"\x1f\x8bworkspace-bytes").unwrap();
+        let backup_str = backup_file.to_string_lossy().into_owned();
+        let ws_str = ws_archive.to_string_lossy().into_owned();
+        let manifest_file = manifest_path_for(&backup_str);
+
+        let write_manifest = || {
+            write_backup_manifest(
+                "env",
+                &backup_str,
+                Some(&ws_str),
+                CompressionCodec::Gzip,
+                1_794_500_000,
+            )
+            .unwrap();
+        };
+        let original_ws = fs::read(&ws_archive).unwrap();
+
+        // 1. Workspace archive grew -> SizeMismatch for that file.
+        write_manifest();
+        fs::write(&ws_archive, b"\x1f\x8bworkspace-bytes-extra").unwrap();
+        let err = verify_backup_archive(&backup_str, &ws_str).unwrap_err();
+        match err {
+            BackupError::SizeMismatch { file, .. } => assert_eq!(file, ws_str),
+            other => panic!("expected SizeMismatch, got {other:?}"),
+        }
+
+        // 2. Same size but different bytes -> ChecksumMismatch for that file.
+        let mut tampered = original_ws.clone();
+        let last = tampered.len() - 1;
+        tampered[last] ^= 0xff;
+        fs::write(&ws_archive, &tampered).unwrap();
+        let err = verify_backup_archive(&backup_str, &ws_str).unwrap_err();
+        match err {
+            BackupError::ChecksumMismatch { file, .. } => assert_eq!(file, ws_str),
+            other => panic!("expected ChecksumMismatch, got {other:?}"),
+        }
+
+        // 3. Manifest missing a required field -> ManifestCorrupt, not panic.
+        fs::write(&ws_archive, &original_ws).unwrap();
+        write_manifest();
+        let raw = fs::read_to_string(&manifest_file).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        value
+            .as_object_mut()
+            .expect("manifest object")
+            .remove("archiveSha256");
+        fs::write(&manifest_file, serde_json::to_string(&value).unwrap()).unwrap();
+        let err = verify_backup_archive(&backup_str, &ws_str).unwrap_err();
+        assert!(matches!(err, BackupError::ManifestCorrupt { .. }));
+
+        // 4. Corrupt JSON -> ManifestCorrupt, not panic.
+        fs::write(&manifest_file, b"{not-json").unwrap();
+        let err = verify_backup_archive(&backup_str, &ws_str).unwrap_err();
+        assert!(matches!(err, BackupError::ManifestCorrupt { .. }));
+
+        // 5. Manifest lists a workspace archive that no longer exists -> NotFound.
+        write_manifest();
+        fs::remove_file(&ws_archive).unwrap();
+        let err = verify_backup_archive(&backup_str, &ws_str).unwrap_err();
+        match err {
+            BackupError::NotFound(path) => assert_eq!(path, ws_str),
+            other => panic!("expected NotFound, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn archive_scan_recovers_from_corrupt_cache_and_drops_stale_entries() {
+        let dir = TempDir::new("scan-corrupt-cache");
+        let one = dir.path().join("one-20261118-100000.tar.gz");
+        let two = dir.path().join("two-20261118-110000.tar.gz");
+        fs::write(&one, b"one").unwrap();
+        fs::write(&two, b"two-two").unwrap();
+        let index_file = dir.path().join(".archive-index.json");
+        fs::write(&index_file, b"{corrupt").unwrap();
+
+        let (first, stats1) = scan_backup_archives_with_stats(&dir.path().to_string_lossy());
+        assert_eq!(first.len(), 2);
+        assert_eq!(stats1.cache_misses, 2);
+        assert_eq!(stats1.cache_hits, 0);
+        let rewritten = fs::read_to_string(&index_file).unwrap();
+        assert!(serde_json::from_str::<serde_json::Value>(&rewritten).is_ok());
+
+        let (second, stats2) = scan_backup_archives_with_stats(&dir.path().to_string_lossy());
+        assert_eq!(second.len(), 2);
+        assert_eq!(stats2.cache_hits, 2);
+        assert_eq!(stats2.cache_misses, 0);
+
+        // A deleted archive must disappear from results and from the cache.
+        fs::remove_file(&two).unwrap();
+        let (third, stats3) = scan_backup_archives_with_stats(&dir.path().to_string_lossy());
+        assert_eq!(third.len(), 1);
+        assert_eq!(third[0].file_name, "one-20261118-100000.tar.gz");
+        assert_eq!(stats3.cache_hits, 1);
+        assert_eq!(stats3.cache_misses, 0);
+        let cache = fs::read_to_string(&index_file).unwrap();
+        assert!(!cache.contains("two-20261118-110000.tar.gz"));
     }
 
     #[test]
