@@ -75,6 +75,12 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### Deterministic Host Port Availability Test (`rust/crates/aibox-core/src/network/ports.rs`, `rust/crates/aibox-core/src/workspace/file_access.rs`)
+
+- **Flake**: `port_forward_validation_and_conflict_detection_matches_qt_test` bound an ephemeral loopback port, dropped the listener, then asserted that the same port was available. Another test or host process could be handed that just-released ephemeral port before the check, so the assertion failed intermittently in a parallel suite run and in mutation baselines.
+- **Fix**: a test-only `retry_ephemeral_port_probe` helper in `workspace::file_access::test_support` retries the bind → drop → probe sequence up to 64 times. Every attempt still asserts that a bound port is reported busy, and the probe only succeeds when `is_host_port_available` reports the released port as free; the matching assertion in the `file_access` port-selection test uses the same helper.
+- **Scope**: test code only. Production probing and validation are unchanged, no assertion was weakened, and no dependency was added.
+
 ### Backend Invokable Contract and Scoped Mutation Testing (`rust/crates/aibox-app/tests/backend_contract.rs`, `rust/.cargo/mutants.toml`, `.github/workflows/mutants.yml`)
 
 - **Invokable trace contract**: `backend_contract.rs` parses every `#[qinvokable]` in `src/qt_backend*.rs` (honouring `#[cxx_name]`), every top-level golden dispatcher arm, and every `.jsonl` row. It fails with the full uncovered list when an invokable has no golden dispatcher, no integration-test/C++-shim reference, and no reasoned allowlist entry; when a golden dispatcher has no row; when a row has no dispatcher; or when an allowlist entry is stale or names a missing dispatcher.

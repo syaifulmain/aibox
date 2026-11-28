@@ -189,6 +189,7 @@ mod tests {
     use std::net::TcpListener;
 
     use super::*;
+    use crate::workspace::file_access::test_support::retry_ephemeral_port_probe;
 
     #[test]
     fn port_forward_validation_and_conflict_detection_matches_qt_test() {
@@ -196,12 +197,17 @@ mod tests {
         assert!(!is_host_port_available(80));
         assert!(!is_host_port_available(70000));
 
-        let blocker = TcpListener::bind(("127.0.0.1", 0)).expect("bind ephemeral port");
-        let busy_port = i32::from(blocker.local_addr().unwrap().port());
-        assert!(busy_port >= 1024);
-        assert!(!is_host_port_available(busy_port));
-        drop(blocker);
-        assert!(is_host_port_available(busy_port));
+        // Another test or host process can be handed the just-released ephemeral
+        // port before the probe runs, so retry bind -> drop -> probe instead of
+        // assuming the first released port stays free.
+        retry_ephemeral_port_probe(64, || {
+            let blocker = TcpListener::bind(("127.0.0.1", 0)).expect("bind ephemeral port");
+            let busy_port = i32::from(blocker.local_addr().unwrap().port());
+            assert!(busy_port >= 1024);
+            assert!(!is_host_port_available(busy_port));
+            drop(blocker);
+            is_host_port_available(busy_port)
+        });
 
         let script = add_port_forward_script("web-box", 3000, 8080);
         assert!(script

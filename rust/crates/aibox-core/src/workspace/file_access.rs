@@ -434,7 +434,24 @@ pub fn read_file_access_failure_detail(log_path: &str) -> String {
 }
 
 #[cfg(test)]
+pub(crate) mod test_support {
+    /// Retries a probe that binds ephemeral loopback ports. Another test or host
+    /// process can be handed the same just-released ephemeral port between the
+    /// drop and the follow-up check, so a single attempt is not deterministic.
+    /// The probe itself keeps asserting the contract on every attempt.
+    pub(crate) fn retry_ephemeral_port_probe<F: FnMut() -> bool>(attempts: usize, mut probe: F) {
+        for _ in 0..attempts {
+            if probe() {
+                return;
+            }
+        }
+        panic!("ephemeral port probe did not observe a free port after {attempts} attempts");
+    }
+}
+
+#[cfg(test)]
 mod tests {
+    use super::test_support::retry_ephemeral_port_probe;
     use super::*;
 
     #[test]
@@ -488,18 +505,20 @@ mod tests {
             0
         );
 
-        let blocker = TcpListener::bind(("127.0.0.1", 0)).expect("bind ephemeral");
-        let busy_port = blocker.local_addr().unwrap().port() as i32;
-        let chosen = choose_file_access_port(
-            &HashSet::new(),
-            Some(is_host_port_available),
-            busy_port,
-            busy_port + 50,
-        );
-        assert!(chosen > busy_port);
-        assert!(is_host_port_available(chosen));
-        drop(blocker);
-        assert!(is_host_port_available(busy_port));
+        retry_ephemeral_port_probe(64, || {
+            let blocker = TcpListener::bind(("127.0.0.1", 0)).expect("bind ephemeral");
+            let busy_port = blocker.local_addr().unwrap().port() as i32;
+            let chosen = choose_file_access_port(
+                &HashSet::new(),
+                Some(is_host_port_available),
+                busy_port,
+                busy_port + 50,
+            );
+            assert!(chosen > busy_port);
+            let chosen_was_available = is_host_port_available(chosen);
+            drop(blocker);
+            chosen_was_available && is_host_port_available(busy_port)
+        });
     }
 
     #[test]
