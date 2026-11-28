@@ -836,6 +836,51 @@ mod tests {
     }
 
     #[test]
+    fn failed_save_leaves_the_previous_config_byte_identical() {
+        let root = env::temp_dir().join(format!("aibox-cfg-atomic-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let system_dir = root.join("aibox");
+        fs::create_dir_all(&system_dir).unwrap();
+        let cfg_path = system_dir.join("config.json");
+        let cfg_path_str = cfg_path.to_string_lossy().into_owned();
+
+        let mut cfg = Config::new_defaults("/tmp/ws", "/tmp/os");
+        cfg.first_run_completed = true;
+        save(&cfg_path_str, &cfg).unwrap();
+        let original = fs::read(&cfg_path).unwrap();
+
+        // Replace the parent directory with a regular file so the atomic write
+        // fails before it can open a temp file. chmod is useless because CI
+        // runs the suite as root.
+        let preserved = root.join("aibox-saved");
+        fs::rename(&system_dir, &preserved).unwrap();
+        fs::write(&system_dir, b"not a directory").unwrap();
+
+        let mut changed = cfg.clone();
+        changed.stale_days = 90;
+        let err = save(&cfg_path_str, &changed).unwrap_err();
+        assert!(matches!(err, ConfigError::Io(_)));
+        assert!(!err.to_string().is_empty());
+
+        // The previous config is untouched and no temp file was left behind.
+        assert_eq!(fs::read(preserved.join("config.json")).unwrap(), original);
+        let stray_temp_files = fs::read_dir(&preserved)
+            .unwrap()
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".config.json.tmp")
+            })
+            .count();
+        assert_eq!(stray_temp_files, 0);
+        assert_eq!(fs::read(&system_dir).unwrap(), b"not a directory");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn save_skips_disk_write_when_content_is_unchanged() {
         let tmp = env::temp_dir().join(format!("aibox-cfg-noop-save-{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);

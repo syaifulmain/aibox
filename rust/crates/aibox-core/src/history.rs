@@ -165,6 +165,9 @@ fn load_entries_with_sources(dir_path: &str) -> Vec<LoadedEntry> {
 
     // Reverse lexicographical order on IDs matches newest-first ordering.
     loaded.sort_by(|a, b| entry_id(&b.value).cmp(entry_id(&a.value)));
+    // A retried append can leave the same ID twice; keep the first newest-first
+    // occurrence so a single operation never shows up as two history rows.
+    loaded.dedup_by(|current, previous| entry_id(&current.value) == entry_id(&previous.value));
     loaded
 }
 
@@ -756,5 +759,97 @@ mod tests {
             elapsed.as_millis() < 20,
             "1000-entry list + count took {elapsed:?}, expected < 20 ms"
         );
+    }
+
+    #[test]
+    fn record_operation_history_truncates_large_logs_and_redacts_the_tail() {
+        let dir = TempDir::new("truncate");
+        let state_dir = dir.str_path();
+        let canary = "AIBOX_CANARY_history_truncate_9f3c";
+        let secrets = vec![canary.to_string()];
+
+        let mut log_bytes = Vec::with_capacity(250_000);
+        while log_bytes.len() < 250_000 {
+            log_bytes.extend_from_slice(b"noise line without secrets\n");
+        }
+        log_bytes.extend_from_slice(format!("final token={canary}\n").as_bytes());
+
+        let description = format!("Import failed with {canary}");
+        let reason = format!("stderr contained {canary}");
+        let entries = record_operation_history(&RecordOperationParams {
+            state_dir,
+            max_entries: 50,
+            description: &description,
+            env_name: "secbox",
+            status: "failed",
+            exit_code: 1,
+            started_at_iso: "",
+            log_bytes: &log_bytes,
+            reason: &reason,
+            secret_values: &secrets,
+        })
+        .expect("record");
+        assert_eq!(entries.len(), 1);
+
+        let entry = &entries[0];
+        for field in ["description", "reason"] {
+            let text = entry[field].as_str().expect("text field");
+            assert!(!text.contains(canary), "{field} leaked the canary");
+            assert!(text.contains("[REDACTED]"), "{field} was not redacted");
+        }
+
+        let id = entry["id"].as_str().expect("id");
+        let stored = read_operation_log(state_dir, id, false).expect("log");
+        assert!(
+            stored.starts_with("... [truncated] ...\n"),
+            "large log was not tail-truncated: {:?}",
+            &stored[..stored.len().min(40)]
+        );
+        assert!(stored.len() < log_bytes.len());
+        assert!(
+            stored.len() as i64 <= DEFAULT_LOG_TAIL_BYTES + 64,
+            "log tail kept {} bytes, limit is {DEFAULT_LOG_TAIL_BYTES}",
+            stored.len()
+        );
+        assert!(!stored.contains(canary), "stored log leaked the canary");
+        assert!(stored.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn duplicate_ids_are_deduplicated_and_repeated_loads_are_stable() {
+        let dir = TempDir::new("dedupe");
+        let state_dir = dir.str_path();
+        let hist_dir = history_dir_path(state_dir);
+        fs::create_dir_all(&hist_dir).unwrap();
+
+        assert_eq!(load_history_seen_marker(state_dir), "");
+
+        let jsonl = concat!(
+            "{\"id\":\"20261118-120000-001\",\"description\":\"first\",\"status\":\"failed\"}\n",
+            "{\"id\":\"20261118-120000-001\",\"description\":\"duplicate\",\"status\":\"failed\"}\n",
+            "{\"id\":\"20261118-110000-001\",\"description\":\"older\",\"status\":\"success\"}\n",
+        );
+        atomic_write(
+            &Path::new(&hist_dir).join("2026-11.jsonl"),
+            jsonl.as_bytes(),
+        )
+        .unwrap();
+
+        let first = load_operation_history(state_dir);
+        assert_eq!(first.len(), 2);
+        assert_eq!(first[0]["id"], "20261118-120000-001");
+        assert_eq!(first[0]["description"], "first");
+        assert_eq!(first[1]["id"], "20261118-110000-001");
+
+        let second = load_operation_history(state_dir);
+        assert_eq!(second, first);
+        assert_eq!(second.len(), 2);
+
+        // Acknowledging the newest row and reloading does not duplicate it.
+        let seen = acknowledge_operation_history(state_dir, "20261118-120000-001", "")
+            .expect("acknowledge");
+        assert_eq!(load_history_seen_marker(state_dir), seen);
+        assert_eq!(load_operation_history(state_dir).len(), 2);
+        assert_eq!(recent_failed_history_count(&first, &seen), 0);
     }
 }

@@ -65,6 +65,14 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### Engine and State-Machine Invariants (`aibox-core` inline tests)
+
+- **Auto-snapshot pruning**: seeded xorshift property tests over `auto_snapshots_to_prune` and `auto_snapshots_to_prune_tiered` prove that manual snapshots are never returned, the result count is `max(0, auto - keep)`, the newest `keep`/`keep_recent` snapshots survive, output is oldest-first without duplicates, and re-pruning the survivors is a no-op.
+- **Interval and staleness boundaries**: `should_create_auto_snapshot` is pinned exactly at `interval` (inclusive), one second before it, with manual/broken names, and with a negative interval clamped to zero; `classify_environment_staleness` is pinned at the inclusive stale threshold, the 1–3650 day clamp, templates, unknown timestamps, future clocks, and extreme values. There is no `critical` staleness class, so a running environment past the threshold is reported as stale.
+- **History integrity**: `record_operation_history` keeps tail truncation (`... [truncated] ...`) while redacting secrets in descriptions, reasons, and the retained log tail; repeated loads, acknowledgements, and reloads never duplicate rows. Duplicate IDs left by a retried append are collapsed to the first newest-first occurrence.
+- **Config atomicity**: a failed save caused by a regular file where the parent directory is expected returns `ConfigError::Io`, leaves the previous `config.json` byte-identical, and leaves no `.tmp` files behind.
+- **Refresh state machine**: a sequential fake `CommandRunner` proves that corrupt `incus list` JSON and daemon outages return structured errors while keeping the previously loaded environments and history cache intact, with no duplicate history entries after repeated failures.
+
 ### Property Tests for Pure Core Parsers (`rust/crates/aibox-core/tests/properties.rs`)
 
 - **Seeded, dependency-free generators**: seven property tests cover `sanitize_name`, `parse_size_bytes`, `parse_auto_snapshot_timestamp`, `parse_rsync_itemize`, `parse_diff_excludes`, `parse_allowlist_entries`, and `redact_secrets`/`redact_secrets_bytes`; each runs 300 deterministic xorshift cases and reports the seed, case index, and input on failure. `shell_quote` keeps its existing property test and is not duplicated.

@@ -147,6 +147,15 @@ QT_QPA_PLATFORM=offscreen cargo test --manifest-path rust/Cargo.toml \
 
 When a deliberate output change makes a golden fixture fail, run the suite once with `AIBOX_UPDATE_GOLDEN=1` to rewrite only the changed rows, then re-run without it to verify.
 
+State-machine invariants are covered by inline tests next to the code they protect: auto-snapshot pruning (seeded xorshift property tests), interval and staleness thresholds, history deduplication/truncation/redaction, atomic config saves, and `Engine` refresh failures replayed with a sequential fake `CommandRunner`. They need no Incus daemon, btrfs, network, or desktop session.
+
+```bash
+QT_QPA_PLATFORM=offscreen cargo test --manifest-path rust/Cargo.toml \
+  -p aibox-core --release --locked engine:: -- --nocapture
+QT_QPA_PLATFORM=offscreen cargo test --manifest-path rust/Cargo.toml \
+  -p aibox-core --release --locked snapshot:: -- --nocapture
+```
+
 Source layout:
 
 - `rust/crates/aibox-core/` holds the pure Rust core (config, secrets,

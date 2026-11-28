@@ -629,6 +629,7 @@ mod tests {
     use super::*;
     use crate::process::CommandOutput;
     use std::cell::RefCell;
+    use std::collections::VecDeque;
     use std::fs;
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -699,6 +700,76 @@ mod tests {
                     std_out: "ok\n".to_string(),
                     std_err: String::new(),
                 }
+            }
+        }
+
+        fn socket_writable(&self, _path: &str) -> bool {
+            true
+        }
+    }
+
+    /// Runner whose `incus list` output advances on each call while images and
+    /// storage queries stay fixed, so refresh failures can be replayed in order.
+    struct SequenceRunner {
+        list_outputs: RefCell<VecDeque<CommandOutput>>,
+    }
+
+    impl SequenceRunner {
+        fn new(list_outputs: Vec<CommandOutput>) -> Self {
+            Self {
+                list_outputs: RefCell::new(list_outputs.into()),
+            }
+        }
+
+        fn list_ok(json: &str) -> CommandOutput {
+            CommandOutput {
+                exit_code: 0,
+                std_out: json.to_string(),
+                std_err: String::new(),
+            }
+        }
+
+        fn list_failure(stderr: &str) -> CommandOutput {
+            CommandOutput {
+                exit_code: 1,
+                std_out: String::new(),
+                std_err: stderr.to_string(),
+            }
+        }
+    }
+
+    impl CommandRunner for SequenceRunner {
+        fn run(&self, program: &str, args: &[&str]) -> CommandOutput {
+            if program == "incus" && args.first() == Some(&"list") {
+                return self
+                    .list_outputs
+                    .borrow_mut()
+                    .pop_front()
+                    .unwrap_or_else(|| Self::list_ok("[]"));
+            }
+            if program == "incus" && args.first() == Some(&"image") {
+                return CommandOutput {
+                    exit_code: 0,
+                    std_out: "[]".to_string(),
+                    std_err: String::new(),
+                };
+            }
+            if program == "incus" && args.first() == Some(&"storage") {
+                let std_out = if args.get(1) == Some(&"get") {
+                    "20GiB\n".to_string()
+                } else {
+                    "info:\n  description: \"\"\n  driver: btrfs\n  name: default\n  space used: 1000\n  total space: 10000\n".to_string()
+                };
+                return CommandOutput {
+                    exit_code: 0,
+                    std_out,
+                    std_err: String::new(),
+                };
+            }
+            CommandOutput {
+                exit_code: 0,
+                std_out: String::new(),
+                std_err: String::new(),
             }
         }
 
@@ -887,6 +958,81 @@ mod tests {
         assert!(!d3.catalog_changed);
         assert!(d3.pool_changed);
         assert_eq!(engine.pool_info.size_text, "50GiB");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn refresh_failure_preserves_environments_and_history_cache() {
+        let (dir, mut engine) = make_test_engine("refresh-failure-invariants");
+        let runner = SequenceRunner::new(vec![
+            SequenceRunner::list_ok(
+                r#"[{"name":"dev","type":"container","status":"Running","config":{},"expanded_devices":{},"snapshots":[]}]"#,
+            ),
+            SequenceRunner::list_ok("{not valid json"),
+            SequenceRunner::list_ok("{not valid json"),
+            SequenceRunner::list_failure(
+                "Error: Get \"http://unix.socket/1.0\": dial unix /var/lib/incus/unix.socket: connect: no such file or directory",
+            ),
+        ]);
+
+        // 1. A successful refresh loads the environment.
+        let delta = engine.refresh(&runner).expect("first refresh");
+        assert!(delta.environments_changed);
+        assert_eq!(engine.environments.len(), 1);
+        assert_eq!(engine.environments[0].name, "dev");
+
+        // Seed one failed history entry through the public API. Refresh errors
+        // must neither lose it nor append duplicates.
+        let seeded = record_operation_history(&RecordOperationParams {
+            state_dir: &engine.paths.state_dir,
+            max_entries: 50,
+            description: "Refresh failed",
+            env_name: "dev",
+            status: "failed",
+            exit_code: 1,
+            started_at_iso: "",
+            log_bytes: b"refresh failure\n",
+            reason: "incus list returned invalid JSON",
+            secret_values: &[],
+        })
+        .expect("seed history");
+        engine.set_history_cache(seeded);
+        assert_eq!(engine.recent_failed_history_count(), 1);
+
+        // 2. Corrupt JSON must keep the previously loaded environment and history.
+        let err = engine.refresh(&runner).expect_err("corrupt json");
+        assert!(matches!(
+            err,
+            EngineError::InvalidJson {
+                context: "incus list",
+                ..
+            }
+        ));
+        assert_eq!(engine.environments.len(), 1);
+        assert_eq!(engine.environments[0].name, "dev");
+        assert_eq!(engine.recent_failed_history_count(), 1);
+
+        // 3. Repeating the identical failure and reloading twice must not duplicate.
+        let err = engine.refresh(&runner).expect_err("corrupt json again");
+        assert!(matches!(err, EngineError::InvalidJson { .. }));
+        engine.reload_history();
+        engine.reload_history();
+        assert_eq!(engine.cached_operation_history().len(), 1);
+        assert_eq!(engine.recent_failed_history_count(), 1);
+        assert_eq!(
+            load_operation_history(&engine.paths.state_dir).len(),
+            1,
+            "repeated refresh failures duplicated history entries"
+        );
+
+        // 4. A daemon outage is a structured error and leaves state intact.
+        let err = engine.refresh(&runner).expect_err("daemon down");
+        assert!(matches!(err, EngineError::IncusDaemonUnreachable(_)));
+        assert_eq!(engine.environments.len(), 1);
+        assert_eq!(engine.environments[0].name, "dev");
+        assert_eq!(engine.cached_operation_history().len(), 1);
+        assert_eq!(engine.recent_failed_history_count(), 1);
 
         let _ = fs::remove_dir_all(&dir);
     }

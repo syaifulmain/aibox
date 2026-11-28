@@ -244,3 +244,116 @@ pub fn build_stale_report(
         "totalReclaimableDisplay": format_bytes(reclaimable_bytes),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DAY_SECS: i64 = 86_400;
+    const NOW_EPOCH: i64 = 1_800_000_000;
+
+    #[test]
+    fn classification_threshold_is_inclusive_and_clamped() {
+        let at_threshold =
+            classify_environment_staleness(NOW_EPOCH - 30 * DAY_SECS, false, 30, NOW_EPOCH);
+        assert_eq!(at_threshold.classification, StalenessClass::Stale);
+        assert_eq!(at_threshold.days_unused, 30);
+        assert_eq!(at_threshold.status_key, "stale");
+
+        let one_second_younger =
+            classify_environment_staleness(NOW_EPOCH - 30 * DAY_SECS + 1, false, 30, NOW_EPOCH);
+        assert_eq!(one_second_younger.classification, StalenessClass::Fresh);
+        assert_eq!(one_second_younger.days_unused, 29);
+        assert_eq!(one_second_younger.status_key, "fresh");
+
+        // Zero and negative thresholds clamp up to one day.
+        for stale_days in [0, -10] {
+            assert_eq!(
+                classify_environment_staleness(NOW_EPOCH - DAY_SECS, false, stale_days, NOW_EPOCH)
+                    .classification,
+                StalenessClass::Stale
+            );
+            assert_eq!(
+                classify_environment_staleness(
+                    NOW_EPOCH - DAY_SECS + 1,
+                    false,
+                    stale_days,
+                    NOW_EPOCH
+                )
+                .classification,
+                StalenessClass::Fresh
+            );
+        }
+
+        // Oversized thresholds clamp down to ten years.
+        assert_eq!(
+            classify_environment_staleness(NOW_EPOCH - 3650 * DAY_SECS, false, 100_000, NOW_EPOCH)
+                .classification,
+            StalenessClass::Stale
+        );
+        assert_eq!(
+            classify_environment_staleness(
+                NOW_EPOCH - 3650 * DAY_SECS + 1,
+                false,
+                100_000,
+                NOW_EPOCH
+            )
+            .classification,
+            StalenessClass::Fresh
+        );
+    }
+
+    #[test]
+    fn classification_handles_templates_unknown_and_odd_clock_values() {
+        let template = classify_environment_staleness(0, true, 30, NOW_EPOCH);
+        assert_eq!(template.classification, StalenessClass::Template);
+        assert_eq!(template.days_unused, -1);
+        assert_eq!(template.status_key, "template");
+
+        for last_used in [0, -1, i64::MIN] {
+            let unknown = classify_environment_staleness(last_used, false, 30, NOW_EPOCH);
+            assert_eq!(unknown.classification, StalenessClass::Unknown);
+            assert_eq!(unknown.days_unused, -1);
+            assert_eq!(unknown.status_key, "unknown");
+        }
+
+        // A future last-used timestamp never produces negative days.
+        let future = classify_environment_staleness(NOW_EPOCH + 5 * DAY_SECS, false, 1, NOW_EPOCH);
+        assert_eq!(future.classification, StalenessClass::Fresh);
+        assert_eq!(future.days_unused, 0);
+
+        // Extreme values do not panic or overflow.
+        let huge_now = classify_environment_staleness(NOW_EPOCH, false, 1, i64::MAX);
+        assert_eq!(huge_now.classification, StalenessClass::Stale);
+        assert_eq!(
+            classify_environment_staleness(-5, false, -1, -100).classification,
+            StalenessClass::Unknown
+        );
+    }
+
+    #[test]
+    fn running_environment_uses_same_threshold_without_critical_class() {
+        // There is no `critical` staleness class: a running environment past the
+        // stale threshold is still reported as stale.
+        let environments = vec![json!({
+            "name": "dev",
+            "isTemplate": false,
+            "lastUsedEpoch": NOW_EPOCH - 5 * DAY_SECS,
+            "running": true,
+            "type": "container",
+            "diskUsageBytes": 1024,
+            "snapshotTotalBytes": 0,
+            "workspacePath": "",
+        })];
+
+        let report = build_stale_report(&environments, "", "", 1, NOW_EPOCH);
+        let entries = report["entries"].as_array().expect("entries");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["status"], "stale");
+        assert_eq!(entries[0]["running"], true);
+        assert_eq!(entries[0]["daysUnused"], 5);
+        assert_eq!(report["staleCount"], 1);
+        assert_eq!(report["freshCount"], 0);
+        assert!(report["orphans"].as_array().expect("orphans").is_empty());
+    }
+}
