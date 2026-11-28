@@ -35,8 +35,13 @@ pub fn build_export_steps_with_options(
     let q_name = shell_quote(name);
     let q_backup = shell_quote(backup_file);
     let comp_flag = compression.incus_flag();
+    let strict_header = if write_manifest {
+        "set -e\nset -o pipefail\n"
+    } else {
+        "set -e\n"
+    };
     let mut script = format!(
-        "set -e\n\
+        "{strict_header}\
          mkdir -p \"$(dirname {q_backup})\"\n\
          echo '@@STAGE:15:Exporting instance...'\n\
          incus export {q_name} {q_backup} --compression {comp_flag}\n\
@@ -194,6 +199,7 @@ pub fn export_and_wipe_environment_script_with_options(spec: &ExportAndWipeSpec<
         ));
     }
     if spec.should_write_manifest {
+        script = format!("set -o pipefail\n{script}");
         let q_name = shell_quote(spec.environment_name);
         let manifest_path = manifest_path_for(spec.backup_file);
         let q_manifest = shell_quote(&manifest_path.to_string_lossy());
@@ -267,7 +273,11 @@ pub fn import_environment_script_with_options(
     let ws_create = workspace_create_snippet(workspace_path);
     let q_container_ws = shell_quote(CONTAINER_WORKSPACE_PATH);
 
-    let mut script = String::from("set -e\n");
+    let mut script = String::from(if verify_manifest {
+        "set -e\nset -o pipefail\n"
+    } else {
+        "set -e\n"
+    });
     if verify_manifest {
         let q_manifest = shell_quote(&manifest_path_for(backup_file).to_string_lossy());
         let ws_verify = if !workspace_archive_file.trim().is_empty() {

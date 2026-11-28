@@ -12,7 +12,7 @@ ModalDialog {
     zOrder: 87
     clipCard: true
     size: "md"
-    cardHeight: parent ? Math.min(parent.height - Style.modalGutter, Style.modalWidthSm) : Style.modalWidthSm
+    cardHeight: parent ? Math.min(parent.height - Style.modalGutter, Style.modalHeightCompact) : Style.modalHeightCompact
     onDismissed: {
         portsOverlay.lanBind = false
         portsOverlay.lanConfirmed = false

@@ -115,6 +115,15 @@ pub fn find_orphan_workspace_snapshots(
     incus_snapshots: &[String],
     ws_snapshots: &[String],
 ) -> Vec<String> {
+    if incus_snapshots.len() > 8 {
+        let known: std::collections::HashSet<&str> =
+            incus_snapshots.iter().map(String::as_str).collect();
+        return ws_snapshots
+            .iter()
+            .filter(|ws| !known.contains(ws.as_str()))
+            .cloned()
+            .collect();
+    }
     ws_snapshots
         .iter()
         .filter(|ws| !incus_snapshots.iter().any(|incus| incus == *ws))
@@ -438,7 +447,7 @@ pub fn workspace_unchanged_since_last_snapshot(
         }
     }
 
-    let Some((snap_mtime, snap_path)) = newest_snap else {
+    let Some((_, snap_path)) = newest_snap else {
         return false;
     };
 
@@ -454,7 +463,10 @@ pub fn workspace_unchanged_since_last_snapshot(
     let Some(ws_mtime) = max_tree_mtime(Path::new(&clean_ws), 20_000) else {
         return false;
     };
-    ws_mtime <= snap_mtime
+    let Some(snap_tree_mtime) = max_tree_mtime(Path::new(&snap_path), 20_000) else {
+        return false;
+    };
+    ws_mtime <= snap_tree_mtime
 }
 
 #[cfg(test)]

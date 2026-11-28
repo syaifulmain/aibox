@@ -507,7 +507,8 @@ pub fn session_bridge_script(
         lines.push(XHOST_ROOT_SNIPPET.to_string());
     }
 
-    // Collect all planned device names + known managed prefixes to remove only what exists.
+    // Reconcile every SessionBridge-managed device name and prefix so turning a
+    // bridge Off removes any stale devices left from an earlier Start/Enter.
     let mut managed_exact: Vec<&str> = Vec::new();
     if !desktop.devices.is_empty() {
         managed_exact.extend([WAYLAND_DEVICE, X11_DEVICE]);

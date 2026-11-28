@@ -237,7 +237,7 @@ pub fn sum_env_root_disk_quotas(
             continue;
         }
         if env.disk_quota_bytes > 0 {
-            total += env.disk_quota_bytes;
+            total = total.saturating_add(env.disk_quota_bytes);
         } else {
             unbounded += 1;
         }
@@ -303,7 +303,7 @@ pub fn sum_root_disk_quotas_bytes(
 
         let quota = parse_size_bytes(size_str);
         if quota > 0 {
-            total += quota;
+            total = total.saturating_add(quota);
         } else {
             unbounded += 1;
         }
@@ -324,7 +324,7 @@ pub fn evaluate_pool_overcommit_warning(
     }
 
     let req = requested_bytes.max(0);
-    let projected = existing_quotas_bytes + req;
+    let projected = existing_quotas_bytes.saturating_add(req);
     let overcommit = projected > pool.total_bytes;
     let high_pool = pool.used_percent > 85;
     if !overcommit && !high_pool {
@@ -395,7 +395,7 @@ pub fn pool_warning_for_quota_edit(
             continue;
         }
         if *quota > 0 {
-            other_allocated += *quota;
+            other_allocated = other_allocated.saturating_add(*quota);
         } else {
             unbounded += 1;
         }
@@ -454,6 +454,27 @@ pub fn parse_pool_size_spec(spec: &str) -> Option<i64> {
         return None;
     }
     Some(bytes.round() as i64)
+}
+
+/// Rewrites `TB`/`GB`/`MB` (and bare numbers) to binary units so Incus
+/// agrees with `parse_pool_size_spec` instead of using decimal sizes.
+pub fn canonicalize_pool_size_spec(spec: &str) -> String {
+    let trimmed = spec.trim();
+    let upper = trimmed.to_uppercase();
+    for (short, binary) in [("TB", "TiB"), ("GB", "GiB"), ("MB", "MiB")] {
+        if upper.ends_with(short) {
+            let number = trimmed[..trimmed.len() - 2].trim();
+            return format!("{number}{binary}");
+        }
+    }
+    if trimmed
+        .chars()
+        .all(|c| c.is_ascii_digit() || c == '.' || c == ',')
+        && !trimmed.is_empty()
+    {
+        return format!("{trimmed}GiB");
+    }
+    trimmed.to_string()
 }
 
 /// Validates a storage pool resize request; returns an empty string when valid.
@@ -689,5 +710,31 @@ info:
             sum_env_root_disk_quotas(&envs, "env-a", "default"),
             sum_root_disk_quotas_bytes(json_str, "env-a", "default")
         );
+    }
+
+    #[test]
+    fn canonicalize_pool_size_spec_maps_decimal_units_to_binary() {
+        assert_eq!(canonicalize_pool_size_spec("62GB"), "62GiB");
+        assert_eq!(canonicalize_pool_size_spec("2048MB"), "2048MiB");
+        assert_eq!(canonicalize_pool_size_spec(" 1.5tb "), "1.5TiB");
+        assert_eq!(canonicalize_pool_size_spec("60"), "60GiB");
+        assert_eq!(canonicalize_pool_size_spec("62GiB"), "62GiB");
+    }
+
+    #[test]
+    fn validate_storage_pool_resize_treats_gb_as_gib() {
+        let pool = StoragePoolInfo {
+            valid: true,
+            name: "default".to_string(),
+            driver: "btrfs".to_string(),
+            used_bytes: 10 * GIB,
+            total_bytes: 60 * GIB,
+            used_percent: 17,
+            size_text: "60GiB".to_string(),
+            resizable: true,
+        };
+        assert!(validate_storage_pool_resize(false, false, &pool, "62GB", 100 * GIB).is_empty());
+        assert!(!validate_storage_pool_resize(false, false, &pool, "60GB", 100 * GIB).is_empty());
+        assert!(validate_storage_pool_resize(false, false, &pool, "62GiB", 100 * GIB).is_empty());
     }
 }

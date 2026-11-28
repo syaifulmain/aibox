@@ -238,6 +238,76 @@ impl Engine {
         Self::fetch_snapshot_with_options(runner, true, true)
     }
 
+    /// Fetches raw Incus CLI outputs with optional catalog and storage pool queries,
+    /// running independent `incus` queries concurrently when `runner` is `Sync`.
+    pub fn fetch_snapshot_parallel(
+        runner: &(impl CommandRunner + Sync),
+        include_catalog: bool,
+        include_pool: bool,
+    ) -> Result<RawSnapshot, EngineError> {
+        if !include_catalog && !include_pool {
+            return Self::fetch_snapshot_with_options(runner, false, false);
+        }
+
+        let (list_res, images_json, pool_pair) = std::thread::scope(|scope| {
+            let list_handle = scope.spawn(|| runner.run("incus", &["list", "--format=json"]));
+            let images_handle = include_catalog.then(|| {
+                scope.spawn(|| {
+                    let img_out = runner.run("incus", &["image", "list", "--format=json"]);
+                    if img_out.exit_code == 0 {
+                        img_out.std_out.into_bytes()
+                    } else {
+                        Vec::new()
+                    }
+                })
+            });
+            let pool_handle = include_pool.then(|| {
+                scope.spawn(|| {
+                    let mut storage_info_text = String::new();
+                    let mut pool_size_text = String::new();
+                    let mut pool_out =
+                        runner.run("incus", &["storage", "info", "default", "--bytes"]);
+                    if pool_out.exit_code != 0 {
+                        pool_out = runner.run("incus", &["storage", "info", "default"]);
+                    }
+                    if pool_out.exit_code == 0 {
+                        storage_info_text = pool_out.std_out;
+                    }
+                    let size_out = runner.run("incus", &["storage", "get", "default", "size"]);
+                    if size_out.exit_code == 0 {
+                        pool_size_text = size_out.std_out.trim().to_string();
+                    }
+                    (storage_info_text, pool_size_text)
+                })
+            });
+
+            let out = list_handle.join().unwrap_or_default();
+            let images = images_handle
+                .and_then(|h| h.join().ok())
+                .unwrap_or_default();
+            let pool = pool_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+            (out, images, pool)
+        });
+
+        if list_res.exit_code != 0 {
+            let err = list_res.std_err.trim();
+            return Err(EngineError::IncusDaemonUnreachable(if err.is_empty() {
+                "Incus daemon is not reachable.".to_string()
+            } else {
+                err.to_string()
+            }));
+        }
+
+        Ok(RawSnapshot {
+            list_json: list_res.std_out.into_bytes(),
+            images_json,
+            storage_info_text: pool_pair.0,
+            pool_size_text: pool_pair.1,
+            include_catalog,
+            include_pool,
+        })
+    }
+
     /// Fetches raw Incus CLI outputs with optional catalog and storage pool queries.
     pub fn fetch_snapshot_with_options(
         runner: &dyn CommandRunner,

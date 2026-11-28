@@ -170,7 +170,7 @@ ModalDialog {
         FlatInput {
             id: quotaProcField
             Layout.fillWidth: true
-            placeholder: "4096 or Unlimited"
+            placeholder: qsTr("4096 or Unlimited")
         }
     }
 
