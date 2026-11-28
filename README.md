@@ -156,6 +156,13 @@ QT_QPA_PLATFORM=offscreen cargo test --manifest-path rust/Cargo.toml \
   -p aibox-core --release --locked snapshot:: -- --nocapture
 ```
 
+Lifecycle end-to-end tests run the real create, clone, start/stop, snapshot, export/import, and wipe scripts against a stateful fake `incus` on a temporary `PATH`, with `btrfs`, `script`, `sleep`, `setfacl`, and `xhost` stubbed out. Any subcommand the fake does not implement exits `99` and prints `unhandled: ...`, so a harness gap fails instead of passing silently. The fake keeps its state and `HOME`/`TMPDIR` in a `/dev/shm` scratch tree, so no real Incus daemon, btrfs filesystem, network, or desktop session is touched:
+
+```bash
+QT_QPA_PLATFORM=offscreen cargo test --manifest-path rust/Cargo.toml \
+  -p aibox-core --release --locked --test e2e_lifecycle -- --nocapture --test-threads=1
+```
+
 Source layout:
 
 - `rust/crates/aibox-core/` holds the pure Rust core (config, secrets,

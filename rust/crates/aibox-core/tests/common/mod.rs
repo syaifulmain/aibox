@@ -87,23 +87,40 @@ impl TempDir {
     /// Names the directory with PID, timestamp, and a process-wide counter so
     /// parallel test threads and repeated runs never collide.
     pub fn new(prefix: &str) -> Self {
-        let counter = TEMP_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let path = env::temp_dir().join(format!(
-            "aibox-test-{prefix}-{}-{nanos}-{counter}",
-            std::process::id()
-        ));
+        let path = unique_path(&env::temp_dir(), prefix);
         fs::create_dir_all(&path)
             .unwrap_or_else(|e| panic!("failed to create {}: {e}", path.display()));
         Self(path)
     }
 
+    /// Prefers `/dev/shm` (tmpfs) for filesystem-heavy tests and falls back to
+    /// the system temp dir when it is missing or not writable.
+    pub fn new_preferred(prefix: &str) -> Self {
+        let shm = Path::new("/dev/shm");
+        if shm.is_dir() {
+            let path = unique_path(shm, prefix);
+            if fs::create_dir_all(&path).is_ok() {
+                return Self(path);
+            }
+        }
+        Self::new(prefix)
+    }
+
     pub fn path(&self) -> &Path {
         &self.0
     }
+}
+
+fn unique_path(base: &Path, prefix: &str) -> PathBuf {
+    let counter = TEMP_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    base.join(format!(
+        "aibox-test-{prefix}-{}-{nanos}-{counter}",
+        std::process::id()
+    ))
 }
 
 impl Drop for TempDir {
