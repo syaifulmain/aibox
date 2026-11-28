@@ -36,7 +36,7 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 | [rust/Cargo.toml](rust/Cargo.toml) | Workspace | Cargo workspace (`aibox-core`, `aibox-app`), version `0.3.0`. |
 | [rust/crates/aibox-core/src/](rust/crates/aibox-core/src) | Source (Rust) | Pure Rust application core: `util`, `config`, `theme`, `i18n`, `secrets`, `session`, `history`, `snapshot`, `workspace`, `network`, `display`, `backup`, `health`, `provision`, `incus`, `task`, `engine`, and headless `cli`. |
 | [rust/crates/aibox-core/tests/golden/](rust/crates/aibox-core/tests/golden) | Golden Fixtures | Committed `.jsonl` parity fixtures replayed by `aibox-core` `golden.rs`. |
-| [rust/crates/aibox-core/tests/](rust/crates/aibox-core/tests) | Integration Tests | `script_syntax.rs` parses every generated shell script with `bash -n`, `archive_security.rs` extracts adversarial workspace tarballs (`../`, absolute paths, escaping symlinks, hardlinks), `i18n_catalog_lint.rs` checks QML `qsTr` parity with `en.json`, `file_size_lint.rs` enforces the 1500-line ceiling, and `theme_palette_golden.rs` snapshots the theme palette. Shared helpers live in `tests/common/mod.rs`. |
+| [rust/crates/aibox-core/tests/](rust/crates/aibox-core/tests) | Integration Tests | `script_syntax.rs` parses every generated shell script with `bash -n`, `archive_security.rs` extracts adversarial workspace tarballs (`../`, absolute paths, escaping symlinks, hardlinks), `secrets_failure.rs` stubs `incus` through `PATH` to cover failed/successful secret pushes (canary redaction, `0600` host file, `0400` remote, temp-file cleanup) and atomic store write failures, `i18n_catalog_lint.rs` checks QML `qsTr` parity with `en.json`, `file_size_lint.rs` enforces the 1500-line ceiling, and `theme_palette_golden.rs` snapshots the theme palette. Shared helpers live in `tests/common/mod.rs`. |
 | [rust/crates/aibox-app/src/main.rs](rust/crates/aibox-app/src/main.rs) & [lib.rs](rust/crates/aibox-app/src/lib.rs) | Source (Rust) | Process entry point dispatching `--redact-session` and headless CLI in Rust, and calling `aibox_gui_main` for the QML GUI. |
 | [rust/crates/aibox-app/src/qt_backend*.rs](rust/crates/aibox-app/src/qt_backend.rs) | Source (Rust) | `cxx-qt` `Backend` QObject wrapping `Engine` and GUI state, split by feature module (`config`, `secrets`, `snapshot`, `workspace`, `network`, `backup`, `health`, `provision`, `sessions`, `task`). |
 | [rust/crates/aibox-app/src/qt_theme.rs](rust/crates/aibox-app/src/qt_theme.rs), [qt_translator.rs](rust/crates/aibox-app/src/qt_translator.rs) & [qt_watcher.rs](rust/crates/aibox-app/src/qt_watcher.rs) | Source (Rust) | `cxx-qt` `Theme` and `TranslatorState` QObjects backed by a shared debounced directory watcher (`notify`) and Hyprland rounding query. |
@@ -64,6 +64,15 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 ---
 
 ## 3. Changelog
+
+### Secrets Failure Paths (`rust/crates/aibox-core/tests/secrets_failure.rs`)
+
+- **Failed injection leaves nothing behind**: A stubbed `incus` on `PATH` exits non-zero with a random `AIBOX_CANARY_*` value on stderr; `push_environment_secrets_to_container` returns an error whose message is redacted (`[REDACTED]`, no canary), and neither `XDG_RUNTIME_DIR` nor the `TMPDIR` fallback keeps an `aibox-*.env` file.
+- **Successful push contract**: the captured host file is `0600` with `NAME='value'` content, the remote argument is `devbox/dev/shm/aibox-*.env` pushed with `--mode 0400`, and the host temp file is gone once the call returns.
+- **Structured temp-file failure**: an `XDG_RUNTIME_DIR` pointing at a regular file plus a `TMPDIR` below a regular file make both `create_host_temp_secret_file` and the push return `SecretsError::TempFile` instead of panicking.
+- **Extreme quoting round-trips through bash**: values containing newlines, single quotes, `$()`, backticks, backslashes, tabs and double quotes source back byte-identically via `bash -c '. "$1"; printf %s "$TOKEN"'`.
+- **Store failures never damage the old file**: saving through a regular file returns an error without creating a store, and a forced atomic-write failure keeps the previous `secrets.json` byte-identical with mode `0600`, no temp file, and no canary in memory or on disk.
+- **Canary scan of the state dir**: after a failed push, a recursive scan of the state directory (including a redacted session log written from the same stderr) finds no trace of the canary.
 
 ### Archive Path Security (`rust/crates/aibox-core/src/backup/`, `tests/archive_security.rs`, `src/workspace/diff/restore.rs`)
 
