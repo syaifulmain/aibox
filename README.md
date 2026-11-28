@@ -155,8 +155,8 @@ Source layout:
   spacing, type scale, radii, control sizes and modal metrics. `ModalDialog` is
   the shared modal shell, so dialogs only declare their own content. Live
   Omarchy colours and rounding come from the Rust `Theme` QObject.
-- `src/i18n/` holds the translation catalogs and `src/resources.qrc` bundles
-  them with the QML files.
+- `src/i18n/en.json` is the English catalog; `src/resources.qrc` bundles it
+  with the QML files.
 
 Read [AGENTS.md](AGENTS.md) before changing the code. For a quick visual smoke
 test without a display:
@@ -176,9 +176,9 @@ QT_QPA_PLATFORM=offscreen cargo test --release --locked --manifest-path rust/Car
 
 AIBox reads the active language code from `~/.config/omarchy/language` (falling back to English). To add a new language (for example Indonesian, `id`):
 
-1. Copy `src/i18n/da.json` to `src/i18n/id.json` and translate the values. Preserve all `%n` and positional (`%1`, `%2`, ...) placeholders, and use CLDR plural form objects (such as `{"other": "..."}` or `{"one": "...", "other": "..."}`) for `%n` keys.
+1. Copy `src/i18n/en.json` to `src/i18n/id.json` and translate the values. Preserve all `%n` and positional (`%1`, `%2`, ...) placeholders, and use CLDR plural form objects (such as `{"other": "..."}` or `{"one": "...", "other": "..."}`) for `%n` keys.
 2. Register `<file alias="i18n/id.json">i18n/id.json</file>` in `src/resources.qrc`.
-3. Run `./bin/install` and `./bin/test` to rebuild the Qt resource bundle and run the test suite (`i18n_catalog_lint` verifies QML `qsTr()` coverage, orphan keys, and placeholder parity).
+3. Run `./bin/install` and `./bin/test` to rebuild the Qt resource bundle and run the test suite (`i18n_catalog_lint` verifies that `en.json` has no orphan keys and placeholder parity is intact).
 4. Write the language code (e.g. `id` or `pt-BR`) to `~/.config/omarchy/language`; `TranslatorState` reloads live.
 
 ## Uninstall

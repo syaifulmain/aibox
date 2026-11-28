@@ -59,7 +59,7 @@ src/qml/                  QML user interface, Main.qml is the window shell
 src/qml/components/       reusable QML controls (buttons, inputs, modal header)
 src/qml/dialogs/          modal overlays (create, clone, wipe, history, secrets)
 src/qml/panels/           layout sections (header, banner, content, settings)
-src/i18n/                 translation catalogs (en.json, da.json)
+src/i18n/                 English translation catalog (en.json)
 src/resources.qrc         Qt resource manifest for QML and catalogs
 ```
 
@@ -120,8 +120,8 @@ alias that matches its import path.
   `Style.qml`, the design-token singleton. Dialogs build on `ModalDialog` and
   only declare their own content. Pass the window reference only when a control
   needs window functions, not just colours or fonts.
-- Every new user-visible string uses `qsTr()` and is added to both
-  `src/i18n/en.json` and `src/i18n/da.json`.
+- Every new user-visible string uses `qsTr()` and is added to
+  `src/i18n/en.json`.
 - Comments explain why, not what. Keep them short and in English.
 
 ### Naming, prefixes, and domain glossary

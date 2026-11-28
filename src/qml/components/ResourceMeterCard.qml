@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Controls
 
 // Compact resource card built on Card with a primary value, optional usage
 // meter and alert colouring. Disk, memory and CPU all use the same layout.
@@ -15,7 +14,6 @@ Card {
     property bool active: false
     property bool interactive: false
     property bool expanded: false
-    property string hint: ""
     property Component expandedContent: null
 
     signal clicked()
@@ -42,10 +40,6 @@ Card {
         enabled: root.interactive
         onTapped: root.clicked()
     }
-
-    ToolTip.visible: root.interactive && cardHover.hovered && root.hint.length > 0
-    ToolTip.delay: 500
-    ToolTip.text: root.hint
 
     RowLayout {
         Layout.fillWidth: true

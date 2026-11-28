@@ -199,9 +199,6 @@ Item {
                     interactive: true
                     expanded: root.cpuExpanded
                     expandedContent: cpuCoresGrid
-                    hint: root.cpuExpanded
-                          ? qsTr("Click to collapse core usage")
-                          : qsTr("Click to expand core usage")
                     onClicked: root.cpuExpandedEnv = root.cpuExpanded
                                                     ? ""
                                                     : (root.env.name || "")
@@ -342,12 +339,6 @@ Item {
                         font.pixelSize: (root.env.fileAccessActive || false)
                                         ? Style.fontBody
                                         : Style.fontSmall
-                        ToolTip.visible: rootUrlHover.hovered
-                        ToolTip.delay: 400
-                        ToolTip.text: (root.env.fileAccessActive || false)
-                                      ? qsTr("Click to copy this SFTP URL")
-                                      : qsTr("Browse this environment's root filesystem in your file manager over a localhost-only, passwordless SFTP connection. Anyone on this machine can read and write files as root while it is enabled.")
-
                         HoverHandler {
                             id: rootUrlHover
                             cursorShape: (root.env.fileAccessActive || false)

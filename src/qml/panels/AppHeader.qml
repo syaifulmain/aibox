@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Controls
 import "../components"
 
 Rectangle {
@@ -56,8 +55,6 @@ Rectangle {
                 disabled: backend.firstRun
                 Layout.alignment: Qt.AlignVCenter
                 onClicked: app.toolsVisible = true
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("Secrets, backups, history and cleanup")
             }
 
             ActionButton {
@@ -66,8 +63,6 @@ Rectangle {
                 disabled: backend.firstRun || backend.busy
                 Layout.alignment: Qt.AlignVCenter
                 onClicked: app.openSettings(0)
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("Configuration (3)")
             }
 
             ActionButton {

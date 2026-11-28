@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Controls
 import "../components"
 
 // Network mode, address and per-environment network actions.
@@ -38,9 +37,6 @@ Card {
             color: canCopy ? theme.accentText : theme.textPrimary
             font.family: Style.fontMono
             font.pixelSize: Style.fontSmall
-            ToolTip.visible: canCopy && metricHover.hovered
-            ToolTip.delay: 500
-            ToolTip.text: qsTr("Click to copy this address")
 
             HoverHandler {
                 id: metricHover

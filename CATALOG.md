@@ -49,7 +49,7 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 | [src/qml/dialogs/](src/qml/dialogs) | Source (QML) | Modal overlays: Create, Clone, Environment Actions, First Run, Wipe, Restore, Change Review, Help, History, Egress, Ports, Mounts, Edit Quotas, Backups, Secrets, Stale Report, Tools. |
 | [src/qml/panels/](src/qml/panels) | Source (QML) | Main layout: `AppHeader`, `StatusBanner`, `MainContent` composition, `EnvironmentList`, `EnvironmentInspector`, `NetworkModeCard`, `AutostartCard`, `DesktopIntegrationCard`, `AudioCard`, `GpuVideoCard`, `HostServicesCard`, `ExtraDevicesCard`, `SnapshotsCard`, `OsCatalogPanel`, and `SettingsPanel` with its `settings/` sections (locations, storage pool, OS catalog, create options, safety). |
 | [src/resources.qrc](src/resources.qrc) | Resource | Bundles QML and translation catalogs directly into the `aibox` binary. |
-| [src/i18n/en.json](src/i18n/en.json) & [da.json](src/i18n/da.json) | Localization | English plural rules and localization catalogs. |
+| [src/i18n/en.json](src/i18n/en.json) | Localization | English source strings and plural rules. |
 | [pkgbuild/PKGBUILD](pkgbuild/PKGBUILD) | Packaging | Arch Linux package definition (`0.3.0`) installing `/usr/bin/aibox`, license, SVG icon, and `.desktop` entry. |
 | [pkgbuild/aibox.desktop](pkgbuild/aibox.desktop) | Launcher | Desktop entry for the Omarchy App Launcher (`Super + Space`). |
 | [pkgbuild/aibox.svg](pkgbuild/aibox.svg) | Asset | Scalable SVG application icon. |
@@ -63,6 +63,11 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 ---
 
 ## 3. Changelog
+
+### Remove Hover Tooltips and Danish Catalog (`src/qml`, `src/i18n`, `src/resources.qrc`, `rust/crates/aibox-core/tests/i18n_catalog_lint.rs`, docs)
+
+- **Removed every hover tooltip**: `AppHeader.qml`, `NetworkModeCard.qml`, `EnvironmentInspector.qml`, and `ResourceMeterCard.qml` no longer show `ToolTip` popups on buttons, copyable values, the root-file-access row, or the expandable CPU card. The now-unused `hint` property was dropped from `ResourceMeterCard`, and its tooltip-only strings were removed from `en.json`.
+- **English-only catalog**: deleted `src/i18n/da.json` and its `src/resources.qrc` entry. `i18n_catalog_lint` now validates only `en.json` for orphan keys and placeholder parity, and the README/AGENTS localization guidance points at `en.json`.
 
 ### Shared Workspace Inspector Cleanup (`src/qml`, `src/i18n`, `README.md`)
 
