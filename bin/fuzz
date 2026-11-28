@@ -1,0 +1,70 @@
+#!/bin/sh
+set -eu
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+DEFAULT_TARGETS="incus_list_parse cli_parse_args backup_manifest i18n_catalog"
+FUZZ_SEED=20261128
+
+MAX_TIME=60
+BUILD=0
+TARGETS=""
+for arg in "$@"; do
+    case "$arg" in
+        --build)
+            BUILD=1
+            ;;
+        --seconds=*)
+            MAX_TIME="${arg#--seconds=}"
+            ;;
+        --seconds)
+            echo "--seconds requires a value: --seconds=30" >&2
+            exit 2
+            ;;
+        -*)
+            echo "Unknown option: $arg (supported: --build, --seconds=N)" >&2
+            exit 2
+            ;;
+        *)
+            TARGETS="$TARGETS $arg"
+            ;;
+    esac
+done
+
+if [ -z "$TARGETS" ]; then
+    TARGETS="$DEFAULT_TARGETS"
+fi
+
+if ! cargo +nightly --version >/dev/null 2>&1; then
+    echo "nightly toolchain not found. Install it with:" >&2
+    echo "  rustup toolchain install nightly" >&2
+    exit 1
+fi
+if ! cargo fuzz --version >/dev/null 2>&1; then
+    echo "cargo-fuzz not found. Install it with:" >&2
+    echo "  cargo install cargo-fuzz" >&2
+    exit 1
+fi
+
+cd "$ROOT/rust"
+
+if [ "$BUILD" -eq 1 ]; then
+    cargo +nightly fuzz build
+fi
+
+for target in $TARGETS; do
+    seeds="fuzz/seeds/$target"
+    if [ ! -d "$seeds" ]; then
+        echo "Unknown fuzz target: $target (no $seeds)" >&2
+        exit 2
+    fi
+    # Rebuild the disposable corpus from the committed seeds so a run is
+    # reproducible from the fixed libFuzzer seed.
+    corpus="fuzz/corpus/$target"
+    rm -rf "$corpus"
+    mkdir -p "$corpus"
+    cp "$seeds"/* "$corpus"/
+    echo "==> fuzzing $target for ${MAX_TIME}s (seed $FUZZ_SEED)"
+    cargo +nightly fuzz run "$target" "$corpus" -- \
+        -max_total_time="$MAX_TIME" \
+        -seed="$FUZZ_SEED"
+done

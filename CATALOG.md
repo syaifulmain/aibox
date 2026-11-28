@@ -57,6 +57,9 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 | [bin/setup-system](bin/setup-system) | Script | Automated host setup script for Incus, Btrfs storage pool, UFW rules, and GPU/KVM profile. |
 | [bin/build](bin/build) | Script | Compiles the `aibox-app` binary into `rust/target/release/aibox` via `cargo build --release --locked -p aibox-app`. |
 | [bin/test](bin/test) | Script | Runs `cargo fmt --all --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test --workspace --release --locked` with `QT_QPA_PLATFORM=offscreen`. |
+| [bin/fuzz](bin/fuzz) | Script | Runs the nightly `rust/fuzz` targets with a fixed libFuzzer seed from the committed seeds (`--seconds=N`, `--build`, optional target names); never used by `./bin/test`. |
+| [rust/fuzz/](rust/fuzz) | Fuzz Harness | Standalone Cargo workspace with `cargo-fuzz` targets `incus_list_parse`, `cli_parse_args`, `backup_manifest`, and `i18n_catalog`, plus a committed seed corpus under `fuzz/seeds/` (< 120 KB) and a small `Cargo.lock`. |
+| [.github/workflows/fuzz.yml](.github/workflows/fuzz.yml) | CI | Weekly and manual `Fuzz` workflow: nightly toolchain, `cargo-fuzz`, 60 seconds per target, artifact upload on failure. |
 | [bin/install](bin/install) | Script | Standard installation entry point; builds the application and installs it into `~/.local/` (`~/.local/bin/aibox`, desktop entry, icon, and license) without `sudo`, or builds/installs the Arch Linux package with `--system`. |
 | [bin/uninstall](bin/uninstall) | Script | Cleanly removes the user-local `aibox` installation and any legacy `aibox` pacman package (with `--full` option to also remove Incus, UFW rules, and all containers). |
 | [AGENTS.md](AGENTS.md) | Agent Policy | Mandatory workflow, repository layout, style rules, and maintenance guidance for human and AI contributors (English, no emoji). |
@@ -64,6 +67,14 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 ---
 
 ## 3. Changelog
+
+### Deterministic Fuzz Targets for External Parsers (`rust/fuzz/`, `bin/fuzz`, `.github/workflows/fuzz.yml`)
+
+- **Standalone nightly workspace**: `rust/fuzz` is its own Cargo workspace (`[workspace]` in `fuzz/Cargo.toml`), so the nightly-only `libfuzzer-sys` crate and its `aibox-core` path dependency never join the main workspace. `./bin/test` keeps running on stable with no nightly toolchain or `cargo-fuzz` installed.
+- **Four targets**: `incus_list_parse` feeds arbitrary bytes through `incus::list::parse` with a fresh `CounterState` and the GUI parse defaults; `cli_parse_args` splits UTF-8 on NUL and calls `cli::parse_args`; `backup_manifest` calls the `fuzzing`-feature byte entry point for backup manifest validation; `i18n_catalog` calls `i18n::Catalog::from_json_layers`.
+- **No production API creep**: the only production change is a `fuzzing` Cargo feature on `aibox-core` plus a `#[cfg(feature = "fuzzing")]` wrapper that reuses the exact `read_backup_manifest` validation path (the file reader now delegates to a shared `parse_manifest_text`). The feature is off for every normal build and test.
+- **Small committed corpus, deterministic runs**: `fuzz/seeds/` holds the 20-instance Incus fixture, three golden `incus list` payloads, six golden argv arrays, two manifest documents, and `src/i18n/en.json` (112 KB total). `bin/fuzz` rebuilds the disposable, gitignored corpus from those seeds and passes `-seed=20261128` with a `-max_total_time` bound, so a CI run is reproducible; `corpus/`, `artifacts/`, and `target/` stay untracked.
+- **Scheduled, not a PR gate**: `.github/workflows/fuzz.yml` runs weekly (Mondays 04:00 UTC) and on `workflow_dispatch`, builds the targets, fuzzes each one for 60 seconds, and uploads `rust/fuzz/artifacts/` only on failure. Local verification also ran all four targets for 30 seconds each (about 2.1 million executions total) without a crash.
 
 ### Offscreen Theme Visual Regression Baselines (`rust/crates/aibox-app/tests/theme_visual_diff.rs`, `tests/visual-baselines/theme-hashes.json`)
 

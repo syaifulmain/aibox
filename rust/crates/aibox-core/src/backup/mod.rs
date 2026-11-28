@@ -22,6 +22,8 @@ pub use export::{
     sha256_file, should_create_scheduled_backup, validate_export_request, write_backup_manifest,
     BackupError, BackupManifest, CompressionCodec, ScheduledBackupPlan, ScheduledBackupPolicy,
 };
+#[cfg(feature = "fuzzing")]
+pub use import::read_backup_manifest_bytes_for_fuzz;
 pub use import::{
     delete_backup_files, is_safe_archive_member, read_backup_manifest, unsafe_archive_members,
     validate_import_request, verify_backup_archive, ArchiveVerification,

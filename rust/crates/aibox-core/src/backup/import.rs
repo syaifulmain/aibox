@@ -37,18 +37,11 @@ pub struct ArchiveVerification {
     pub workspace_sha256: Option<String>,
 }
 
-/// Reads `<backup_file>.manifest.json` if it exists. Returns `Ok(None)` for legacy archives without a manifest.
-pub fn read_backup_manifest(backup_file: &str) -> Result<Option<BackupManifest>, BackupError> {
-    let manifest_path = manifest_path_for(backup_file);
-    if !manifest_path.exists() {
-        return Ok(None);
-    }
-    let raw = fs::read_to_string(&manifest_path).map_err(|e| BackupError::Io {
-        path: manifest_path.display().to_string(),
-        source: e,
-    })?;
+/// Parses and validates a manifest payload. Shared by the file reader and the
+/// fuzz entry point so both exercise identical validation.
+fn parse_manifest_text(raw: &str, manifest_path: &Path) -> Result<BackupManifest, BackupError> {
     let manifest: BackupManifest =
-        serde_json::from_str(&raw).map_err(|e| BackupError::ManifestCorrupt {
+        serde_json::from_str(raw).map_err(|e| BackupError::ManifestCorrupt {
             path: manifest_path.display().to_string(),
             reason: e.to_string(),
         })?;
@@ -69,7 +62,32 @@ pub fn read_backup_manifest(backup_file: &str) -> Result<Option<BackupManifest>,
             reason: "invalid archiveSha256 digest".to_string(),
         });
     }
-    Ok(Some(manifest))
+    Ok(manifest)
+}
+
+/// Reads `<backup_file>.manifest.json` if it exists. Returns `Ok(None)` for legacy archives without a manifest.
+pub fn read_backup_manifest(backup_file: &str) -> Result<Option<BackupManifest>, BackupError> {
+    let manifest_path = manifest_path_for(backup_file);
+    if !manifest_path.exists() {
+        return Ok(None);
+    }
+    let raw = fs::read_to_string(&manifest_path).map_err(|e| BackupError::Io {
+        path: manifest_path.display().to_string(),
+        source: e,
+    })?;
+    parse_manifest_text(&raw, &manifest_path).map(Some)
+}
+
+/// Byte-slice entry point for `rust/fuzz`; invalid UTF-8 is treated as a
+/// corrupt (or absent) manifest rather than a panic.
+#[cfg(feature = "fuzzing")]
+pub fn read_backup_manifest_bytes_for_fuzz(
+    data: &[u8],
+) -> Result<Option<BackupManifest>, BackupError> {
+    let Ok(raw) = std::str::from_utf8(data) else {
+        return Ok(None);
+    };
+    parse_manifest_text(raw, Path::new("fuzz.manifest.json")).map(Some)
 }
 
 fn verify_file_against_expected(

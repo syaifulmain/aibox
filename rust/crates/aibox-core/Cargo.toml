@@ -11,6 +11,11 @@ name = "task_lock_concurrency"
 path = "tests/task_lock_concurrency.rs"
 harness = false
 
+[features]
+# Exposes byte-slice entry points for the nightly-only `rust/fuzz` crate.
+# Never enabled by `./bin/test` or the packaged binary.
+fuzzing = []
+
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 libc = "0.2"

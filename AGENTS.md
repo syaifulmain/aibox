@@ -50,6 +50,7 @@ without installing. Always finish with `./bin/install` and `./bin/test`.
 ```
 rust/
   Cargo.toml              Cargo workspace (aibox-core, aibox-app)
+  fuzz/                   Standalone nightly cargo-fuzz workspace (never a member)
   crates/
     aibox-core/           pure Rust core (logic, CLI, Engine, unit & golden tests)
     aibox-app/            cxx-qt binary crate (QObjects, cpp/ shims, QML smoke tests)

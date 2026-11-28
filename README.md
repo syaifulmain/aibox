@@ -135,8 +135,30 @@ For headless scripting and terminal workflows, use `aibox [--project <dir>] <com
 ./bin/build     # compile into rust/target/release/aibox (fast loop)
 ./bin/test      # run fmt, clippy, and the Rust/Qt/QML test suite (--fast / --nextest)
 ./bin/coverage  # run aibox-core coverage summary via cargo-llvm-cov
+./bin/fuzz      # run the nightly fuzz targets (--seconds=N, --build, target names)
 ./bin/install   # build and install into ~/.local/ (or --system for makepkg)
 ```
+
+`rust/fuzz` is a standalone Cargo workspace with four `cargo-fuzz` targets for
+external input: `incus_list_parse` (`incus list` JSON), `cli_parse_args`
+(NUL-separated argv), `backup_manifest` (backup manifest sidecar), and
+`i18n_catalog` (translation JSON). It never becomes a member of the main
+workspace, so `./bin/test` stays on stable and never needs nightly:
+
+```bash
+rustup toolchain install nightly
+cargo install cargo-fuzz
+./bin/fuzz --seconds=60                       # all targets, fixed libFuzzer seed
+./bin/fuzz --build --seconds=60 incus_list_parse
+cd rust && cargo +nightly fuzz run incus_list_parse -- -max_total_time=60
+```
+
+Committed seeds live in `rust/fuzz/seeds/<target>/` (under 120 KB total), while
+`rust/fuzz/corpus/`, `artifacts/`, and `target/` stay out of git. `bin/fuzz`
+rebuilds the corpus from the seeds and passes `-seed=20261128`, so each run is
+bounded by `-max_total_time` and reproducible. A weekly `Fuzz` workflow
+(`.github/workflows/fuzz.yml`) runs every target for 60 seconds and uploads
+`rust/fuzz/artifacts/` on failure; fuzzing is never a pull-request gate.
 
 `rust/crates/aibox-core/tests/properties.rs` covers pure parsers and normalizers with seeded xorshift generators, so every property test is reproducible from its printed seed and runs under the normal `--release` profile. To debug a failure with unwinding panics, use the `test-release` profile (it inherits release speed but keeps `panic = "unwind"`; the release profile stays `panic = "abort"`):
 

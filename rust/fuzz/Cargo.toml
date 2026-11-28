@@ -1,0 +1,47 @@
+[package]
+name = "aibox-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+# Standalone workspace: the nightly-only fuzz crate must never become a member
+# of the main workspace, so `./bin/test` keeps working without nightly.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.aibox-core]
+path = "../crates/aibox-core"
+features = ["fuzzing"]
+
+[[bin]]
+name = "incus_list_parse"
+path = "fuzz_targets/incus_list_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cli_parse_args"
+path = "fuzz_targets/cli_parse_args.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "backup_manifest"
+path = "fuzz_targets/backup_manifest.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "i18n_catalog"
+path = "fuzz_targets/i18n_catalog.rs"
+test = false
+doc = false
+bench = false

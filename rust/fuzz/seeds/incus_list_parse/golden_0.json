@@ -1,0 +1,84 @@
+[
+            {
+                "name": "box-run",
+                "status": "Running",
+                "type": "container",
+                "profiles": ["default", "ai-gui"],
+                "config": {
+                    "image.description": "Ubuntu noble amd64 (20261110)",
+                    "limits.cpu": "4",
+                    "limits.memory": "6GiB",
+                    "limits.processes": "512",
+                    "volatile.eth0.host_name": "veth-anon1",
+                    "user.aibox.autosnap": "true",
+                    "user.aibox.autostop": "false",
+                    "user.aibox.idlestop": "30",
+                    "user.aibox.idlestop_ports": "true",
+                    "user.aibox.record": "true",
+                    "user.aibox.lastused": "1794400000",
+                    "user.aibox.secrets": "ANTHROPIC_API_KEY, GITHUB_TOKEN",
+                    "user.aibox.egresslog": "true"
+                },
+                "devices": {
+                    "root": { "type": "disk", "path": "/", "size": "35GiB", "limits.read": "200MB", "limits.write": "150MB" },
+                    "workspace": { "type": "disk", "source": "/tmp/aibox-golden-ws/box-run", "path": "/workspace" },
+                    "fwd-3000": { "type": "proxy", "listen": "tcp:127.0.0.1:3000", "connect": "tcp:127.0.0.1:8000" },
+                    "mnt-data": { "type": "disk", "source": "/tmp/aibox-golden-data", "path": "/mnt/data", "readonly": "true" }
+                },
+                "state": {
+                    "disk": { "root": { "usage": 10737418240, "total": 37580963840 } },
+                    "memory": { "usage": 524288000, "total": 6442450944 },
+                    "cpu": { "usage": 8000000000 },
+                    "network": {
+                        "lo": {
+                            "addresses": [ { "family": "inet", "scope": "host", "address": "127.0.0.1" } ],
+                            "counters": { "bytes_received": 999, "bytes_sent": 999 }
+                        },
+                        "eth0": {
+                            "addresses": [ { "family": "inet", "scope": "global", "address": "10.143.44.55" } ],
+                            "counters": { "bytes_received": 1048576, "bytes_sent": 524288 }
+                        }
+                    }
+                },
+                "snapshots": [
+                    { "name": "snap-initial", "size": 440401920 },
+                    { "name": "auto-20261113-090000", "size": 193986560 }
+                ]
+            },
+            {
+                "name": "vm-tpl",
+                "status": "Stopped",
+                "type": "virtual-machine",
+                "config": {
+                    "image.os": "Arch Linux",
+                    "image.release": "rolling",
+                    "limits.cpu": "2",
+                    "limits.memory": "8GiB",
+                    "user.aibox.template": "true",
+                    "user.aibox.autosnap": "false",
+                    "user.aibox.netmode": "allowlist",
+                    "user.aibox.netallow": "github.com, 1.1.1.1"
+                },
+                "devices": {
+                    "eth0": { "type": "nic", "security.acls": "aibox-vm-tpl" }
+                },
+                "expanded_devices": {
+                    "root": { "size": "Shared" },
+                    "workspace": { "type": "disk", "source": "/tmp/aibox-golden-ws/custom-vm", "path": "/home/user/workspace" }
+                },
+                "snapshots": [
+                    { "name": "base" }
+                ]
+            },
+            {
+                "name": "airgap-box",
+                "status": "Running",
+                "type": "container",
+                "config": {
+                    "limits.cpu": "0,2-3"
+                },
+                "devices": {
+                    "eth0": { "type": "none" }
+                }
+            }
+        ]
