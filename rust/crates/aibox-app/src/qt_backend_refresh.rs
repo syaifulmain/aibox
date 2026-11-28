@@ -495,9 +495,10 @@ impl qobject::Backend {
 
         std::thread::spawn(move || {
             let runner = SystemRunner;
-            let result = Engine::fetch_snapshot_parallel(&runner, include_catalog, include_pool)
-                .map_err(|e| e.to_string())
-                .and_then(|snap| parse_refresh_in_worker(snap, worker_input));
+            let result =
+                Engine::fetch_snapshot_with_options(&runner, include_catalog, include_pool)
+                    .map_err(|e| e.to_string())
+                    .and_then(|snap| parse_refresh_in_worker(snap, worker_input));
 
             let in_flight_cb = Arc::clone(&in_flight);
             if qt_thread
@@ -524,14 +525,7 @@ impl qobject::Backend {
         mut self: Pin<&mut Self>,
         mut output: WorkerRefreshOutput,
     ) {
-        let (
-            envs_changed,
-            count_changed,
-            selected_clamped,
-            pool_changed,
-            catalog_changed,
-            pending_sizes,
-        ) = {
+        let (envs_changed, selected_clamped, pool_changed, catalog_changed, pending_sizes) = {
             let mut rust = self.as_mut().rust_mut();
             rust.engine.counter_state = output.counter_state;
             if output.include_pool {
@@ -565,7 +559,6 @@ impl qobject::Backend {
 
             let mut pending_sizes: Vec<(String, String, bool, Vec<String>)> = Vec::new();
             let mut envs_changed = false;
-            let mut count_changed = false;
             let mut selected_clamped = false;
 
             if output.delta.list_parsed {
@@ -650,9 +643,7 @@ impl qobject::Backend {
                     rust.engine.file_access = output.file_access;
                     rust.environments_arc = final_arc;
                     rust.environments = json_array_to_qvariant_list(&output.env_values);
-                    let next_count = rust.engine.environments.len() as i32;
-                    count_changed = rust.count != next_count;
-                    rust.count = next_count;
+                    rust.count = rust.engine.environments.len() as i32;
                     rust.last_environments_hash = model_hash;
 
                     let max_idx = (rust.engine.environments.len() as i32 - 1).max(0);
@@ -703,7 +694,6 @@ impl qobject::Backend {
 
             (
                 envs_changed,
-                count_changed,
                 selected_clamped,
                 pool_changed,
                 catalog_changed,
@@ -716,9 +706,7 @@ impl qobject::Backend {
         }
         if envs_changed {
             self.as_mut().environments_changed();
-            if count_changed {
-                self.as_mut().count_changed();
-            }
+            self.as_mut().count_changed();
             self.as_mut().selected_index_changed();
         } else if selected_clamped {
             self.as_mut().selected_index_changed();

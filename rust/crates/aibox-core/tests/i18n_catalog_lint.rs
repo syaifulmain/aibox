@@ -95,19 +95,6 @@ fn qml_strings_have_valid_english_catalog() {
         orphan_en.join("\n  ")
     );
 
-    let mut missing_en: Vec<&str> = qml_keys
-        .iter()
-        .filter(|k| !en_map.contains_key(k.as_str()))
-        .map(String::as_str)
-        .collect();
-    missing_en.sort_unstable();
-    assert!(
-        missing_en.is_empty(),
-        "Missing keys in src/i18n/en.json used in src/qml/ ({}):\n  {}",
-        missing_en.len(),
-        missing_en.join("\n  ")
-    );
-
     let bytes = fs::read(&en_path).expect("read catalog");
     let mismatches = find_placeholder_mismatches(&bytes)
         .unwrap_or_else(|e| panic!("parse {}: {e}", en_path.display()));

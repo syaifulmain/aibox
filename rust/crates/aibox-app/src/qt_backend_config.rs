@@ -102,54 +102,8 @@ impl qobject::Backend {
             )
         };
 
-        let (
-            emit_system_path,
-            emit_workspace_base,
-            emit_os_storage_path,
-            emit_config_file_path,
-            emit_first_run,
-            emit_create_options,
-            emit_auto_snapshot,
-            emit_watchdog,
-            emit_idle_stop,
-            emit_stale_report,
-            emit_record_sessions,
-            emit_appearance,
-            emit_diff_excludes,
-            emit_secrets,
-        ) = {
+        {
             let mut rust = self.as_mut().rust_mut();
-            let emit_system_path = rust.system_path != system_path;
-            let emit_workspace_base = rust.workspace_base != workspace_base;
-            let emit_os_storage_path = rust.os_storage_path != os_storage_path;
-            let emit_config_file_path = rust.config_file_path != config_file_path;
-            let emit_first_run = rust.first_run != first_run;
-            let emit_create_options = rust.presets != presets
-                || rust.disk_options != disk_options
-                || rust.ram_options != ram_options
-                || rust.cpu_options != cpu_options
-                || rust.swap_options != swap_options
-                || rust.default_preset_id != default_preset_id
-                || rust.default_os_id != default_os_id
-                || rust.default_disk != default_disk
-                || rust.default_ram != default_ram
-                || rust.default_cpu != default_cpu;
-            let emit_auto_snapshot = rust.auto_snapshot_enabled != auto_snapshot_enabled
-                || rust.auto_snapshot_keep != auto_snapshot_keep;
-            let emit_watchdog = rust.watchdog_enabled != watchdog_enabled
-                || rust.watchdog_disk_warn != watchdog_disk_warn
-                || rust.watchdog_disk_critical != watchdog_disk_critical
-                || rust.watchdog_auto_stop != watchdog_auto_stop;
-            let emit_idle_stop = rust.idle_stop_minutes != idle_stop_minutes;
-            let emit_stale_report = rust.stale_days != stale_days;
-            let emit_record_sessions = rust.record_sessions != record_sessions;
-            let emit_appearance = rust.theme_mode_override != theme_mode_override
-                || rust.high_contrast != high_contrast
-                || rust.reduce_motion != reduce_motion;
-            let emit_diff_excludes = rust.diff_excludes != diff_excludes;
-            let emit_secrets = rust.secrets_store_path != secrets_store_path
-                || rust.secrets_error != secrets_error;
-
             rust.system_path = system_path;
             rust.workspace_base = workspace_base;
             rust.os_storage_path = os_storage_path;
@@ -181,67 +135,22 @@ impl qobject::Backend {
             rust.secrets_store_path = secrets_store_path;
             rust.secrets_error = secrets_error;
             rust.rebuild_secrets_list_cache();
+        }
 
-            (
-                emit_system_path,
-                emit_workspace_base,
-                emit_os_storage_path,
-                emit_config_file_path,
-                emit_first_run,
-                emit_create_options,
-                emit_auto_snapshot,
-                emit_watchdog,
-                emit_idle_stop,
-                emit_stale_report,
-                emit_record_sessions,
-                emit_appearance,
-                emit_diff_excludes,
-                emit_secrets,
-            )
-        };
-
-        if emit_system_path {
-            self.as_mut().system_path_changed();
-        }
-        if emit_workspace_base {
-            self.as_mut().workspace_base_changed();
-        }
-        if emit_os_storage_path {
-            self.as_mut().os_storage_path_changed();
-        }
-        if emit_config_file_path {
-            self.as_mut().config_file_path_changed();
-        }
-        if emit_first_run {
-            self.as_mut().first_run_changed();
-        }
-        if emit_create_options {
-            self.as_mut().create_options_changed();
-        }
-        if emit_auto_snapshot {
-            self.as_mut().auto_snapshot_settings_changed();
-        }
-        if emit_watchdog {
-            self.as_mut().watchdog_settings_changed();
-        }
-        if emit_idle_stop {
-            self.as_mut().idle_stop_settings_changed();
-        }
-        if emit_stale_report {
-            self.as_mut().stale_report_settings_changed();
-        }
-        if emit_record_sessions {
-            self.as_mut().record_sessions_settings_changed();
-        }
-        if emit_appearance {
-            self.as_mut().appearance_settings_changed();
-        }
-        if emit_diff_excludes {
-            self.as_mut().diff_excludes_changed();
-        }
-        if emit_secrets {
-            self.as_mut().secrets_changed();
-        }
+        self.as_mut().system_path_changed();
+        self.as_mut().workspace_base_changed();
+        self.as_mut().os_storage_path_changed();
+        self.as_mut().config_file_path_changed();
+        self.as_mut().first_run_changed();
+        self.as_mut().create_options_changed();
+        self.as_mut().auto_snapshot_settings_changed();
+        self.as_mut().watchdog_settings_changed();
+        self.as_mut().idle_stop_settings_changed();
+        self.as_mut().stale_report_settings_changed();
+        self.as_mut().record_sessions_settings_changed();
+        self.as_mut().appearance_settings_changed();
+        self.as_mut().diff_excludes_changed();
+        self.as_mut().secrets_changed();
     }
 
     pub fn complete_first_run(mut self: Pin<&mut Self>, system_path: &QString) -> QString {

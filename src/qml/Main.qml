@@ -21,7 +21,12 @@ AppState {
         }
         function onSelectedIndexChanged() {
             const selectedEnvName = backend.selectedEnvironment.name || ""
-            if (selectedEnvName !== win.networkDraftEnvName || !win.networkAllowlistDirty)
+            if (selectedEnvName !== win.networkDraftEnvName || !win.isEditingNetworkAllowlist)
+                win.syncSelectedNetworkDraft()
+        }
+        function onEnvironmentsChanged() {
+            const selectedEnvName = backend.selectedEnvironment.name || ""
+            if (selectedEnvName !== win.networkDraftEnvName || !win.isEditingNetworkAllowlist)
                 win.syncSelectedNetworkDraft()
         }
         function onAppearanceSettingsChanged() {

@@ -163,7 +163,7 @@ pub fn verify_backup_archive(
                 }
                 _ => {
                     verify_legacy_archive_header(clean_ws)?;
-                    None
+                    Some(sha256_file(Path::new(clean_ws))?)
                 }
             }
         } else {
@@ -177,15 +177,19 @@ pub fn verify_backup_archive(
     }
 
     verify_legacy_archive_header(clean_backup)?;
+    let archive_sha = sha256_file(Path::new(clean_backup))?;
     let clean_ws = workspace_archive_file.trim();
-    if !clean_ws.is_empty() {
+    let ws_sha = if !clean_ws.is_empty() {
         verify_legacy_archive_header(clean_ws)?;
-    }
+        Some(sha256_file(Path::new(clean_ws))?)
+    } else {
+        None
+    };
 
     Ok(ArchiveVerification {
         manifest_present: false,
-        archive_sha256: String::new(),
-        workspace_sha256: None,
+        archive_sha256: archive_sha,
+        workspace_sha256: ws_sha,
     })
 }
 

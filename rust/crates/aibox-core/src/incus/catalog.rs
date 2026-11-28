@@ -70,18 +70,8 @@ pub fn catalog_for_entries(
             continue;
         }
         let local_alias = format!("aibox-{}", entry.id);
-        let entry_alias_lower = entry.alias.trim().to_lowercase();
-        let in_incus = cached_aliases.contains_key(&local_alias)
-            || (!entry_alias_lower.is_empty() && cached_aliases.contains_key(&entry_alias_lower));
-        let mut size_bytes = cached_aliases
-            .get(&local_alias)
-            .or_else(|| {
-                (!entry_alias_lower.is_empty())
-                    .then(|| cached_aliases.get(&entry_alias_lower))
-                    .flatten()
-            })
-            .copied()
-            .unwrap_or(0);
+        let in_incus = cached_aliases.contains_key(&local_alias);
+        let mut size_bytes = cached_aliases.get(&local_alias).copied().unwrap_or(0);
 
         let mut saved_on_disk = false;
         if !storage_path.is_empty() {

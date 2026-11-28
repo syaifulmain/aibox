@@ -14,15 +14,6 @@ pub struct ParseDefaults {
 }
 
 #[derive(Debug, Clone, Default)]
-pub(crate) struct CachedWorkspaceFs {
-    pub ws_ino: u64,
-    pub ws_is_dir: bool,
-    pub on_btrfs: bool,
-    pub snap_dir_mtime_ns: Option<i128>,
-    pub ws_snapshots: Vec<String>,
-}
-
-#[derive(Debug, Clone, Default)]
 pub struct CounterState {
     pub cpu_snapshot_ns: HashMap<String, i64>,
     pub net_counters: HashMap<String, (i64, i64)>,
@@ -30,7 +21,6 @@ pub struct CounterState {
     pub(crate) prev_host_total: Vec<i64>,
     pub(crate) last_list_hash: Option<u64>,
     pub(crate) last_parse_had_active_rates: bool,
-    pub(crate) workspace_fs_cache: HashMap<String, CachedWorkspaceFs>,
 }
 
 impl CounterState {

@@ -7,23 +7,15 @@ import "../components"
 Card {
     id: root
     property QtObject app: null
-    property var env: ({})
-    readonly property string envName: root.env.name || ""
+    property var env: backend.selectedEnvironment
     readonly property string snapshotNameText: snapNameInput.text
-    readonly property var wsSnapshotMap: {
-        const map = {}
-        const list = root.env.workspaceSnapshots || []
-        for (let i = 0; i < list.length; ++i)
-            map[list[i]] = true
-        return map
-    }
-
-    onEnvNameChanged: snapNameInput.text = ""
 
     function clearSnapshotName() {
         snapNameInput.text = ""
     }
 
+    Layout.fillHeight: true
+    Layout.minimumHeight: 150
     title: qsTr("Btrfs Snapshots")
     subtitle: qsTr("Before Enter & Start")
     actions: [
@@ -135,106 +127,106 @@ Card {
         font.pixelSize: Style.fontSmall
     }
 
-    ColumnLayout {
+    ListView {
+        id: snapListView
         Layout.fillWidth: true
+        Layout.fillHeight: true
+        clip: true
+        reuseItems: true
         spacing: Style.gapSm
-        visible: (root.env.snapshots || []).length > 0
+        model: root.env.snapshots || []
 
-        Repeater {
-            model: root.env.snapshots || []
+        delegate: Rectangle {
+            required property string modelData
+            readonly property bool hasWsHalf: (root.env.workspaceSnapshots || []).indexOf(modelData) >= 0
+            width: snapListView.width
+            height: Style.rowHeight
+            radius: Math.min(Style.radiusSm, theme.radius)
+            color: theme.surfaceInput
+            border.width: Style.hairline
+            border.color: theme.borderSubtle
 
-            delegate: Rectangle {
-                required property string modelData
-                readonly property bool hasWsHalf: Boolean(root.wsSnapshotMap[modelData])
-                Layout.fillWidth: true
-                height: Style.rowHeight
-                radius: Math.min(Style.radiusSm, theme.radius)
-                color: theme.surfaceInput
-                border.width: Style.hairline
-                border.color: theme.borderSubtle
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: Style.padCard
+                anchors.rightMargin: Style.gap
+                spacing: Style.gap
 
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.leftMargin: Style.padCard
-                    anchors.rightMargin: Style.gap
-                    spacing: Style.gap
+                Text {
+                    text: "●"
+                    color: theme.accent
+                    font.pixelSize: Style.fontCaption
+                }
 
-                    Text {
-                        text: "●"
-                        color: theme.accent
-                        font.pixelSize: Style.fontCaption
+                TagBadge {
+                    visible: modelData.startsWith("auto-")
+                    text: qsTr("AUTO")
+                    tone: "quiet"
+                }
+
+                TagBadge {
+                    visible: hasWsHalf
+                    text: qsTr("W")
+                    tone: "accent"
+                    fillColor: theme.surfaceCard
+                    textWeight: Font.Bold
+                }
+
+                Text {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    elide: Text.ElideRight
+                    text: modelData
+                    color: theme.textPrimary
+                    font.family: Style.fontMono
+                    font.pixelSize: Style.fontBody
+                }
+
+                Text {
+                    readonly property string snapSize: (root.env.snapshotSizes
+                                                        && root.env.snapshotSizes[modelData])
+                                                       ? root.env.snapshotSizes[modelData]
+                                                       : ""
+                    readonly property string wsSize: (root.env.workspaceSnapshotSizes
+                                                      && root.env.workspaceSnapshotSizes[modelData])
+                                                     ? root.env.workspaceSnapshotSizes[modelData]
+                                                     : ""
+                    readonly property string combinedSize: {
+                        if (snapSize.length > 0 && wsSize.length > 0)
+                            return snapSize + " · W: " + wsSize
+                        if (snapSize.length > 0)
+                            return snapSize
+                        if (wsSize.length > 0)
+                            return "W: " + wsSize
+                        return ""
                     }
+                    visible: combinedSize.length > 0
+                    text: combinedSize
+                    color: theme.textMuted
+                    font.family: Style.fontMono
+                    font.pixelSize: Style.fontSmall
+                }
 
-                    TagBadge {
-                        visible: modelData.startsWith("auto-")
-                        text: qsTr("AUTO")
-                        tone: "quiet"
-                    }
+                ActionButton {
+                    compact: true
+                    visible: hasWsHalf
+                    label: qsTr("Changes")
+                    onClicked: app.openChangeReviewDialog(modelData)
+                }
 
-                    TagBadge {
-                        visible: hasWsHalf
-                        text: qsTr("W")
-                        tone: "accent"
-                        fillColor: theme.surfaceCard
-                        textWeight: Font.Bold
-                    }
+                ActionButton {
+                    compact: true
+                    label: qsTr("Restore")
+                    disabled: backend.busy
+                    onClicked: app.openRestoreDialog(modelData, true, hasWsHalf)
+                }
 
-                    Text {
-                        Layout.fillWidth: true
-                        Layout.minimumWidth: 0
-                        elide: Text.ElideRight
-                        text: modelData
-                        color: theme.textPrimary
-                        font.family: Style.fontMono
-                        font.pixelSize: Style.fontBody
-                    }
-
-                    Text {
-                        readonly property string snapSize: (root.env.snapshotSizes
-                                                            && root.env.snapshotSizes[modelData])
-                                                           ? root.env.snapshotSizes[modelData]
-                                                           : ""
-                        readonly property string wsSize: (root.env.workspaceSnapshotSizes
-                                                          && root.env.workspaceSnapshotSizes[modelData])
-                                                         ? root.env.workspaceSnapshotSizes[modelData]
-                                                         : ""
-                        readonly property string combinedSize: {
-                            if (snapSize.length > 0 && wsSize.length > 0)
-                                return snapSize + " · W: " + wsSize
-                            if (snapSize.length > 0)
-                                return snapSize
-                            if (wsSize.length > 0)
-                                return "W: " + wsSize
-                            return ""
-                        }
-                        visible: combinedSize.length > 0
-                        text: combinedSize
-                        color: theme.textMuted
-                        font.family: Style.fontMono
-                        font.pixelSize: Style.fontSmall
-                    }
-
-                    ActionButton {
-                        compact: true
-                        visible: hasWsHalf
-                        label: qsTr("Changes")
-                        onClicked: app.openChangeReviewDialog(modelData)
-                    }
-
-                    ActionButton {
-                        compact: true
-                        label: qsTr("Restore")
-                        disabled: backend.busy
-                        onClicked: app.openRestoreDialog(modelData, true, hasWsHalf)
-                    }
-
-                    ActionButton {
-                        compact: true
-                        label: qsTr("Delete")
-                        variant: "danger"
-                        disabled: backend.busy
-                        onClicked: backend.deleteSnapshot(root.env.name || "", modelData)
-                    }
+                ActionButton {
+                    compact: true
+                    label: qsTr("Delete")
+                    variant: "danger"
+                    disabled: backend.busy
+                    onClicked: backend.deleteSnapshot(root.env.name || "", modelData)
                 }
             }
         }

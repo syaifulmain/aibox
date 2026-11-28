@@ -69,14 +69,13 @@ Rectangle {
             }
 
             ActionButton {
-                readonly property string fixCommand: backend.errorMessage.length > 0
-                                                     ? backend.adminFixCommand(backend.errorMessage)
-                                                     : ""
-                visible: fixCommand.length > 0
+                visible: backend.errorMessage.length > 0
+                         && backend.adminFixCommand(backend.errorMessage).length > 0
                 compact: true
                 label: qsTr("Copy Fix")
                 variant: "accent"
-                onClicked: backend.copyText(fixCommand, qsTr("fix command"))
+                onClicked: backend.copyText(backend.adminFixCommand(backend.errorMessage),
+                                            qsTr("fix command"))
             }
 
             ActionButton {

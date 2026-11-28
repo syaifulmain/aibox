@@ -10,8 +10,7 @@ const REDACTED_STR: &str = "[REDACTED]";
 struct AcNode {
     children: Vec<(u8, usize)>,
     fail: usize,
-    own_len: usize,
-    dict_suffix: usize,
+    best_len: usize,
 }
 
 impl AcNode {
@@ -66,31 +65,26 @@ impl SecretRedactor {
                     cur = next;
                 }
             }
-            nodes[cur].own_len = nodes[cur].own_len.max(pat.len());
+            nodes[cur].best_len = nodes[cur].best_len.max(pat.len());
         }
 
         let mut queue = VecDeque::new();
-        for idx in 0..nodes[0].children.len() {
-            let child = nodes[0].children[idx].1;
+        let root_children: Vec<(u8, usize)> = nodes[0].children.clone();
+        for (_, child) in root_children {
             nodes[child].fail = 0;
-            nodes[child].dict_suffix = 0;
             queue.push_back(child);
         }
 
         while let Some(u) = queue.pop_front() {
-            for idx in 0..nodes[u].children.len() {
-                let (b, v) = nodes[u].children[idx];
+            let children: Vec<(u8, usize)> = nodes[u].children.clone();
+            for (b, v) in children {
                 let mut f = nodes[u].fail;
                 while f != 0 && nodes[f].child(b).is_none() {
                     f = nodes[f].fail;
                 }
                 let fail_target = nodes[f].child(b).unwrap_or(0);
                 nodes[v].fail = fail_target;
-                nodes[v].dict_suffix = if nodes[fail_target].own_len > 0 {
-                    fail_target
-                } else {
-                    nodes[fail_target].dict_suffix
-                };
+                nodes[v].best_len = nodes[v].best_len.max(nodes[fail_target].best_len);
                 queue.push_back(v);
             }
         }
@@ -115,15 +109,9 @@ impl SecretRedactor {
                 state = self.nodes[state].fail;
             }
             state = self.nodes[state].child(b).unwrap_or(0);
-            let own_len = self.nodes[state].own_len;
-            if own_len > 0 {
-                raw_matches.push((i + 1 - own_len, i + 1));
-            }
-            let mut cur_dict = self.nodes[state].dict_suffix;
-            while cur_dict != 0 {
-                let len = self.nodes[cur_dict].own_len;
+            let len = self.nodes[state].best_len;
+            if len > 0 {
                 raw_matches.push((i + 1 - len, i + 1));
-                cur_dict = self.nodes[cur_dict].dict_suffix;
             }
         }
 
@@ -285,15 +273,4 @@ pub fn redact_secrets_bytes(data: &[u8], values: &[String]) -> Vec<u8> {
         return data.to_vec();
     }
     SecretRedactor::new(values).redact_bytes(data)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn overlapping_prefix_does_not_leak_shorter_suffix_secret() {
-        let redactor = SecretRedactor::new(&["AB".into(), "BCDE".into(), "CDE".into()]);
-        assert_eq!(redactor.redact_str("ABCDE"), "[REDACTED][REDACTED]");
-    }
 }

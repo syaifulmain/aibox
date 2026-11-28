@@ -7,7 +7,6 @@ ModalDialog {
     id: helpOverlayRoot
     property QtObject app: null
     open: app.helpVisible
-    zOrder: Style.zHelpOverlay
     size: "sm"
     clipCard: true
     cardHeight: parent ? Math.min(parent.height - Style.modalGutter, Style.modalHeightCompact) : Style.modalHeightCompact

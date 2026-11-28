@@ -30,7 +30,7 @@ Rectangle {
         }
 
         Behavior on width {
-            enabled: !theme.reduceMotion && root.animationMs > 0 && root.visible
+            enabled: !theme.reduceMotion && root.animationMs > 0
             NumberAnimation { duration: theme.reduceMotion ? 0 : root.animationMs }
         }
     }

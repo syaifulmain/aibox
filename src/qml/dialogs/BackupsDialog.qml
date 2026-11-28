@@ -11,10 +11,6 @@ ModalDialog {
     size: "md"
     cardHeight: Math.min(parent.height - Style.modalGutter, Style.modalHeightBackups)
     onDismissed: app.backupsVisible = false
-    Component.onCompleted: {
-        if (exportCard.selectedEnvName.length > 0)
-            backend.refreshExportSpace(exportCard.selectedEnvName, app.backupIncludeWorkspace)
-    }
 
     ModalHeader {
         title: qsTr("Environment Backups")

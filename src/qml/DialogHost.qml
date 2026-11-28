@@ -136,12 +136,8 @@ Item {
         dialogSource: "dialogs/StaleReportDialog.qml"
     }
 
-    Loader {
-        anchors.fill: parent
-        active: host.app !== null && host.app.themeDebugVisible
-        sourceComponent: ThemeDebugOverlay {
-            targetRoot: host.app ? host.app.contentItem : null
-            active: true
-        }
+    ThemeDebugOverlay {
+        targetRoot: host.app ? host.app.contentItem : null
+        active: host.app ? host.app.themeDebugVisible : false
     }
 }

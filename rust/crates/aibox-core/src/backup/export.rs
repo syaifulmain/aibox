@@ -4,7 +4,6 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -64,14 +63,11 @@ pub enum CompressionCodec {
 impl CompressionCodec {
     /// Detects whether `zstd` is available in `PATH`; falls back to `Gzip`.
     pub fn detect() -> Self {
-        static DETECTED_CODEC: OnceLock<CompressionCodec> = OnceLock::new();
-        *DETECTED_CODEC.get_or_init(|| {
-            if has_executable("zstd") {
-                Self::Zstd
-            } else {
-                Self::Gzip
-            }
-        })
+        if has_executable("zstd") {
+            Self::Zstd
+        } else {
+            Self::Gzip
+        }
     }
 
     pub fn extension(self) -> &'static str {

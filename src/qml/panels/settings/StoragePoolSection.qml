@@ -199,7 +199,7 @@ ColumnLayout {
                     text: {
                         if (!app.poolResizeConfirmVisible)
                             return ""
-                        const runningCount = app.countRunningEnvironments()
+                        const runningCount = app.runningEnvironmentCount
                         return runningCount > 0
                                ? qsTr("%1 environment(s) are running. Incus grows Btrfs pools online, but stop them first if you want maximum safety.").arg(runningCount)
                                : qsTr("No environment is running.")

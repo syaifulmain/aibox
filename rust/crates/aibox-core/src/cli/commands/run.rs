@@ -114,7 +114,7 @@ pub fn run_ephemeral(
         return ExitCode::Failed.as_i32();
     }
 
-    let c_ws_path = container_workspace_path_for(&eph_name, false);
+    let c_ws_path = container_workspace_path_for(&eph_name, is_vm);
     let exec_args = build_exec_incus_command_args(&ExecCommandSpec {
         environment_name: &eph_name,
         command: &parsed.exec_command,

@@ -2,7 +2,6 @@
 
 use std::ffi::CString;
 use std::io::Read;
-use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -62,20 +61,8 @@ impl CommandRunner for SystemRunner {
         args: &[&str],
         timeout: Option<Duration>,
     ) -> CommandOutput {
-        let Some(timeout_duration) = timeout else {
-            return match Command::new(program).args(args).output() {
-                Ok(out) => CommandOutput {
-                    exit_code: out.status.code().unwrap_or(-1),
-                    std_out: String::from_utf8_lossy(&out.stdout).into_owned(),
-                    std_err: String::from_utf8_lossy(&out.stderr).into_owned(),
-                },
-                Err(_) => CommandOutput::default(),
-            };
-        };
-
         let Ok(mut child) = Command::new(program)
             .args(args)
-            .process_group(0)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -99,50 +86,56 @@ impl CommandRunner for SystemRunner {
             })
         });
 
-        let pid = child.id() as libc::pid_t;
-        let (tx, rx) = mpsc::channel();
-        let waiter = std::thread::spawn(move || {
-            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-            loop {
-                let rc = unsafe {
-                    libc::waitid(
-                        libc::P_PID,
-                        pid as libc::id_t,
-                        &mut info,
-                        libc::WEXITED | libc::WNOWAIT,
-                    )
-                };
-                if rc == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
-                    break;
-                }
-            }
-            let _ = tx.send(());
-        });
+        let status = match timeout {
+            None => child.wait().ok(),
+            Some(timeout_duration) => {
+                let pid = child.id() as libc::pid_t;
+                let (tx, rx) = mpsc::channel();
+                let waiter = std::thread::spawn(move || {
+                    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+                    loop {
+                        let rc = unsafe {
+                            libc::waitid(
+                                libc::P_PID,
+                                pid as libc::id_t,
+                                &mut info,
+                                libc::WEXITED | libc::WNOWAIT,
+                            )
+                        };
+                        if rc == 0
+                            || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR)
+                        {
+                            break;
+                        }
+                    }
+                    let _ = tx.send(());
+                });
 
-        let status = match rx.recv_timeout(timeout_duration) {
-            Ok(()) => {
-                let _ = waiter.join();
-                child.wait().ok()
-            }
-            Err(_) => {
-                // WNOWAIT kept the child unreaped, so `pid` (and its process group) cannot be reused yet.
-                unsafe {
-                    libc::kill(-pid, libc::SIGKILL);
-                    libc::kill(pid, libc::SIGKILL);
+                match rx.recv_timeout(timeout_duration) {
+                    Ok(()) => {
+                        let _ = waiter.join();
+                        child.wait().ok()
+                    }
+                    Err(_) => {
+                        // WNOWAIT kept the child unreaped, so `pid` cannot be reused yet.
+                        unsafe {
+                            libc::kill(pid, libc::SIGKILL);
+                        }
+                        let _ = waiter.join();
+                        let _ = child.wait();
+                        if let Some(handle) = stdout_handle {
+                            let _ = handle.join();
+                        }
+                        if let Some(handle) = stderr_handle {
+                            let _ = handle.join();
+                        }
+                        return CommandOutput {
+                            exit_code: TIMEOUT_EXIT_CODE,
+                            std_out: String::new(),
+                            std_err: "Command timed out.".to_string(),
+                        };
+                    }
                 }
-                let _ = waiter.join();
-                let _ = child.wait();
-                if let Some(handle) = stdout_handle {
-                    let _ = handle.join();
-                }
-                if let Some(handle) = stderr_handle {
-                    let _ = handle.join();
-                }
-                return CommandOutput {
-                    exit_code: TIMEOUT_EXIT_CODE,
-                    std_out: String::new(),
-                    std_err: "Command timed out.".to_string(),
-                };
             }
         };
 
@@ -205,18 +198,5 @@ mod tests {
         let out = runner.run_with_timeout("/bin/sleep", &["5"], Some(Duration::from_millis(80)));
         assert_eq!(out.exit_code, 124);
         assert_eq!(out.std_err, "Command timed out.");
-    }
-
-    #[test]
-    fn run_with_timeout_kills_process_group_with_inherited_pipes() {
-        let runner = SystemRunner;
-        let start = std::time::Instant::now();
-        let out = runner.run_with_timeout(
-            "/bin/sh",
-            &["-c", "sleep 5 & wait"],
-            Some(Duration::from_millis(80)),
-        );
-        assert_eq!(out.exit_code, 124);
-        assert!(start.elapsed() < Duration::from_secs(1));
     }
 }

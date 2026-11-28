@@ -180,7 +180,7 @@ pub fn build_runtime_dir_owner_snippet(
     let quoted_name = shell_quote(environment_name);
     let quoted_dir = shell_quote(runtime_dir);
     format!(
-        "incus exec {quoted_name} -- sh -c 'mkdir -p \"$1\" && chown -R \"$2:$3\" \"$1\" && chmod 0700 \"$1\"' aibox-rt {quoted_dir} {} {} >/dev/null 2>&1 || true",
+        "incus exec {quoted_name} -- sh -c 'mkdir -p \"$1\" && chown \"$2:$3\" \"$1\" && chmod 0700 \"$1\"' aibox-rt {quoted_dir} {} {} >/dev/null 2>&1 || true",
         user.uid, user.gid
     )
 }
@@ -290,7 +290,7 @@ mod tests {
             &user,
             &[("XDG_RUNTIME_DIR".to_string(), "/run/user/1000".to_string())],
         );
-        assert!(script.contains("chown -R \"$2:$3\" \"$1\""));
+        assert!(script.contains("chown \"$2:$3\" \"$1\""));
         assert!(script.contains("'/run/user/1000' 1000 1000"));
     }
 }

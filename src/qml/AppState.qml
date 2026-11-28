@@ -80,7 +80,6 @@ ApplicationWindow {
     property string networkDraftEnvName: ""
     property string networkAllowlistDraft: ""
     property bool isEditingNetworkAllowlist: false
-    property bool networkAllowlistDirty: false
     property var diskChoiceDraft: []
     property var ramChoiceDraft: []
     property var swapChoiceDraft: []
@@ -216,24 +215,10 @@ ApplicationWindow {
     }
 
     function toggleEnvSecret(secretName) {
-        if (backend.busy)
-            return
-        let env = backend.selectedEnvironment
+        const env = backend.selectedEnvironment
         const envName = win.secretsScope === "environment" ? win.secretsEnvName
                                                            : (env ? (env.name || "") : "")
-        if (envName.length === 0)
-            return
-        if (!env || env.name !== envName) {
-            const envs = backend.environments || []
-            env = null
-            for (let i = 0; i < envs.length; ++i) {
-                if (envs[i] && envs[i].name === envName) {
-                    env = envs[i]
-                    break
-                }
-            }
-        }
-        if (!env || !env.name)
+        if (!env || !env.name || env.name !== envName || backend.busy)
             return
         const secretNames = (env.secretNames || []).slice()
         const existingIndex = secretNames.indexOf(secretName)
@@ -443,7 +428,6 @@ ApplicationWindow {
         win.networkDraftEnvName = env.name || ""
         win.networkAllowlistDraft = env.networkAllowlist || ""
         win.isEditingNetworkAllowlist = (env.networkMode === "allowlist")
-        win.networkAllowlistDirty = false
     }
 
     function openSettings(section) {
@@ -604,7 +588,7 @@ ApplicationWindow {
         return win.formatCompactSize(usageSpec) + "/" + win.formatCompactSize(limitSpec)
     }
 
-    function countRunningEnvironments() {
+    readonly property int runningEnvironmentCount: {
         let count = 0
         const envs = backend.environments || []
         for (let i = 0; i < envs.length; ++i) {

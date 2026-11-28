@@ -55,13 +55,10 @@ Rectangle {
         anchors.centerIn: parent
         spacing: Style.gapMd
 
-        Loader {
-            active: btn.slidersIcon
-            visible: active
+        SlidersIcon {
+            visible: btn.slidersIcon
+            color: btn.contentColor
             Layout.alignment: Qt.AlignVCenter
-            sourceComponent: SlidersIcon {
-                color: btn.contentColor
-            }
         }
 
         Text {

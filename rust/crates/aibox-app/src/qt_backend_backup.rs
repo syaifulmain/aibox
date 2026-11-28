@@ -295,8 +295,8 @@ impl qobject::Backend {
         let env_secrets_path =
             environment_secrets_store_path(&self.engine.secrets.secrets_path, clean);
         stop_file_access_process(&state_dir, clean);
-        let dbus_stop = self.dbus_stop_script_for_env(clean);
-        let export_script = export_and_wipe_environment_script_with_options(&ExportAndWipeSpec {
+
+        let script = export_and_wipe_environment_script_with_options(&ExportAndWipeSpec {
             environment_name: clean,
             backup_file: &backup_file,
             workspace_path: ws_path,
@@ -307,7 +307,6 @@ impl qobject::Backend {
             compression: codec,
             should_write_manifest: true,
         });
-        let script = aibox_core::display::combine_scripts(&[dbus_stop, export_script]);
         self.as_mut()
             .run_shell_task(&format!("Exporting & wiping '{clean}'"), &script, "", clean);
     }

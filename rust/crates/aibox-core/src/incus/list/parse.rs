@@ -1,9 +1,12 @@
 use std::collections::{BTreeMap, HashMap};
+use std::fmt;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use chrono::Utc;
+use serde::de::{self, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 
 use crate::display::{parse_toggle_flag, AudioMode};
 use crate::health::swap::host_swap_info;
@@ -22,9 +25,367 @@ use super::metrics::{
     build_cpu_core_percents, compute_cpu_percent, compute_net_rates, compute_usage_percent,
     format_percent, parse_cpu_count, read_host_core_weights, MetricPollContext,
 };
-use super::model::{CachedWorkspaceFs, CounterState, Environment, ParseDefaults};
+use super::model::{CounterState, Environment, ParseDefaults};
 use super::quota::{extract_port_forwards_and_mounts, extract_root_limits};
-use super::wire::RawIncusInstance;
+
+#[derive(Debug, Clone, Copy, Default)]
+struct FlexibleI64(i64);
+
+impl<'de> Deserialize<'de> for FlexibleI64 {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct I64Visitor;
+        impl<'de> Visitor<'de> for I64Visitor {
+            type Value = FlexibleI64;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("an integer, float, string, or null")
+            }
+
+            fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                Ok(FlexibleI64(v))
+            }
+
+            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(FlexibleI64(v as i64))
+            }
+
+            fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
+                Ok(FlexibleI64(v as i64))
+            }
+
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(FlexibleI64(v.trim().parse::<i64>().unwrap_or(0)))
+            }
+
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(FlexibleI64(0))
+            }
+
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(FlexibleI64(0))
+            }
+        }
+        deserializer.deserialize_any(I64Visitor)
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct FlexibleString(String);
+
+impl<'de> Deserialize<'de> for FlexibleString {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct StrVisitor;
+        impl<'de> Visitor<'de> for StrVisitor {
+            type Value = FlexibleString;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a string, scalar, or null")
+            }
+
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(FlexibleString(v.to_string()))
+            }
+
+            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(FlexibleString(v))
+            }
+
+            fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                Ok(FlexibleString(v.to_string()))
+            }
+
+            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(FlexibleString(v.to_string()))
+            }
+
+            fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
+                Ok(FlexibleString(v.to_string()))
+            }
+
+            fn visit_bool<E: de::Error>(self, v: bool) -> Result<Self::Value, E> {
+                Ok(FlexibleString(v.to_string()))
+            }
+
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(FlexibleString(String::new()))
+            }
+
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(FlexibleString(String::new()))
+            }
+        }
+        deserializer.deserialize_any(StrVisitor)
+    }
+}
+
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    let opt = Option::deserialize(deserializer)?;
+    Ok(opt.unwrap_or_default())
+}
+
+fn deserialize_string_map<'de, D>(deserializer: D) -> Result<HashMap<String, String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct MapVisitor;
+    impl<'de> Visitor<'de> for MapVisitor {
+        type Value = HashMap<String, String>;
+
+        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            f.write_str("a map of string keys to scalar values, or null")
+        }
+
+        fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(HashMap::new())
+        }
+
+        fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(HashMap::new())
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut out = HashMap::new();
+            while let Some((k, v)) = map.next_entry::<String, FlexibleString>()? {
+                out.insert(k, v.0);
+            }
+            Ok(out)
+        }
+    }
+    deserializer.deserialize_any(MapVisitor)
+}
+
+fn deserialize_btreemap_string<'de, D>(
+    deserializer: D,
+) -> Result<BTreeMap<String, String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct MapVisitor;
+    impl<'de> Visitor<'de> for MapVisitor {
+        type Value = BTreeMap<String, String>;
+
+        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            f.write_str("a map of string keys to scalar values, or null")
+        }
+
+        fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(BTreeMap::new())
+        }
+
+        fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(BTreeMap::new())
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut out = BTreeMap::new();
+            while let Some((k, v)) = map.next_entry::<String, FlexibleString>()? {
+                out.insert(k, v.0);
+            }
+            Ok(out)
+        }
+    }
+    deserializer.deserialize_any(MapVisitor)
+}
+
+fn deserialize_devices_map<'de, D>(
+    deserializer: D,
+) -> Result<BTreeMap<String, BTreeMap<String, String>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct DevicesVisitor;
+    impl<'de> Visitor<'de> for DevicesVisitor {
+        type Value = BTreeMap<String, BTreeMap<String, String>>;
+
+        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            f.write_str("a map of device maps, or null")
+        }
+
+        fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(BTreeMap::new())
+        }
+
+        fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(BTreeMap::new())
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            #[derive(Deserialize)]
+            struct DevWrap(
+                #[serde(deserialize_with = "deserialize_btreemap_string")] BTreeMap<String, String>,
+            );
+
+            let mut out = BTreeMap::new();
+            while let Some((k, v)) = map.next_entry::<String, DevWrap>()? {
+                out.insert(k, v.0);
+            }
+            Ok(out)
+        }
+    }
+    deserializer.deserialize_any(DevicesVisitor)
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct RawIncusInstance {
+    #[serde(deserialize_with = "deserialize_null_default")]
+    name: String,
+    #[serde(deserialize_with = "deserialize_null_default")]
+    status: String,
+    #[serde(rename = "type", deserialize_with = "deserialize_null_default")]
+    env_type: String,
+    #[serde(deserialize_with = "deserialize_null_default")]
+    profiles: Vec<FlexibleString>,
+    #[serde(deserialize_with = "deserialize_string_map")]
+    config: HashMap<String, String>,
+    #[serde(deserialize_with = "deserialize_devices_map")]
+    devices: BTreeMap<String, BTreeMap<String, String>>,
+    #[serde(deserialize_with = "deserialize_devices_map")]
+    expanded_devices: BTreeMap<String, BTreeMap<String, String>>,
+    state: Option<RawState>,
+    #[serde(deserialize_with = "deserialize_null_default")]
+    snapshots: Vec<RawSnapshot>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct RawState {
+    #[serde(deserialize_with = "deserialize_null_default")]
+    started_at: String,
+    #[serde(deserialize_with = "deserialize_null_default")]
+    memory: RawMemoryState,
+    #[serde(deserialize_with = "deserialize_null_default")]
+    disk: RawDiskMap,
+    #[serde(deserialize_with = "deserialize_null_default")]
+    cpu: RawCpuState,
+    #[serde(deserialize_with = "deserialize_null_default")]
+    network: BTreeMap<String, RawNetInterface>,
+}
+
+impl RawState {
+    fn is_empty(&self) -> bool {
+        self.started_at.is_empty()
+            && self.memory.usage.0 == 0
+            && self.memory.total.0 == 0
+            && self.memory.swap_usage.0 == 0
+            && self.disk.root.usage.0 == 0
+            && self.disk.root.total.0 == 0
+            && self.cpu.usage.0 == 0
+            && self.network.is_empty()
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct RawMemoryState {
+    usage: FlexibleI64,
+    total: FlexibleI64,
+    swap_usage: FlexibleI64,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct RawDiskMap {
+    #[serde(deserialize_with = "deserialize_null_default")]
+    root: RawDiskState,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct RawDiskState {
+    usage: FlexibleI64,
+    total: FlexibleI64,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct RawCpuState {
+    usage: FlexibleI64,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct RawNetInterface {
+    #[serde(deserialize_with = "deserialize_null_default")]
+    host_name: String,
+    #[serde(deserialize_with = "deserialize_null_default")]
+    counters: RawNetCounters,
+    #[serde(deserialize_with = "deserialize_null_default")]
+    addresses: Vec<RawNetAddress>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct RawNetCounters {
+    bytes_received: FlexibleI64,
+    bytes_sent: FlexibleI64,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct RawNetAddress {
+    #[serde(deserialize_with = "deserialize_null_default")]
+    family: String,
+    #[serde(deserialize_with = "deserialize_null_default")]
+    scope: String,
+    #[serde(deserialize_with = "deserialize_null_default")]
+    address: String,
+}
+
+#[derive(Debug, Default)]
+struct RawSnapshot {
+    name: String,
+    size: FlexibleI64,
+}
+
+impl<'de> Deserialize<'de> for RawSnapshot {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct SnapVisitor;
+        impl<'de> Visitor<'de> for SnapVisitor {
+            type Value = RawSnapshot;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a snapshot object or ignored scalar")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut snap = RawSnapshot::default();
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "name" => {
+                            let val: FlexibleString = map.next_value()?;
+                            snap.name = val.0;
+                        }
+                        "size" => {
+                            snap.size = map.next_value()?;
+                        }
+                        _ => {
+                            let _: de::IgnoredAny = map.next_value()?;
+                        }
+                    }
+                }
+                Ok(snap)
+            }
+
+            fn visit_str<E: de::Error>(self, _v: &str) -> Result<Self::Value, E> {
+                Ok(RawSnapshot::default())
+            }
+
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(RawSnapshot::default())
+            }
+
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(RawSnapshot::default())
+            }
+        }
+        deserializer.deserialize_any(SnapVisitor)
+    }
+}
 
 fn map_str<'a>(map: &'a HashMap<String, String>, key: &str) -> &'a str {
     map.get(key).map(String::as_str).unwrap_or("")
@@ -98,13 +459,6 @@ fn parse_dbus_enabled(
     }
 }
 
-fn dir_mtime_ns(path: &Path) -> Option<i128> {
-    let meta = fs::symlink_metadata(path).ok()?;
-    let modified = meta.modified().ok()?;
-    let dur = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
-    Some(dur.as_nanos() as i128)
-}
-
 /// Computes a fast 64-bit FNV-1a hash of raw `incus list` bytes and parse inputs
 /// so identical polls can skip rebuilding the environment model.
 pub fn hash_list_inputs(json: &[u8], workspace_base: &str, defaults: ParseDefaults) -> u64 {
@@ -126,20 +480,6 @@ pub fn hash_list_inputs(json: &[u8], workspace_base: &str, defaults: ParseDefaul
             u8::from(defaults.record_sessions),
         ],
     );
-    if !workspace_base.is_empty() {
-        let snaps_root = Path::new(workspace_base).join(".snapshots");
-        if let Some(ns) = dir_mtime_ns(&snaps_root) {
-            feed(&mut hash, &ns.to_le_bytes());
-            if let Ok(entries) = fs::read_dir(&snaps_root) {
-                for entry in entries.flatten() {
-                    if let Some(child_ns) = dir_mtime_ns(&entry.path()) {
-                        feed(&mut hash, entry.file_name().as_encoded_bytes());
-                        feed(&mut hash, &child_ns.to_le_bytes());
-                    }
-                }
-            }
-        }
-    }
     hash
 }
 
@@ -267,7 +607,6 @@ pub fn parse_with_now_checked(
 
     let mut next_cpu_snapshot = HashMap::new();
     let mut next_net_snapshot = HashMap::new();
-    let mut next_ws_fs_cache = HashMap::with_capacity(items.len());
     let mut btrfs_parent_cache: Vec<(String, bool)> = Vec::with_capacity(4);
     let mut cached_host_swap_total: Option<i64> = None;
     let host_core_weights = if track_cpu_and_net {
@@ -579,58 +918,26 @@ pub fn parse_with_now_checked(
 
         let ws_snap_override = trimmed_lower("user.aibox.wssnap");
         let ws_meta = fs::symlink_metadata(&workspace_path).ok();
-        let ws_ino = ws_meta.as_ref().map(|m| m.ino()).unwrap_or(0);
-        let ws_is_dir = ws_meta.as_ref().is_some_and(|m| m.file_type().is_dir());
-        let ws_snap_dir = workspace_snapshot_dir(&workspace_path, name);
-        let snap_dir_mtime_ns = if ws_snap_dir.is_empty() {
-            None
-        } else {
-            dir_mtime_ns(Path::new(&ws_snap_dir))
-        };
-        let pre_subvol_exists = Path::new(&format!("{workspace_path}.pre-subvol")).exists();
-
-        let (ws_on_btrfs, ws_snapshots) = match state.workspace_fs_cache.get(&workspace_path) {
-            Some(cached)
-                if cached.ws_ino == ws_ino
-                    && cached.ws_is_dir == ws_is_dir
-                    && cached.snap_dir_mtime_ns == snap_dir_mtime_ns =>
-            {
-                (cached.on_btrfs, cached.ws_snapshots.clone())
-            }
-            _ => {
-                let on_btrfs = {
-                    let parent_key = workspace_path
-                        .rsplit_once('/')
-                        .map(|(p, _)| p)
-                        .unwrap_or("");
-                    if let Some(&(_, cached)) =
-                        btrfs_parent_cache.iter().find(|(k, _)| k == parent_key)
-                    {
-                        cached
-                    } else {
-                        let res = is_btrfs_filesystem(&workspace_path);
-                        btrfs_parent_cache.push((parent_key.to_string(), res));
-                        res
-                    }
-                };
-                let snaps = list_workspace_snapshots(&workspace_path, name);
-                (on_btrfs, snaps)
+        let ws_on_btrfs = {
+            let parent_key = workspace_path
+                .rsplit_once('/')
+                .map(|(p, _)| p)
+                .unwrap_or("");
+            if let Some(&(_, cached)) = btrfs_parent_cache.iter().find(|(k, _)| k == parent_key) {
+                cached
+            } else {
+                let res = is_btrfs_filesystem(&workspace_path);
+                btrfs_parent_cache.push((parent_key.to_string(), res));
+                res
             }
         };
-        next_ws_fs_cache.insert(
-            workspace_path.clone(),
-            CachedWorkspaceFs {
-                ws_ino,
-                ws_is_dir,
-                on_btrfs: ws_on_btrfs,
-                snap_dir_mtime_ns,
-                ws_snapshots: ws_snapshots.clone(),
-            },
-        );
-        let ws_is_subvolume = ws_on_btrfs && ws_is_dir && ws_ino == 256;
+        let ws_is_subvolume = ws_on_btrfs
+            && ws_meta.is_some_and(|meta| meta.file_type().is_dir() && meta.ino() == 256);
         let ws_snap_enabled = ws_is_subvolume && ws_snap_override != "false";
+        let ws_snap_dir = workspace_snapshot_dir(&workspace_path, name);
+        let ws_snapshots = list_workspace_snapshots(&workspace_path, name);
         let orphan_ws_snapshots = find_orphan_workspace_snapshots(&snapshots, &ws_snapshots);
-        let has_pre_subvol_backup = pre_subvol_exists;
+        let has_pre_subvol_backup = Path::new(&format!("{workspace_path}.pre-subvol")).exists();
         let secret_names = parse_env_secret_names(map_str(config, "user.aibox.secrets"));
 
         let (port_forwards, extra_mounts) = extract_port_forwards_and_mounts(&item.devices);
@@ -771,7 +1078,6 @@ pub fn parse_with_now_checked(
         });
     }
 
-    state.workspace_fs_cache = next_ws_fs_cache;
     if track_cpu_and_net {
         state.cpu_snapshot_ns = next_cpu_snapshot;
         state.net_counters = next_net_snapshot;

@@ -145,7 +145,7 @@ impl qobject::Backend {
                 .set_error_message(&format!("Workspace snapshot '{snap_s}' was not found."));
             return;
         }
-        let restore_script = restore_snapshot_script(
+        let script = restore_snapshot_script(
             &name_s,
             &snap_s,
             &ws_path,
@@ -153,12 +153,6 @@ impl qobject::Backend {
             has_ws_snap,
             now_epoch_secs(),
         );
-        let script = if mode_s.trim().eq_ignore_ascii_case("workspace") {
-            restore_script
-        } else {
-            let dbus_stop = self.dbus_stop_script_for_env(&name_s);
-            aibox_core::display::combine_scripts(&[dbus_stop, restore_script])
-        };
         self.as_mut().run_shell_task(
             &format!("Restoring '{name_s}' to snapshot '{snap_s}'"),
             &script,

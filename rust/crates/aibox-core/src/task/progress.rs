@@ -1,7 +1,5 @@
-use std::borrow::Cow;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -35,14 +33,11 @@ pub struct TaskOutputDelta {
     pub progress_changed: bool,
 }
 
-fn strip_csi_ansi(text: &str) -> Cow<'_, str> {
-    if !text.as_bytes().contains(&0x1b) {
-        return Cow::Borrowed(text);
-    }
+fn strip_csi_ansi(text: &str) -> String {
     static ANSI_RE: OnceLock<Regex> = OnceLock::new();
     let re = ANSI_RE
         .get_or_init(|| Regex::new(r"\x1b\[[0-9;?]*[a-zA-Z]").expect("valid ANSI CSI regex"));
-    re.replace_all(text, "")
+    re.replace_all(text, "").into_owned()
 }
 
 fn process_line(state: &mut TaskProgressState, raw_line: &str) -> bool {
@@ -134,15 +129,6 @@ pub fn feed_process_output_streaming(
     secret_values: &[String],
 ) -> TaskOutputDelta {
     let redactor = SecretRedactor::new(secret_values);
-    feed_process_output_with_redactor(state, chunk, &redactor)
-}
-
-/// Streaming variant reusing a prebuilt `SecretRedactor`.
-pub fn feed_process_output_with_redactor(
-    state: &mut TaskProgressState,
-    chunk: &[u8],
-    redactor: &SecretRedactor,
-) -> TaskOutputDelta {
     let mut line_buf = std::mem::take(&mut state.line_buffer);
     line_buf.extend_from_slice(chunk);
 
@@ -181,14 +167,6 @@ pub fn flush_process_output_streaming(
     state: &mut TaskProgressState,
     secret_values: &[String],
 ) -> TaskOutputDelta {
-    let redactor = SecretRedactor::new(secret_values);
-    flush_process_output_with_redactor(state, &redactor)
-}
-
-pub fn flush_process_output_with_redactor(
-    state: &mut TaskProgressState,
-    redactor: &SecretRedactor,
-) -> TaskOutputDelta {
     if state.line_buffer.is_empty() {
         return TaskOutputDelta {
             progress_changed: false,
@@ -196,7 +174,7 @@ pub fn flush_process_output_with_redactor(
     }
     let rem = std::mem::take(&mut state.line_buffer);
     let raw_line = String::from_utf8_lossy(&rem);
-    let redacted = redactor.redact_str(&raw_line);
+    let redacted = redact_secrets(&raw_line, secret_values);
     let clean = strip_csi_ansi(&redacted);
     let progress_changed = process_line(state, &clean);
     TaskOutputDelta { progress_changed }
@@ -249,23 +227,8 @@ fn redact_log_file_streaming_and_read_tail(
         return Vec::new();
     };
 
-    let tmp_path = Path::new(&format!(
-        "{}.redact.{}.tmp",
-        log_path.display(),
-        crate::secrets::store::unique_id128()
-    ))
-    .to_path_buf();
-    let mut writer = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp_path)
-        .ok()
-        .map(|f| {
-            let _ = f.set_permissions(fs::Permissions::from_mode(0o600));
-            BufWriter::new(f)
-        });
+    let tmp_path = log_path.with_extension("log.redact.tmp");
+    let mut writer = File::create(&tmp_path).ok().map(BufWriter::new);
     let mut redactor = StreamingRedactor::new(secret_values);
     let mut tail = Vec::with_capacity(tail_limit);
     let mut buf = vec![0u8; STREAM_CHUNK_BYTES];
@@ -372,7 +335,6 @@ pub fn evaluate_attach_existing_task(
         pending_env_name: meta.env_name.clone(),
         line_buffer: Vec::new(),
     };
-    let redactor = SecretRedactor::new(secret_values);
     if let Ok(mut f) = File::open(&log_path) {
         let mut buf = vec![0u8; STREAM_CHUNK_BYTES];
         while let Ok(n) = f.read(&mut buf) {
@@ -380,7 +342,7 @@ pub fn evaluate_attach_existing_task(
                 break;
             }
             log_offset = log_offset.saturating_add(n as i64);
-            feed_process_output_with_redactor(&mut progress, &buf[..n], &redactor);
+            feed_process_output_streaming(&mut progress, &buf[..n], secret_values);
         }
     }
 
@@ -394,7 +356,7 @@ pub fn evaluate_attach_existing_task(
         };
     }
 
-    flush_process_output_with_redactor(&mut progress, &redactor);
+    flush_process_output_streaming(&mut progress, secret_values);
 
     let exit_code = if progress.has_exit_code {
         progress.last_exit_code
@@ -470,7 +432,6 @@ pub fn evaluate_check_background_task(
     let log_path = task_log_path(state_dir);
     let mut new_offset = log_offset.max(0);
     let mut progress_changed = false;
-    let redactor = SecretRedactor::new(secret_values);
 
     if let Ok(mut f) = File::open(&log_path) {
         if let Ok(meta) = f.metadata() {
@@ -484,7 +445,7 @@ pub fn evaluate_check_background_task(
                 let mut buf = Vec::new();
                 if f.read_to_end(&mut buf).is_ok() {
                     new_offset = new_offset.saturating_add(buf.len() as i64);
-                    let delta = feed_process_output_with_redactor(&mut progress, &buf, &redactor);
+                    let delta = feed_process_output_streaming(&mut progress, &buf, secret_values);
                     progress_changed = delta.progress_changed;
                 }
             }
@@ -520,7 +481,7 @@ pub fn evaluate_check_background_task(
                     let mut buf = Vec::new();
                     if f.read_to_end(&mut buf).is_ok() {
                         new_offset = new_offset.saturating_add(buf.len() as i64);
-                        if feed_process_output_with_redactor(&mut progress, &buf, &redactor)
+                        if feed_process_output_streaming(&mut progress, &buf, secret_values)
                             .progress_changed
                         {
                             progress_changed = true;
@@ -531,7 +492,7 @@ pub fn evaluate_check_background_task(
         }
     }
 
-    if flush_process_output_with_redactor(&mut progress, &redactor).progress_changed {
+    if flush_process_output_streaming(&mut progress, secret_values).progress_changed {
         progress_changed = true;
     }
 

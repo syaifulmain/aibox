@@ -381,8 +381,7 @@ impl qobject::Backend {
             return err;
         }
         let pool_name = self.engine.pool_info.name.clone();
-        let clean_size =
-            aibox_core::health::pool::canonicalize_pool_size_spec(&size_spec.to_string());
+        let clean_size = size_spec.to_string().trim().to_string();
         let script = resize_storage_pool_script(&pool_name, &clean_size);
         self.as_mut().run_shell_task(
             &format!("Growing storage pool '{pool_name}' to {clean_size}"),

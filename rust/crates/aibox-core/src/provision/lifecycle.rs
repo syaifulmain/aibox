@@ -248,29 +248,21 @@ pub fn build_enter_shell_command(spec: &EnterCommandSpec<'_>) -> String {
         .map(build_exec_user_shell_flags)
         .unwrap_or_default();
     let env_flags = build_enter_env_flags(spec.use_legacy_display_fallback, spec.extra_env);
-    if !spec.use_legacy_display_fallback {
-        let shell_body = if spec.remote_env_path.is_empty() {
-            "sh -c 'if command -v bash >/dev/null 2>&1; then exec bash -l; else exec sh; fi'"
-                .to_string()
-        } else {
-            let quoted_env = shell_quote(spec.remote_env_path);
-            format!(
-                "sh -c 'F=\"$1\"; if [ -f \"$F\" ]; then set -a; . \"$F\"; set +a; rm -f \"$F\"; fi; if command -v bash >/dev/null 2>&1; then exec bash -l; else exec sh; fi' aibox-enter {quoted_env}"
-            )
-        };
-        return format!(
-            "incus exec {quoted_name} --cwd {workspace_mount_arg}{user_flags}{env_flags} -- {shell_body}"
-        );
-    }
-
+    // The legacy wrapper only passed env flags to the bash branch; the
+    // production variant must carry the desktop environment into both branches.
+    let fallback_env = if spec.use_legacy_display_fallback {
+        String::new()
+    } else {
+        env_flags.clone()
+    };
     if spec.remote_env_path.is_empty() {
         format!(
-            "incus exec {quoted_name} --cwd {workspace_mount_arg}{user_flags}{env_flags} -- bash -l || incus exec {quoted_name} --cwd {workspace_mount_arg}{user_flags} -- sh"
+            "incus exec {quoted_name} --cwd {workspace_mount_arg}{user_flags}{env_flags} -- bash -l || incus exec {quoted_name} --cwd {workspace_mount_arg}{user_flags}{fallback_env} -- sh"
         )
     } else {
         let quoted_env = shell_quote(spec.remote_env_path);
         format!(
-            "incus exec {quoted_name} --cwd {workspace_mount_arg}{user_flags}{env_flags} -- sh -c 'F=\"$1\"; if [ -f \"$F\" ]; then set -a; . \"$F\"; set +a; rm -f \"$F\"; fi; exec bash -l' aibox-enter {quoted_env} || incus exec {quoted_name} --cwd {workspace_mount_arg}{user_flags} -- sh -c 'F=\"$1\"; if [ -f \"$F\" ]; then set -a; . \"$F\"; set +a; rm -f \"$F\"; fi; exec sh' aibox-enter {quoted_env}"
+            "incus exec {quoted_name} --cwd {workspace_mount_arg}{user_flags}{env_flags} -- sh -c 'F=\"$1\"; if [ -f \"$F\" ]; then set -a; . \"$F\"; set +a; rm -f \"$F\"; fi; exec bash -l' aibox-enter {quoted_env} || incus exec {quoted_name} --cwd {workspace_mount_arg}{user_flags}{fallback_env} -- sh -c 'F=\"$1\"; if [ -f \"$F\" ]; then set -a; . \"$F\"; set +a; rm -f \"$F\"; fi; exec sh' aibox-enter {quoted_env}"
         )
     }
 }
@@ -479,7 +471,7 @@ mod tests {
             login_user: None,
             use_legacy_display_fallback: false,
         });
-        assert_eq!(enter.matches("DISPLAY=:0").count(), 1);
+        assert_eq!(enter.matches("DISPLAY=:0").count(), 2);
         assert!(!build_enter_shell_command(&EnterCommandSpec {
             environment_name: "box",
             remote_env_path: "/run/env",
@@ -600,9 +592,7 @@ mod tests {
             login_user: Some(&user),
             use_legacy_display_fallback: false,
         });
-        assert_eq!(enter_cmd.matches("--user '1000'").count(), 1);
-        assert!(!enter_cmd.contains("|| incus exec"));
-        assert!(enter_cmd.contains("exec bash -l; else exec sh; fi"));
+        assert_eq!(enter_cmd.matches("--user '1000'").count(), 2);
 
         // None variants remain unchanged.
         assert_eq!(

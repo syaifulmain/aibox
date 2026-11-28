@@ -337,7 +337,7 @@ int aibox_test_qml_smoke_with_theme(const char *theme_dir, char *err_buf, int er
                 QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
 
                 win->setProperty("settingsVisible", true);
-                for (int section = 0; section <= 5; ++section) {
+                for (int section = 0; section <= 4; ++section) {
                     win->setProperty("settingsSection", section);
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
                 }
@@ -351,7 +351,6 @@ int aibox_test_qml_smoke_with_theme(const char *theme_dir, char *err_buf, int er
                     "createVisible",
                     "cloneVisible",
                     "wipeVisible",
-                    "stopConfirmVisible",
                     "osEditorVisible",
                     "staleReportVisible",
                     "historyVisible",
@@ -387,7 +386,6 @@ int aibox_test_qml_smoke_with_theme(const char *theme_dir, char *err_buf, int er
                     "createVisible",
                     "cloneVisible",
                     "wipeVisible",
-                    "stopConfirmVisible",
                     "staleReportVisible",
                     "historyVisible",
                     "egressVisible",

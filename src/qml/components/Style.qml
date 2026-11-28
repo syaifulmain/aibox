@@ -78,10 +78,6 @@ QtObject {
     readonly property int modalHeightStale: 640
     readonly property int modalHeightSettings: 650
     readonly property int modalHeightDiff: 680
-    readonly property int modalSecretsBaseHeight: 340
-    readonly property int modalSecretsRowStep: 52
-    readonly property int modalSecretsEnvExtra: 40
-    readonly property int zHelpOverlay: 95
 
     // ------------------------------------------------------------------
     // Window defaults

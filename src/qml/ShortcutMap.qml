@@ -7,14 +7,11 @@ Item {
     property QtObject app: null
     property Item mainContent: null
     readonly property bool selectedIsTemplate: backend.selectedEnvironment.isTemplate || false
-    readonly property bool textInputFocused: shortcutMap.app
-                                           && ((shortcutMap.app.activeFocusItem instanceof TextInput)
-                                               || (shortcutMap.app.activeFocusItem instanceof TextEdit))
+    readonly property bool textInputFocused: shortcutMap.app && (shortcutMap.app.activeFocusItem instanceof TextInput)
 
     Shortcut {
         sequence: "?"
         context: Qt.ApplicationShortcut
-        enabled: !backend.firstRun && !shortcutMap.textInputFocused
         onActivated: shortcutMap.app.helpVisible = !shortcutMap.app.helpVisible
     }
     Shortcut {
