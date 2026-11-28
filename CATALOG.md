@@ -63,6 +63,11 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### Stage 4 Code Standardization — `display` & `services` (`aibox-core`, `aibox-app`)
+
+- **Unified session bridge planning (`display/plan.rs`, `display/mod.rs`, `cli/commands/env.rs`, `qt_backend_task.rs`)**: Consolidated the duplicated `SessionPlans` (CLI) and `EnvBridgeFlags` (Qt) bridge builders into a single `SessionBridgeSpec` and `SessionBridgePlans` in `aibox-core::display`.
+- **Cleaned up `display/dbus.rs` & `services/mod.rs`**: Removed the redundant `find_binary` wrapper in favor of `util::paths::find_executable_binary`, and replaced the magic `128` unit-name length limit with `MAX_UNIT_NAME_LEN`.
+
 ### Stage 3 Code Standardization — `config` & `secrets` (`aibox-core`, `aibox-app`)
 
 - **Standardized `secrets` terminology (`secrets/{store,state,mod}.rs`, `session.rs`, `qt_backend_secrets.rs`)**: Replaced internal `instance` terminology with `environment` (`environment_secrets_dir_path`, `environment_secret_values`, `refresh_environment_secret_values_cache`, `set_global_secret_environment_visible`, `hidden_in_environments`) while preserving the `secrets.json` `"hiddenInInstances"` wire key and the QML `setGlobalSecretInstanceVisible` bridge contract.

@@ -1,6 +1,17 @@
 //! Desktop integration plan and the shell snippets that apply it.
 
-use crate::display::host::HostSession;
+use crate::display::appearance::{build_appearance_plan, detect_host_appearance, AppearancePlan};
+use crate::display::audio::{build_audio_plan, detect_host_audio, AudioMode, AudioPlan, HostAudio};
+use crate::display::dbus::{build_dbus_plan, detect_host_dbus, DbusMode, DbusPlan, HostDbus};
+use crate::display::devices::{
+    build_extra_devices_plan, detect_host_devices, ExtraDeviceToggles, ExtraDevicesPlan,
+    HostDevices,
+};
+use crate::display::downloads::download_env;
+use crate::display::gpu::gpu_env;
+use crate::display::host::{detect_host_session, HostSession};
+use crate::incus::list::Environment;
+use crate::provision::is_vm_environment_type;
 use crate::util::shell::shell_quote;
 
 /// Per-environment desktop integration switch (`user.aibox.desktop`).
@@ -275,6 +286,141 @@ pub fn apply_devices_script(name: &str, plan: &DisplayPlan) -> String {
         lines.push(add_device_line(&q_name, device));
     }
     lines.join("\n")
+}
+
+/// Flags describing which host-to-environment bridges should be enabled for a session.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionBridgeSpec {
+    pub environment_name: String,
+    pub is_vm: bool,
+    pub is_desktop_enabled: bool,
+    pub audio_mode: String,
+    pub is_dbus_enabled: bool,
+    pub is_camera_enabled: bool,
+    pub is_usb_enabled: bool,
+    pub is_printer_enabled: bool,
+}
+
+impl SessionBridgeSpec {
+    pub fn from_environment(environment: &Environment) -> Self {
+        Self {
+            environment_name: environment.name.clone(),
+            is_vm: is_vm_environment_type(&environment.env_type),
+            is_desktop_enabled: environment.desktop_enabled,
+            audio_mode: environment.audio_mode.clone(),
+            is_dbus_enabled: environment.dbus_enabled,
+            is_camera_enabled: environment.camera_enabled,
+            is_usb_enabled: environment.usb_enabled,
+            is_printer_enabled: environment.printer_enabled,
+        }
+    }
+}
+
+/// Combined device and environment-variable plans for one environment session.
+#[derive(Debug, Clone)]
+pub struct SessionBridgePlans {
+    pub environment_name: String,
+    pub desktop: DisplayPlan,
+    pub audio: AudioPlan,
+    pub appearance: AppearancePlan,
+    pub dbus: DbusPlan,
+    pub extra_devices: ExtraDevicesPlan,
+}
+
+impl SessionBridgePlans {
+    pub fn for_environment(environment: &Environment) -> Self {
+        Self::for_spec(&SessionBridgeSpec::from_environment(environment))
+    }
+
+    pub fn for_spec(spec: &SessionBridgeSpec) -> Self {
+        let desktop_mode = if !spec.is_vm {
+            DesktopMode::from_enabled(spec.is_desktop_enabled)
+        } else {
+            DesktopMode::Off
+        };
+        let desktop = if desktop_mode == DesktopMode::On {
+            build_desktop_plan(desktop_mode, &detect_host_session())
+        } else {
+            build_desktop_plan(DesktopMode::Off, &HostSession::default())
+        };
+
+        let audio_mode = if !spec.is_vm {
+            AudioMode::parse(&spec.audio_mode)
+        } else {
+            AudioMode::Off
+        };
+        let audio = if audio_mode != AudioMode::Off {
+            let host = detect_host_audio();
+            build_audio_plan(audio_mode, &host, host.uid)
+        } else {
+            build_audio_plan(AudioMode::Off, &HostAudio::default(), 0)
+        };
+
+        let appearance = if desktop_mode == DesktopMode::On {
+            build_appearance_plan(&detect_host_appearance())
+        } else {
+            AppearancePlan::default()
+        };
+
+        let dbus = if !spec.is_vm && spec.is_dbus_enabled {
+            build_dbus_plan(DbusMode::On, &detect_host_dbus(), &spec.environment_name)
+        } else {
+            build_dbus_plan(DbusMode::Off, &HostDbus::default(), &spec.environment_name)
+        };
+
+        let toggles = if !spec.is_vm {
+            ExtraDeviceToggles::from_envs(
+                spec.is_camera_enabled,
+                spec.is_usb_enabled,
+                spec.is_printer_enabled,
+            )
+        } else {
+            ExtraDeviceToggles::from_envs(false, false, false)
+        };
+        let extra_devices = if toggles.any() {
+            build_extra_devices_plan(toggles, &detect_host_devices())
+        } else {
+            build_extra_devices_plan(toggles, &HostDevices::default())
+        };
+
+        Self {
+            environment_name: spec.environment_name.clone(),
+            desktop,
+            audio,
+            appearance,
+            dbus,
+            extra_devices,
+        }
+    }
+
+    pub fn build_bridge_script(&self) -> String {
+        session_bridge_script(
+            &self.environment_name,
+            &self.desktop,
+            &self.audio,
+            &self.appearance,
+            &self.dbus,
+            &self.extra_devices,
+        )
+    }
+
+    pub fn session_env(&self) -> Vec<(String, String)> {
+        let downloads = download_env();
+        let gpu = gpu_env();
+        merge_env_pairs(&[
+            &self.desktop.env,
+            &self.audio.env,
+            &self.dbus.env,
+            &self.extra_devices.env,
+            &downloads,
+            &gpu,
+            &self.appearance.env,
+        ])
+    }
+
+    pub fn build_bridge_and_env(&self) -> (String, Vec<(String, String)>) {
+        (self.build_bridge_script(), self.session_env())
+    }
 }
 
 /// Builds a batched session-bridge script for Start, Enter, and Exec.

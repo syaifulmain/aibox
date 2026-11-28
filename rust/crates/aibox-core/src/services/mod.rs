@@ -15,12 +15,14 @@ pub struct ServiceEntry {
     pub manager: String,
 }
 
+const MAX_UNIT_NAME_LEN: usize = 128;
+
 /// Validates a systemd or OpenRC unit/service name.
 pub fn is_valid_unit_name(unit: &str) -> bool {
     let trimmed = unit.trim();
     !trimmed.is_empty()
         && !trimmed.starts_with('-')
-        && trimmed.len() <= 128
+        && trimmed.len() <= MAX_UNIT_NAME_LEN
         && trimmed
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'@' | b':'))

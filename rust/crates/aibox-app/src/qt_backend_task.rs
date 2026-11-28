@@ -10,12 +10,8 @@ use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
 
 use aibox_core::display::{
-    build_appearance_plan, build_audio_plan, build_dbus_plan, build_desktop_plan,
-    build_extra_devices_plan, combine_scripts, detect_host_appearance, detect_host_audio,
-    detect_host_dbus, detect_host_devices, detect_host_session, download_env, gpu_env,
-    merge_env_pairs, session_bridge_script, stop_dbus_bridge_script_with, AppearancePlan,
-    AudioMode, DbusMode, DesktopMode, ExtraDeviceToggles, HostAudio, HostDbus, HostDevices,
-    HostSession,
+    combine_scripts, detect_host_dbus, stop_dbus_bridge_script_with, SessionBridgePlans,
+    SessionBridgeSpec,
 };
 use aibox_core::health::idle::{
     effective_idle_stop_minutes, evaluate_idle_decision, parse_active_incus_exec_envs,
@@ -56,114 +52,22 @@ use crate::qt_convert::json_array_to_qvariant_list;
 
 static REMOTE_ENV_SEQ: AtomicU64 = AtomicU64::new(1);
 
-#[derive(Clone)]
-struct EnvBridgeFlags {
-    name: String,
-    is_vm: bool,
-    desktop_enabled: bool,
-    audio_mode: String,
-    dbus_enabled: bool,
-    camera_enabled: bool,
-    usb_enabled: bool,
-    printer_enabled: bool,
-}
-
-impl EnvBridgeFlags {
-    fn from_backend(backend: &qobject::Backend, env_name: &str) -> Self {
-        match backend
-            .engine
-            .environments
-            .iter()
-            .find(|env| env.name == env_name)
-        {
-            Some(env) => Self {
-                name: env_name.to_string(),
-                is_vm: aibox_core::provision::is_vm_environment_type(&env.env_type),
-                desktop_enabled: env.desktop_enabled,
-                audio_mode: env.audio_mode.clone(),
-                dbus_enabled: env.dbus_enabled,
-                camera_enabled: env.camera_enabled,
-                usb_enabled: env.usb_enabled,
-                printer_enabled: env.printer_enabled,
-            },
-            None => Self {
-                name: env_name.to_string(),
-                is_vm: false,
-                desktop_enabled: false,
-                audio_mode: "off".to_string(),
-                dbus_enabled: false,
-                camera_enabled: false,
-                usb_enabled: false,
-                printer_enabled: false,
-            },
-        }
-    }
-
-    fn build_bridge_and_env(&self) -> (String, Vec<(String, String)>) {
-        let desktop_mode = if !self.is_vm {
-            DesktopMode::from_enabled(self.desktop_enabled)
-        } else {
-            DesktopMode::Off
-        };
-        let desktop = if desktop_mode == DesktopMode::On {
-            build_desktop_plan(desktop_mode, &detect_host_session())
-        } else {
-            build_desktop_plan(DesktopMode::Off, &HostSession::default())
-        };
-
-        let audio_mode = if !self.is_vm {
-            AudioMode::parse(&self.audio_mode)
-        } else {
-            AudioMode::Off
-        };
-        let audio = if audio_mode != AudioMode::Off {
-            let host = detect_host_audio();
-            build_audio_plan(audio_mode, &host, host.uid)
-        } else {
-            build_audio_plan(AudioMode::Off, &HostAudio::default(), 0)
-        };
-
-        let appearance = if desktop_mode == DesktopMode::On {
-            build_appearance_plan(&detect_host_appearance())
-        } else {
-            AppearancePlan::default()
-        };
-
-        let dbus = if !self.is_vm && self.dbus_enabled {
-            build_dbus_plan(DbusMode::On, &detect_host_dbus(), &self.name)
-        } else {
-            build_dbus_plan(DbusMode::Off, &HostDbus::default(), &self.name)
-        };
-
-        let toggles = if !self.is_vm {
-            ExtraDeviceToggles::from_envs(
-                self.camera_enabled,
-                self.usb_enabled,
-                self.printer_enabled,
-            )
-        } else {
-            ExtraDeviceToggles::from_envs(false, false, false)
-        };
-        let extra = if toggles.any() {
-            build_extra_devices_plan(toggles, &detect_host_devices())
-        } else {
-            build_extra_devices_plan(toggles, &HostDevices::default())
-        };
-
-        let script =
-            session_bridge_script(&self.name, &desktop, &audio, &appearance, &dbus, &extra);
-        let downloads = download_env();
-        let gpu = gpu_env();
-        let env = merge_env_pairs(&[
-            &desktop.env,
-            &audio.env,
-            &dbus.env,
-            &extra.env,
-            &downloads,
-            &gpu,
-            &appearance.env,
-        ]);
-        (script, env)
+fn session_bridge_spec_for(
+    backend: &qobject::Backend,
+    environment_name: &str,
+) -> SessionBridgeSpec {
+    match backend
+        .engine
+        .environments
+        .iter()
+        .find(|env| env.name == environment_name)
+    {
+        Some(env) => SessionBridgeSpec::from_environment(env),
+        None => SessionBridgeSpec {
+            environment_name: environment_name.to_string(),
+            audio_mode: "off".to_string(),
+            ..SessionBridgeSpec::default()
+        },
     }
 }
 
@@ -673,9 +577,7 @@ impl qobject::Backend {
     /// Applies display, audio, appearance, download, filtered-bus, and opt-in
     /// extra devices for GUI Start, not only Enter.
     pub(crate) fn session_bridge_script_for_env(&self, env_name: &str) -> String {
-        EnvBridgeFlags::from_backend(self, env_name)
-            .build_bridge_and_env()
-            .0
+        SessionBridgePlans::for_spec(&session_bridge_spec_for(self, env_name)).build_bridge_script()
     }
 
     fn start_enter_prepare_worker(self: Pin<&mut Self>) {
@@ -685,7 +587,7 @@ impl qobject::Backend {
         }
         let auto_snap = self.auto_snapshot_snippet_for(&env_name);
         let allowlist_snippet = self.enter_allowlist_snippet.clone();
-        let bridge_flags = EnvBridgeFlags::from_backend(&self, &env_name);
+        let bridge_spec = session_bridge_spec_for(&self, &env_name);
         let login_user = self
             .engine
             .environments
@@ -694,7 +596,8 @@ impl qobject::Backend {
             .and_then(|e| e.login_user());
         let qt_thread = self.qt_thread();
         std::thread::spawn(move || {
-            let (mut session_script, session_env) = bridge_flags.build_bridge_and_env();
+            let (mut session_script, session_env) =
+                SessionBridgePlans::for_spec(&bridge_spec).build_bridge_and_env();
             if let Some(ref user) = login_user {
                 let runtime_dir_snippet =
                     build_runtime_dir_owner_snippet(&env_name, user, &session_env);

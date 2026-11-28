@@ -7,12 +7,7 @@ use serde_json::Value;
 use crate::cli::commands::{require_environment, run_script_with_task_lock, to_json_qt_indented};
 use crate::cli::{CliIo, ExitCode, ParsedArgs};
 use crate::display::{
-    build_appearance_plan, build_audio_plan, build_dbus_plan, build_desktop_plan,
-    build_extra_devices_plan, combine_scripts, detect_host_appearance, detect_host_audio,
-    detect_host_dbus, detect_host_devices, detect_host_session, download_env, gpu_env,
-    merge_env_pairs, session_bridge_script, stop_dbus_bridge_script_with, AppearancePlan,
-    AudioMode, AudioPlan, DbusMode, DbusPlan, DesktopMode, DisplayPlan, ExtraDeviceToggles,
-    ExtraDevicesPlan,
+    combine_scripts, detect_host_dbus, stop_dbus_bridge_script_with, SessionBridgePlans,
 };
 use crate::engine::Engine;
 use crate::history::{record_operation_history, RecordOperationParams};
@@ -69,128 +64,14 @@ fn build_allowlist_refresh_for_env(env: &Environment) -> String {
     )
 }
 
-fn desktop_plan_for(env: &Environment) -> DisplayPlan {
-    let mode = if crate::provision::is_vm_environment_type(&env.env_type) {
-        DesktopMode::Off
-    } else {
-        DesktopMode::from_enabled(env.desktop_enabled)
-    };
-    build_desktop_plan(mode, &detect_host_session())
-}
-
-fn audio_plan_for(env: &Environment) -> AudioPlan {
-    let mode = if crate::provision::is_vm_environment_type(&env.env_type) {
-        AudioMode::Off
-    } else {
-        AudioMode::parse(&env.audio_mode)
-    };
-    let host = detect_host_audio();
-    build_audio_plan(mode, &host, host.uid)
-}
-
-fn dbus_plan_for(env: &Environment) -> DbusPlan {
-    let mode = if crate::provision::is_vm_environment_type(&env.env_type) || !env.dbus_enabled {
-        DbusMode::Off
-    } else {
-        DbusMode::On
-    };
-    build_dbus_plan(mode, &detect_host_dbus(), &env.name)
-}
-
-fn extra_devices_plan_for(env: &Environment) -> ExtraDevicesPlan {
-    let toggles = if crate::provision::is_vm_environment_type(&env.env_type) {
-        ExtraDeviceToggles::from_envs(false, false, false)
-    } else {
-        ExtraDeviceToggles::from_envs(env.camera_enabled, env.usb_enabled, env.printer_enabled)
-    };
-    build_extra_devices_plan(toggles, &detect_host_devices())
-}
-
-fn appearance_plan_for_mode(desktop_mode: DesktopMode) -> AppearancePlan {
-    if desktop_mode == DesktopMode::Off {
-        return AppearancePlan::default();
-    }
-    build_appearance_plan(&detect_host_appearance())
-}
-
-fn appearance_plan_for(env: &Environment) -> AppearancePlan {
-    let desktop_mode = if crate::provision::is_vm_environment_type(&env.env_type) {
-        DesktopMode::Off
-    } else {
-        DesktopMode::from_enabled(env.desktop_enabled)
-    };
-    appearance_plan_for_mode(desktop_mode)
-}
-
-fn session_environment(
-    desktop: &DisplayPlan,
-    audio: &AudioPlan,
-    appearance: &AppearancePlan,
-    dbus: &DbusPlan,
-    extra: &ExtraDevicesPlan,
-) -> Vec<(String, String)> {
-    let downloads = download_env();
-    let gpu = gpu_env();
-    merge_env_pairs(&[
-        &desktop.env,
-        &audio.env,
-        &dbus.env,
-        &extra.env,
-        &downloads,
-        &gpu,
-        &appearance.env,
-    ])
-}
-
-struct SessionPlans {
-    desktop: DisplayPlan,
-    audio: AudioPlan,
-    appearance: AppearancePlan,
-    dbus: DbusPlan,
-    extra: ExtraDevicesPlan,
-}
-
-impl SessionPlans {
-    fn for_env(env: &Environment) -> Self {
-        Self {
-            desktop: desktop_plan_for(env),
-            audio: audio_plan_for(env),
-            appearance: appearance_plan_for(env),
-            dbus: dbus_plan_for(env),
-            extra: extra_devices_plan_for(env),
-        }
-    }
-
-    fn bridge_script(&self, name: &str) -> String {
-        session_bridge_script(
-            name,
-            &self.desktop,
-            &self.audio,
-            &self.appearance,
-            &self.dbus,
-            &self.extra,
-        )
-    }
-
-    fn session_env(&self) -> Vec<(String, String)> {
-        session_environment(
-            &self.desktop,
-            &self.audio,
-            &self.appearance,
-            &self.dbus,
-            &self.extra,
-        )
-    }
-}
-
 fn prepare_environment_script_with_plans(
     engine: &Engine,
     env: &Environment,
-    plans: &SessionPlans,
+    plans: &SessionBridgePlans,
 ) -> String {
     let auto_snap = build_auto_snapshot_if_needed(engine, env);
     let allow_refresh = build_allowlist_refresh_for_env(env);
-    let mut session = plans.bridge_script(&env.name);
+    let mut session = plans.build_bridge_script();
     if let Some(user) = env.login_user() {
         let runtime_dir_snippet =
             build_runtime_dir_owner_snippet(&env.name, &user, &plans.session_env());
@@ -209,12 +90,7 @@ fn prepare_environment_script_with_plans(
 fn start_environment_script_for(engine: &Engine, env: &Environment) -> String {
     let auto_snap = build_auto_snapshot_if_needed(engine, env);
     let allow_refresh = build_allowlist_refresh_for_env(env);
-    let desktop = desktop_plan_for(env);
-    let audio = audio_plan_for(env);
-    let appearance = appearance_plan_for(env);
-    let dbus = dbus_plan_for(env);
-    let extra = extra_devices_plan_for(env);
-    let session = session_bridge_script(&env.name, &desktop, &audio, &appearance, &dbus, &extra);
+    let session = SessionBridgePlans::for_environment(env).build_bridge_script();
     build_start_environment_script(&env.name, &auto_snap, &allow_refresh, &session)
 }
 
@@ -246,7 +122,7 @@ fn run_pre_steps_for_exec_with_plans(
     io: &mut dyn CliIo,
     runner: &dyn CommandRunner,
     env: &Environment,
-    plans: &SessionPlans,
+    plans: &SessionBridgePlans,
     label: &str,
 ) -> i32 {
     if !engine.acquire_cli_task_lock(label, &env.name) {
@@ -331,7 +207,7 @@ pub fn run_enter(
         Err(rc) => return rc,
     };
 
-    let plans = SessionPlans::for_env(&env);
+    let plans = SessionBridgePlans::for_environment(&env);
     let pre_rc = run_pre_steps_for_exec_with_plans(
         engine,
         io,
@@ -426,7 +302,7 @@ pub fn run_exec(
         Err(rc) => return rc,
     };
 
-    let plans = SessionPlans::for_env(&env);
+    let plans = SessionBridgePlans::for_environment(&env);
     let pre_rc = run_pre_steps_for_exec_with_plans(
         engine,
         io,
@@ -588,7 +464,11 @@ pub fn run_stop(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::display::DeviceSpec;
+    use crate::display::{
+        build_dbus_plan, build_extra_devices_plan, session_bridge_script, AppearancePlan,
+        AudioMode, AudioPlan, DbusMode, DbusPlan, DesktopMode, DeviceSpec, DisplayPlan,
+        ExtraDeviceToggles, ExtraDevicesPlan, SessionBridgeSpec,
+    };
     use crate::provision::lifecycle::{
         build_enter_incus_exec_args, build_exec_incus_command_args, EnterExecSpec, ExecCommandSpec,
     };
@@ -655,16 +535,20 @@ mod tests {
 
     #[test]
     fn session_environment_adds_appearance_env_after_the_other_bridges() {
-        let desktop = desktop_plan();
-        let audio = AudioPlan {
-            mode: AudioMode::Off,
-            devices: Vec::new(),
-            env: vec![("DISPLAY".to_string(), ":99".to_string())],
-            warnings: Vec::new(),
+        let plans = SessionBridgePlans {
+            environment_name: "box".to_string(),
+            desktop: desktop_plan(),
+            audio: AudioPlan {
+                mode: AudioMode::Off,
+                devices: Vec::new(),
+                env: vec![("DISPLAY".to_string(), ":99".to_string())],
+                warnings: Vec::new(),
+            },
+            appearance: appearance_plan(),
+            dbus: empty_dbus_plan(),
+            extra_devices: empty_extra_plan(),
         };
-        let appearance = appearance_plan();
-        let dbus = empty_dbus_plan();
-        let env = session_environment(&desktop, &audio, &appearance, &dbus, &empty_extra_plan());
+        let env = plans.session_env();
 
         assert_eq!(
             env.iter()
@@ -690,13 +574,15 @@ mod tests {
 
     #[test]
     fn enter_and_exec_args_carry_appearance_environment_when_desktop_is_on() {
-        let env = session_environment(
-            &desktop_plan(),
-            &empty_audio_plan(),
-            &appearance_plan(),
-            &empty_dbus_plan(),
-            &empty_extra_plan(),
-        );
+        let env = SessionBridgePlans {
+            environment_name: "box".to_string(),
+            desktop: desktop_plan(),
+            audio: empty_audio_plan(),
+            appearance: appearance_plan(),
+            dbus: empty_dbus_plan(),
+            extra_devices: empty_extra_plan(),
+        }
+        .session_env();
         for args in [
             build_enter_incus_exec_args(&EnterExecSpec {
                 environment_name: "box",
@@ -768,13 +654,15 @@ mod tests {
         assert!(script.contains("incus config device add 'box' 'printer' 'proxy'"));
         assert!(script.contains("required='false'"));
 
-        let env = session_environment(
-            &desktop_plan(),
-            &empty_audio_plan(),
-            &appearance_plan(),
-            &empty_dbus_plan(),
-            &extra,
-        );
+        let env = SessionBridgePlans {
+            environment_name: "box".to_string(),
+            desktop: desktop_plan(),
+            audio: empty_audio_plan(),
+            appearance: appearance_plan(),
+            dbus: empty_dbus_plan(),
+            extra_devices: extra,
+        }
+        .session_env();
         assert!(env
             .iter()
             .any(|(key, value)| { key == "CUPS_SERVER" && value == "/run/cups/cups.sock" }));
@@ -782,14 +670,21 @@ mod tests {
 
     #[test]
     fn appearance_plan_is_empty_when_desktop_is_off() {
-        assert_eq!(
-            appearance_plan_for_mode(DesktopMode::Off),
-            AppearancePlan::default()
-        );
-        // The GUI/CLI wrappers force DesktopMode::Off for VMs before this call.
-        let on = appearance_plan_for_mode(DesktopMode::On);
+        let off = SessionBridgePlans::for_spec(&SessionBridgeSpec {
+            environment_name: "vm".to_string(),
+            is_vm: true,
+            is_desktop_enabled: true,
+            ..SessionBridgeSpec::default()
+        });
+        assert_eq!(off.appearance, AppearancePlan::default());
+        let on = SessionBridgePlans::for_spec(&SessionBridgeSpec {
+            environment_name: "box".to_string(),
+            is_vm: false,
+            is_desktop_enabled: true,
+            ..SessionBridgeSpec::default()
+        });
         assert!(
-            !on.env.is_empty(),
+            !on.appearance.env.is_empty(),
             "an on plan always carries cursor defaults"
         );
     }

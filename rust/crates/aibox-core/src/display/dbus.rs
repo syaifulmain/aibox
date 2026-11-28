@@ -112,7 +112,7 @@ pub fn detect_host_dbus() -> HostDbus {
     detect_host_dbus_with(
         |key| env::var(key).ok().filter(|value| !value.trim().is_empty()),
         |path| Path::new(path).exists(),
-        find_binary,
+        crate::util::paths::find_executable_binary,
         uid,
         gid,
         current_exe,
@@ -158,11 +158,6 @@ pub fn detect_host_dbus_with(
         aibox_bin,
         xdg_dbus_proxy_bin,
     }
-}
-
-/// Finds an executable on `PATH`.
-pub fn find_binary(name: &str) -> Option<String> {
-    crate::util::paths::find_executable_binary(name)
 }
 
 /// Builds the filtered-bus plan for one environment.
