@@ -203,6 +203,29 @@ QT_QPA_PLATFORM=offscreen AIBOX_GRAB_PATH=/tmp/aibox-create.png AIBOX_PREVIEW_CR
 QT_QPA_PLATFORM=offscreen cargo test --release --locked --manifest-path rust/Cargo.toml -p aibox-app --test theme_matrix -- --ignored
 ```
 
+Theme visual regressions are covered by an ignored offscreen test that renders
+`main`, `settings`, `create`, and `wipe` for all 23 fixtures and compares two
+64-bit fingerprints per screen (grayscale dHash plus a colour-palette hash)
+against `rust/crates/aibox-app/tests/visual-baselines/theme-hashes.json`:
+
+```bash
+QT_QPA_PLATFORM=offscreen cargo test --manifest-path rust/Cargo.toml \
+  -p aibox-app --release --locked --test theme_visual_diff -- --ignored --nocapture
+```
+
+After an intentional visual change, refresh the baseline and then rerun without
+the variable to confirm the new hashes match:
+
+```bash
+UPDATE_VISUAL_BASELINES=1 QT_QPA_PLATFORM=offscreen cargo test \
+  --manifest-path rust/Cargo.toml -p aibox-app --release --locked \
+  --test theme_visual_diff -- --ignored --nocapture
+```
+
+The test renders every theme twice per run, so a non-deterministic screenshot
+fails before a baseline is trusted. It is skipped by `./bin/test` to keep the
+default suite fast.
+
 ## Design
 
 - **Tokens (`Style.qml` & `theme`)**: All QML metrics come from `Style.qml` — typography (`fontCaption` 10, `fontSmall` 11, `fontBody` 12, `fontTitle` 14, `fontHeading` 16, `fontDisplay` 18), spacing (`gapXs` 2, `gapSm` 4, `gapMd` 8, `gap` 10, `padCard` 12, `padSection` 16, `padModal` 24), control heights (`controlHeight` 34, `controlHeightCompact` 28), and corner radii (`radiusSm` 3, `radiusMd` 4, `radiusLg` 8, always capped by `Math.min(..., theme.radius)`). All colours come from the live Omarchy `theme` QObject. Enforced by `qml_token_lint` and `qml_color_lint`.

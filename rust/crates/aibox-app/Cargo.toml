@@ -43,3 +43,9 @@ serde_json = "1"
 
 [build-dependencies]
 cxx-qt-build = { version = "0.10", features = ["link_qt_object_files"] }
+
+[dev-dependencies]
+# Only PNG decoding is needed for the visual regression hashes. Keeping the
+# default feature set would add AVIF/WebP codecs (and a large encoder
+# toolchain) that these tests never touch.
+image = { version = "0.25", default-features = false, features = ["png"] }
