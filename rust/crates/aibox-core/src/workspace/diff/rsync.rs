@@ -93,6 +93,12 @@ fn rsync_line_regex() -> &'static Regex {
     })
 }
 
+/// Rejects absolute names and parent-directory traversal coming from external
+/// rsync output, so no unsafe path can reach the UI or a restore request.
+fn is_safe_itemize_path(rel_path: &str) -> bool {
+    !rel_path.starts_with('/') && !rel_path.split('/').any(|segment| segment == "..")
+}
+
 fn enrich_added_entry(ws_path: &str, row: &mut DiffEntry) {
     if row.status == "added" && row.entry_type != "dir" && !ws_path.is_empty() {
         let full_path = format!("{ws_path}/{}", row.path);
@@ -188,7 +194,7 @@ impl StreamingRsyncParser {
             }
         }
 
-        if rel_path.is_empty() {
+        if rel_path.is_empty() || !is_safe_itemize_path(&rel_path) {
             return false;
         }
 

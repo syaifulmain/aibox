@@ -138,6 +138,13 @@ For headless scripting and terminal workflows, use `aibox [--project <dir>] <com
 ./bin/install   # build and install into ~/.local/ (or --system for makepkg)
 ```
 
+`rust/crates/aibox-core/tests/properties.rs` covers pure parsers and normalizers with seeded xorshift generators, so every property test is reproducible from its printed seed and runs under the normal `--release` profile. To debug a failure with unwinding panics, use the `test-release` profile (it inherits release speed but keeps `panic = "unwind"`; the release profile stays `panic = "abort"`):
+
+```bash
+QT_QPA_PLATFORM=offscreen cargo test --manifest-path rust/Cargo.toml \
+  -p aibox-core --profile test-release --locked --test properties -- --nocapture
+```
+
 When a deliberate output change makes a golden fixture fail, run the suite once with `AIBOX_UPDATE_GOLDEN=1` to rewrite only the changed rows, then re-run without it to verify.
 
 Source layout:

@@ -15,3 +15,10 @@ lto = "thin"
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# Debugging profile for property/crash investigations: keeps release speed but
+# unwinds so the test harness can report the failing case instead of aborting.
+# `./bin/test` keeps using `--release` with `panic = "abort"`.
+[profile.test-release]
+inherits = "release"
+panic = "unwind"
