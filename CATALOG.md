@@ -59,6 +59,9 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 | [bin/test](bin/test) | Script | Runs `cargo fmt --all --check`, `cargo clippy --all-targets -- -D warnings`, then `cargo test --workspace --release --locked` (default), `--lib --tests` (`--fast`), or `cargo nextest run` plus doctests (`--nextest`, falling back to `cargo test` when nextest is absent), with `QT_QPA_PLATFORM=offscreen`. |
 | [bin/coverage](bin/coverage) | Script | Wraps `cargo llvm-cov` for `aibox-core` (default) or `aibox-app` (Rust only): summary, `--lcov [FILE]`, and `--check [FILE]` against `rust/coverage-baseline.txt`, failing on a drop above 0.5 points. |
 | [rust/.config/nextest.toml](rust/.config/nextest.toml) | Test Config | nextest profile: `fail-fast = false`, `retries = 0` (no retries that hide flaky tests), and a 240 s hard timeout (`slow-timeout` 120 s, `terminate-after = 2`). |
+| [rust/.cargo/mutants.toml](rust/.cargo/mutants.toml) | Test Config | cargo-mutants scope: `util/shell.rs`, `util/names.rs`, `util/size.rs`, `provision/`, `backup/`, `secrets/`, `workspace/diff/`, and `snapshot/`, with `aibox-core` tests under `--release --locked` and a 120 s minimum timeout. |
+| [rust/crates/aibox-app/tests/backend_contract.rs](rust/crates/aibox-app/tests/backend_contract.rs) | Integration Test | Qt-free contract test that parses every `#[qinvokable]`, golden dispatcher arm, and `.jsonl` row; fails on uncovered invokables, orphan dispatchers/rows, and stale allowlist entries. |
+| [.github/workflows/mutants.yml](.github/workflows/mutants.yml) | CI | Weekly/manual `Mutation testing` workflow: Arch container, pinned `cargo-mutants 27.1.0`, eight shards of `rust/.cargo/mutants.toml`, and uploaded `mutants.out/` reports. |
 | [rust/coverage-baseline.txt](rust/coverage-baseline.txt) | Test Baseline | Stored `aibox-core` line-coverage percentage used by the CI ratchet. |
 | [.github/workflows/ci.yml](.github/workflows/ci.yml) | CI | Pull-request Arch Linux container: `./bin/test`, cached cargo tools and `rust/target`, `cargo llvm-cov nextest` lcov report, the `coverage-lcov` artifact, and the coverage ratchet. |
 | [bin/fuzz](bin/fuzz) | Script | Runs the nightly `rust/fuzz` targets with a fixed libFuzzer seed from the committed seeds (`--seconds=N`, `--build`, optional target names); never used by `./bin/test`. |
@@ -71,6 +74,14 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 ---
 
 ## 3. Changelog
+
+### Backend Invokable Contract and Scoped Mutation Testing (`rust/crates/aibox-app/tests/backend_contract.rs`, `rust/.cargo/mutants.toml`, `.github/workflows/mutants.yml`)
+
+- **Invokable trace contract**: `backend_contract.rs` parses every `#[qinvokable]` in `src/qt_backend*.rs` (honouring `#[cxx_name]`), every top-level golden dispatcher arm, and every `.jsonl` row. It fails with the full uncovered list when an invokable has no golden dispatcher, no integration-test/C++-shim reference, and no reasoned allowlist entry; when a golden dispatcher has no row; when a row has no dispatcher; or when an allowlist entry is stale or names a missing dispatcher.
+- **Reasoned allowlist**: 76 invokable names (77 declarations, because two Rust functions share the `cloneEnvironment` `#[cxx_name]`) are allowlisted with a reason, and 48 of them also point at the golden dispatcher that covers the pure logic they delegate to. The test rejects an allowlisted name that already has a trace, so the list cannot silently rot as tests are added.
+- **Scoped mutation testing**: `rust/.cargo/mutants.toml` restricts cargo-mutants to `util/shell.rs`, `util/names.rs`, `util/size.rs`, `provision/`, `backup/`, `secrets/`, `workspace/diff/`, and `snapshot/`, runs `aibox-core` tests with `--release --locked` and a 120 s minimum timeout, and keeps `./bin/test` unchanged. Mutation builds override only the LTO/codegen-unit settings through `--config` so a mutant rebuild fits the timeout, and run the tests single-threaded to avoid unrelated timing/port races; `panic = "abort"` in `[profile.release]` is untouched.
+- **Scheduled shards**: `.github/workflows/mutants.yml` runs weekly (Sundays 03:00 UTC) and on `workflow_dispatch` in eight shards with `cargo-mutants 27.1.0`, uploading `rust/mutants.out/` reports; pull requests never run it.
+- **Docs and ignore**: README Development documents the contract command, the `cargo mutants` list/subset/shard commands, and how to read `caught.txt`, `missed.txt`, and `timeout.txt`; `rust/mutants.out/` is gitignored.
 
 ### Nextest, LLVM Coverage, and Coverage Ratchet (`rust/.config/nextest.toml`, `bin/coverage`, `.github/workflows/ci.yml`)
 

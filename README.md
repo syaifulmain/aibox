@@ -195,6 +195,53 @@ improvement. CI (`.github/workflows/ci.yml`) installs both tools, produces
 artifact, and runs the ratchet check; the default `./bin/test` never needs
 either tool.
 
+`rust/crates/aibox-app/tests/backend_contract.rs` keeps the QObject surface and
+the golden fixtures in sync without Qt: it parses every `#[qinvokable]` in
+`src/qt_backend*.rs` (using `#[cxx_name]` when present), every top-level golden
+dispatcher arm, and every `.jsonl` row. It fails when an invokable has no golden
+dispatcher, no reference from an integration test or C++ shim, and no allowlist
+entry with a reason; when a dispatcher has no row; when a row has no dispatcher;
+or when an allowlist entry is stale or points at a missing dispatcher. The
+report lists every uncovered name instead of stopping at the first one:
+
+```bash
+QT_QPA_PLATFORM=offscreen cargo test --manifest-path rust/Cargo.toml \
+  -p aibox-app --release --locked --test backend_contract -- --nocapture
+```
+
+Mutation testing is an opt-in check that proves the tests react to logic
+changes. `rust/.cargo/mutants.toml` limits it to `util/shell.rs`,
+`util/names.rs`, `util/size.rs`, `provision/`, `backup/`, `secrets/`,
+`workspace/diff/`, and `snapshot/`, running `aibox-core` with `--release
+--locked` so a "killed" mutant matches the suite `./bin/test` runs. Mutation
+builds pass `--config profile.release.lto=false` and 16 codegen units so each
+mutant rebuild fits the 120-second timeout, and run the tests single-threaded to
+avoid unrelated timing/port races; the release profile in `rust/Cargo.toml`
+(including `panic = "abort"`) is untouched. It is never part of `./bin/test`:
+
+```bash
+cargo install cargo-mutants --locked
+cd rust
+cargo mutants -p aibox-core --in-place --timeout 120 --list
+# Bounded local run: util/shell.rs + util/names.rs only (10 mutants, ~10 min).
+# `--file` is unioned with `examine_globs`, so narrow by excluding the rest.
+cargo mutants -p aibox-core --in-place --timeout 120 \
+  -e 'crates/aibox-core/src/provision/*.rs' \
+  -e 'crates/aibox-core/src/backup/*.rs' \
+  -e 'crates/aibox-core/src/secrets/*.rs' \
+  -e 'crates/aibox-core/src/workspace/diff/*.rs' \
+  -e 'crates/aibox-core/src/snapshot/*.rs' \
+  -e 'crates/aibox-core/src/util/size.rs'
+cargo mutants -p aibox-core --in-place --timeout 120 --shard 1/8
+```
+
+Results land in `rust/mutants.out/` (gitignored): `caught.txt` are mutants the
+tests killed, `missed.txt` are survivors that need a test or a documented
+`#[mutants::skip]`, and `timeout.txt` means a test hangs. The weekly
+`.github/workflows/mutants.yml` workflow runs the same scope in eight shards
+with a 120-second test timeout; it is scheduled/manual only and never a pull
+request gate.
+
 `rust/crates/aibox-core/tests/properties.rs` covers pure parsers and normalizers with seeded xorshift generators, so every property test is reproducible from its printed seed and runs under the normal `--release` profile. To debug a failure with unwinding panics, use the `test-release` profile (it inherits release speed but keeps `panic = "unwind"`; the release profile stays `panic = "abort"`):
 
 ```bash
