@@ -2,6 +2,7 @@ pub mod metrics;
 pub mod model;
 pub mod parse;
 pub mod quota;
+mod wire;
 
 pub use metrics::{build_cpu_core_percents, format_percent, parse_cpu_count};
 pub use model::{

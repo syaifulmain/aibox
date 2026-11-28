@@ -120,6 +120,12 @@ pub fn evaluate_all_watchdogs(
             env.running && env.auto_stop_on_critical,
         );
 
+        let will_auto_stop = d.should_auto_stop && batch.auto_stop_target.is_empty() && !busy;
+        if will_auto_stop {
+            batch.auto_stop_target = env.name.clone();
+            batch.auto_stop_script = watchdog_auto_stop_script(&env.name);
+        }
+
         if d.should_notify {
             let is_crit = d.new_level == 2;
             batch.notifications.push(WatchdogNotification {
@@ -133,13 +139,8 @@ pub fn evaluate_all_watchdogs(
                 percent: env.disk_percent,
                 disk_usage: env.disk_usage.clone(),
                 disk_limit: env.disk_limit.clone(),
-                auto_stopping: d.should_auto_stop,
+                auto_stopping: will_auto_stop,
             });
-        }
-
-        if d.should_auto_stop && batch.auto_stop_target.is_empty() && !busy {
-            batch.auto_stop_target = env.name.clone();
-            batch.auto_stop_script = watchdog_auto_stop_script(&env.name);
         }
 
         let (new_cpu_level, new_cpu_streak, notify_cpu) = eval_streak(

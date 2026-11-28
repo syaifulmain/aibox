@@ -14,6 +14,27 @@ ModalDialog {
     contentSpacing: Style.padCard
     onDismissed: app.historyVisible = false
 
+    Connections {
+        target: backend
+        function onRecordedSessionsChanged() {
+            const list = backend.recordedSessions || []
+            if (list.length === 0) {
+                if (app.selectedSessionId.length > 0)
+                    app.selectRecordedSession(null)
+                return
+            }
+            let found = false
+            for (let i = 0; i < list.length; ++i) {
+                if ((list[i].id || "") === app.selectedSessionId) {
+                    found = true
+                    break
+                }
+            }
+            if (!found)
+                app.selectRecordedSession(list[0])
+        }
+    }
+
     ModalHeader {
         title: qsTr("History")
         subtitle: qsTr("Operation logs and recorded terminal sessions")
@@ -304,12 +325,8 @@ ModalDialog {
                                     onClicked: {
                                         const wasSelected = (app.selectedSessionId === (modelData.id || ""))
                                         backend.deleteRecordedSession(modelData.logPath || "", modelData.timingPath || "")
-                                        if (wasSelected) {
-                                            if (backend.recordedSessions.length > 0)
-                                                app.selectRecordedSession(backend.recordedSessions[0])
-                                            else
-                                                app.selectRecordedSession(null)
-                                        }
+                                        if (wasSelected)
+                                            app.selectRecordedSession(null)
                                     }
                                 }
                             }

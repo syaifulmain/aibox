@@ -6,7 +6,7 @@ import "../components"
 Card {
     id: root
 
-    property var env: backend.selectedEnvironment
+    property var env: ({})
     readonly property string envName: root.env.name || ""
     readonly property bool autostartOn: root.env.bootAutostart || false
     readonly property int savedPriority: root.env.bootAutostartPriority || 0
@@ -132,7 +132,7 @@ Card {
     }
 
     Text {
-        visible: root.autostartOn && root.errorText.length > 0
+        visible: root.errorText.length > 0
         Layout.fillWidth: true
         text: root.errorText
         color: theme.dangerText

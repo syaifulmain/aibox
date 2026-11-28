@@ -19,6 +19,83 @@ Rectangle {
         ColorAnimation { duration: theme.reduceMotion ? 0 : Style.animationNormalMs }
     }
 
+    ListModel {
+        id: envListModel
+    }
+
+    function syncEnvModel() {
+        const envs = backend.environments || []
+        const sharedLen = Math.min(envListModel.count, envs.length)
+        for (let i = 0; i < sharedLen; ++i) {
+            const e = envs[i] || {}
+            const diskQuotaBytes = e.diskQuotaBytes || 0
+            const diskRatio = diskQuotaBytes > 0 ? (e.diskUsageBytes || 0) / diskQuotaBytes : 0
+            const usageSummary = listRoot.app
+                                 ? listRoot.app.formatSizePair(e.diskUsage, e.diskLimit)
+                                   + "  ·  "
+                                   + listRoot.app.formatSizePair(e.memoryUsage, e.memoryLimit)
+                                 : ""
+            const netMode = e.networkMode || "online"
+            const ipv4 = e.ipv4 || ""
+            const networkLabel = netMode === "offline"
+                                 ? qsTr("NET OFF")
+                                 : (netMode === "allowlist"
+                                    ? qsTr("ACL") + " · " + ipv4
+                                    : ipv4)
+            const cur = envListModel.get(i)
+            const nextName = e.name || ""
+            const nextStatus = e.status || ""
+            const nextRunning = e.running || false
+            const nextTemplate = e.isTemplate || false
+            const nextBoot = e.bootAutostart || false
+            if (cur.name !== nextName) envListModel.setProperty(i, "name", nextName)
+            if (cur.status !== nextStatus) envListModel.setProperty(i, "status", nextStatus)
+            if (cur.running !== nextRunning) envListModel.setProperty(i, "running", nextRunning)
+            if (cur.isTemplate !== nextTemplate) envListModel.setProperty(i, "isTemplate", nextTemplate)
+            if (cur.bootAutostart !== nextBoot) envListModel.setProperty(i, "bootAutostart", nextBoot)
+            if (cur.networkMode !== netMode) envListModel.setProperty(i, "networkMode", netMode)
+            if (cur.diskRatio !== diskRatio) envListModel.setProperty(i, "diskRatio", diskRatio)
+            if (cur.usageSummary !== usageSummary) envListModel.setProperty(i, "usageSummary", usageSummary)
+            if (cur.networkLabel !== networkLabel) envListModel.setProperty(i, "networkLabel", networkLabel)
+        }
+        while (envListModel.count > envs.length)
+            envListModel.remove(envListModel.count - 1)
+        for (let i = sharedLen; i < envs.length; ++i) {
+            const e = envs[i] || {}
+            const diskQuotaBytes = e.diskQuotaBytes || 0
+            const diskRatio = diskQuotaBytes > 0 ? (e.diskUsageBytes || 0) / diskQuotaBytes : 0
+            const usageSummary = listRoot.app
+                                 ? listRoot.app.formatSizePair(e.diskUsage, e.diskLimit)
+                                   + "  ·  "
+                                   + listRoot.app.formatSizePair(e.memoryUsage, e.memoryLimit)
+                                 : ""
+            const netMode = e.networkMode || "online"
+            const ipv4 = e.ipv4 || ""
+            const networkLabel = netMode === "offline"
+                                 ? qsTr("NET OFF")
+                                 : (netMode === "allowlist"
+                                    ? qsTr("ACL") + " · " + ipv4
+                                    : ipv4)
+            envListModel.append({
+                name: e.name || "",
+                status: e.status || "",
+                running: e.running || false,
+                isTemplate: e.isTemplate || false,
+                bootAutostart: e.bootAutostart || false,
+                networkMode: netMode,
+                diskRatio: diskRatio,
+                usageSummary: usageSummary,
+                networkLabel: networkLabel
+            })
+        }
+    }
+
+    Connections {
+        target: backend
+        function onEnvironmentsChanged() { listRoot.syncEnvModel() }
+    }
+    Component.onCompleted: listRoot.syncEnvModel()
+
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: Style.padCard
@@ -35,29 +112,24 @@ Rectangle {
             clip: true
             reuseItems: true
             spacing: Style.gap
-            model: backend.environments
+            model: envListModel
 
             delegate: Item {
                 id: envRow
-                required property var modelData
                 required property int index
+                required property string name
+                required property string status
+                required property bool running
+                required property bool isTemplate
+                required property bool bootAutostart
+                required property string networkMode
+                required property real diskRatio
+                required property string usageSummary
+                required property string networkLabel
                 width: envListView.width
                 height: Style.listRowHeight
 
                 readonly property bool selected: backend.selectedIndex === index
-                readonly property real diskRatio: (modelData.diskQuotaBytes || 0) > 0
-                                                 ? (modelData.diskUsageBytes || 0) / modelData.diskQuotaBytes
-                                                 : 0
-                readonly property string usageSummary: (listRoot.app
-                                                       ? listRoot.app.formatSizePair(modelData.diskUsage, modelData.diskLimit)
-                                                         + "  ·  "
-                                                         + listRoot.app.formatSizePair(modelData.memoryUsage, modelData.memoryLimit)
-                                                       : "")
-                readonly property string networkLabel: modelData.networkMode === "offline"
-                                                       ? qsTr("NET OFF")
-                                                       : (modelData.networkMode === "allowlist"
-                                                          ? qsTr("ACL") + " · " + (modelData.ipv4 || "")
-                                                          : (modelData.ipv4 || ""))
 
                 Rectangle {
                     anchors.fill: parent
@@ -84,13 +156,13 @@ Rectangle {
                                 width: Style.gapMd
                                 height: Style.gapMd
                                 radius: width / 2
-                                color: modelData.running ? theme.success : theme.textMuted
+                                color: envRow.running ? theme.success : theme.textMuted
                             }
 
                             Text {
                                 Layout.fillWidth: true
                                 elide: Text.ElideRight
-                                text: modelData.name
+                                text: envRow.name
                                 color: theme.textPrimary
                                 font.family: Style.fontMono
                                 font.pixelSize: Style.fontBody
@@ -98,20 +170,20 @@ Rectangle {
                             }
 
                             TagBadge {
-                                visible: modelData.isTemplate || false
+                                visible: envRow.isTemplate
                                 text: qsTr("TEMPLATE")
                                 tone: "accent"
                             }
 
                             TagBadge {
-                                visible: (modelData.bootAutostart || false) && !(modelData.isTemplate || false)
+                                visible: envRow.bootAutostart && !envRow.isTemplate
                                 text: qsTr("BOOT")
                                 tone: "accent"
                             }
 
                             TagBadge {
-                                text: modelData.status
-                                tone: modelData.running ? "success" : "neutral"
+                                text: envRow.status
+                                tone: envRow.running ? "success" : "neutral"
                             }
                         }
 
@@ -135,7 +207,7 @@ Rectangle {
                                 horizontalAlignment: Text.AlignRight
                                 elide: Text.ElideRight
                                 text: envRow.networkLabel
-                                color: modelData.networkMode === "offline" ? theme.dangerText : theme.accentText
+                                color: envRow.networkMode === "offline" ? theme.dangerText : theme.accentText
                                 font.family: Style.fontMono
                                 font.pixelSize: Style.fontCaption
                                 Layout.alignment: Qt.AlignVCenter
@@ -153,11 +225,11 @@ Rectangle {
                         onDoubleClicked: {
                             if (backend.busy)
                                 return
-                            if (modelData.isTemplate) {
+                            if (envRow.isTemplate) {
                                 if (listRoot.app)
-                                    listRoot.app.openCreateDialog("", modelData.name)
+                                    listRoot.app.openCreateDialog("", envRow.name)
                             } else {
-                                backend.enterEnvironment(modelData.name)
+                                backend.enterEnvironment(envRow.name)
                             }
                         }
                     }

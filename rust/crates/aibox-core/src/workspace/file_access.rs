@@ -1,7 +1,7 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::net::TcpListener;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
@@ -160,8 +160,35 @@ pub fn apply_file_access_state(
     state_dir: &str,
     envs: &[FileAccessEnvInput],
 ) -> ApplyFileAccessResult {
+    let dir = file_access_dir_path(state_dir);
+    let mut disk_entries: HashMap<String, PathBuf> = HashMap::new();
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("json") && path.is_file() {
+                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                    disk_entries.insert(stem.to_string(), path);
+                }
+            }
+        }
+    }
+
+    if disk_entries.is_empty() {
+        return ApplyFileAccessResult {
+            envs: vec![
+                FileAccessEnvOutput {
+                    active: false,
+                    port: 0,
+                    url: String::new(),
+                };
+                envs.len()
+            ],
+            pending_kills: Vec::new(),
+        };
+    }
+
     let mut result = ApplyFileAccessResult::default();
-    let mut known_files = HashSet::new();
+    result.envs.reserve(envs.len());
 
     for env in envs {
         if env.name.is_empty() {
@@ -172,9 +199,10 @@ pub fn apply_file_access_state(
             });
             continue;
         }
-        known_files.insert(sanitize_name(&env.name));
-
-        let state = load_file_access_state(state_dir, &env.name);
+        let sanitized = sanitize_name(&env.name);
+        let state = disk_entries
+            .remove(&sanitized)
+            .and_then(|path| load_file_access_state_from_file(&path));
         let pid = state.as_ref().map(|s| s.pid).unwrap_or(0);
         let mut port = state.as_ref().map(|s| s.port).unwrap_or(0);
         let mut active = file_access_process_alive(pid, &env.name);
@@ -207,37 +235,27 @@ pub fn apply_file_access_state(
     }
 
     // Drop state files whose environment disappeared (deleted outside AIBox).
-    let dir = file_access_dir_path(state_dir);
-    if let Ok(entries) = fs::read_dir(&dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("json") || !path.is_file() {
-                continue;
+    for (base, path) in disk_entries {
+        let state = load_file_access_state_from_file(&path);
+        let state_name = state
+            .as_ref()
+            .map(|s| s.name.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&base)
+            .to_string();
+        let pid = state.as_ref().map(|s| s.pid).unwrap_or(0);
+        if file_access_process_alive(pid, &state_name) {
+            unsafe {
+                libc::kill(pid as libc::pid_t, libc::SIGTERM);
             }
-            let base = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or_default()
-                .to_string();
-            if known_files.contains(&base) {
-                continue;
-            }
-            let state = load_file_access_state_from_file(&path);
-            let state_name = state
-                .as_ref()
-                .map(|s| s.name.as_str())
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&base)
-                .to_string();
-            let pid = state.as_ref().map(|s| s.pid).unwrap_or(0);
-            if file_access_process_alive(pid, &state_name) {
-                unsafe {
-                    libc::kill(pid as libc::pid_t, libc::SIGTERM);
-                }
-            }
-            let _ = fs::remove_file(&path);
-            let _ = fs::remove_file(file_access_log_path(state_dir, &state_name));
+            result.pending_kills.push(PendingFileAccessKill {
+                pid,
+                name: state_name.clone(),
+            });
         }
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(file_access_log_path(state_dir, &state_name));
+        let _ = fs::remove_file(path.with_extension("log"));
     }
 
     result

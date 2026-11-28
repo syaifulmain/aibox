@@ -819,6 +819,12 @@ impl qobject::Backend {
             }
             self.as_mut()
                 .set_status_message(&format!("[Demo] Restored '{rel_s}' from '{snap_s}'."));
+            {
+                let mut rust = self.as_mut().rust_mut();
+                rust.selected_diff_text = QString::default();
+                rust.selected_diff_info = QString::default();
+            }
+            self.as_mut().selected_diff_changed();
             return QString::default();
         }
 

@@ -42,11 +42,15 @@ ModalDialog {
     function reloadAll() {
         app.configNotice = ""
         locationsSection.reload()
-        poolSection.reload()
+        if (poolLoader.item)
+            poolLoader.item.reload()
         osCatalogSection.reload()
-        createOptionsSection.reload()
-        safetySection.reload()
-        appearanceSection.reload()
+        if (createOptionsLoader.item)
+            createOptionsLoader.item.reload()
+        if (safetyLoader.item)
+            safetyLoader.item.reload()
+        if (appearanceLoader.item)
+            appearanceLoader.item.reload()
     }
 
     // The loader creates this panel only when it is already open, so reload on completion.
@@ -67,6 +71,7 @@ ModalDialog {
             radius: Math.min(Style.radiusLg, theme.radius)
             color: theme.surfaceInput
             activeFocusOnTab: true
+            Component.onCompleted: sidebar.forceActiveFocus()
 
             Rectangle {
                 anchors.top: parent.top
@@ -334,10 +339,15 @@ ModalDialog {
                         visible: app.settingsSection === Style.settingsSectionLocations
                     }
 
-                    StoragePoolSection {
-                        id: poolSection
-                        app: settingsOverlay.app
-                        visible: app.settingsSection === Style.settingsSectionStoragePool
+                    Loader {
+                        id: poolLoader
+                        Layout.fillWidth: true
+                        active: app !== null && app.settingsSection === Style.settingsSectionStoragePool
+                        visible: active
+                        onLoaded: if (item && typeof item.reload === "function") item.reload()
+                        sourceComponent: StoragePoolSection {
+                            app: settingsOverlay.app
+                        }
                     }
 
                     OsCatalogSection {
@@ -346,22 +356,37 @@ ModalDialog {
                         visible: app.settingsSection === Style.settingsSectionOsCatalog
                     }
 
-                    CreateOptionsSection {
-                        id: createOptionsSection
-                        app: settingsOverlay.app
-                        visible: app.settingsSection === Style.settingsSectionCreateOptions
+                    Loader {
+                        id: createOptionsLoader
+                        Layout.fillWidth: true
+                        active: app !== null && app.settingsSection === Style.settingsSectionCreateOptions
+                        visible: active
+                        onLoaded: if (item && typeof item.reload === "function") item.reload()
+                        sourceComponent: CreateOptionsSection {
+                            app: settingsOverlay.app
+                        }
                     }
 
-                    SafetySection {
-                        id: safetySection
-                        app: settingsOverlay.app
-                        visible: app.settingsSection === Style.settingsSectionSafety
+                    Loader {
+                        id: safetyLoader
+                        Layout.fillWidth: true
+                        active: app !== null && app.settingsSection === Style.settingsSectionSafety
+                        visible: active
+                        onLoaded: if (item && typeof item.reload === "function") item.reload()
+                        sourceComponent: SafetySection {
+                            app: settingsOverlay.app
+                        }
                     }
 
-                    AppearanceSection {
-                        id: appearanceSection
-                        app: settingsOverlay.app
-                        visible: app.settingsSection === Style.settingsSectionAppearance
+                    Loader {
+                        id: appearanceLoader
+                        Layout.fillWidth: true
+                        active: app !== null && app.settingsSection === Style.settingsSectionAppearance
+                        visible: active
+                        onLoaded: if (item && typeof item.reload === "function") item.reload()
+                        sourceComponent: AppearanceSection {
+                            app: settingsOverlay.app
+                        }
                     }
                 }
             }

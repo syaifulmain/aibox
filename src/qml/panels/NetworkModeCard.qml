@@ -7,7 +7,7 @@ Card {
     id: root
     property QtObject app: null
 
-    property var env: backend.selectedEnvironment
+    property var env: ({})
     readonly property string ipAddress: root.env.ipv4 || ""
     readonly property bool offline: root.env.networkMode === "offline"
     readonly property bool template: root.env.isTemplate || false
@@ -99,7 +99,9 @@ Card {
                                     app.networkAllowlistDraft = root.env.networkAllowlist || ""
                             } else {
                                 app.isEditingNetworkAllowlist = false
-                                backend.setNetworkMode(name, modelData.id, "")
+                                app.networkAllowlistDirty = false
+                                if (activeMode !== modelData.id)
+                                    backend.setNetworkMode(name, modelData.id, "")
                             }
                         }
                     }
@@ -173,11 +175,17 @@ Card {
             Layout.fillWidth: true
             disabled: backend.busy || root.template
             text: app.networkAllowlistDraft
-            onTextChanged: app.networkAllowlistDraft = text
+            onTextChanged: {
+                if (allowlistInput.activeFocus && text !== app.networkAllowlistDraft)
+                    app.networkAllowlistDirty = true
+                app.networkAllowlistDraft = text
+            }
             placeholder: qsTr("Allowed domains or CIDRs (e.g. github.com, 1.1.1.1)")
             onAccepted: {
-                if (!backend.busy && !root.template && app.networkAllowlistDraft.trim().length > 0)
+                if (!backend.busy && !root.template && app.networkAllowlistDraft.trim().length > 0) {
+                    app.networkAllowlistDirty = false
                     backend.setNetworkMode(root.env.name || "", "allowlist", app.networkAllowlistDraft)
+                }
             }
         }
 
@@ -185,7 +193,10 @@ Card {
             label: qsTr("Apply ACL")
             variant: "primary"
             disabled: backend.busy || app.networkAllowlistDraft.trim().length === 0 || root.template
-            onClicked: backend.setNetworkMode(root.env.name || "", "allowlist", app.networkAllowlistDraft)
+            onClicked: {
+                app.networkAllowlistDirty = false
+                backend.setNetworkMode(root.env.name || "", "allowlist", app.networkAllowlistDraft)
+            }
         }
 
         ActionButton {

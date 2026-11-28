@@ -2,7 +2,7 @@
 
 use std::env;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
@@ -121,34 +121,71 @@ pub fn build_incus_file_push_args_for_owner(
     args
 }
 
-pub(crate) fn wait_child_with_timeout(child: Child, timeout: Duration) -> Option<Output> {
-    let pid = child.id();
+pub(crate) fn wait_child_with_timeout(mut child: Child, timeout: Duration) -> Option<Output> {
+    let pid = child.id() as libc::pid_t;
+    let stdout_handle = child.stdout.take().map(|mut pipe| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let stderr_handle = child.stderr.take().map(|mut pipe| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    });
+
     let (tx, rx) = mpsc::channel();
-    let handle = thread::spawn(move || {
-        let res = child.wait_with_output();
-        let _ = tx.send(res);
+    let waiter = thread::spawn(move || {
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        loop {
+            let rc = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    pid as libc::id_t,
+                    &mut info,
+                    libc::WEXITED | libc::WNOWAIT,
+                )
+            };
+            if rc == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+                break;
+            }
+        }
+        let _ = tx.send(());
     });
 
     match rx.recv_timeout(timeout) {
-        Ok(res) => {
-            let _ = handle.join();
-            res.ok()
+        Ok(()) => {
+            let _ = waiter.join();
+            let status = child.wait().ok()?;
+            let stdout = stdout_handle
+                .and_then(|handle| handle.join().ok())
+                .unwrap_or_default();
+            let stderr = stderr_handle
+                .and_then(|handle| handle.join().ok())
+                .unwrap_or_default();
+            Some(Output {
+                status,
+                stdout,
+                stderr,
+            })
         }
-        Err(mpsc::RecvTimeoutError::Timeout) => {
-            if let Ok(res) = rx.try_recv() {
-                let _ = handle.join();
-                return res.ok();
-            }
-            // SAFETY: `pid` is the live child process spawned above and not yet reaped
-            // because `child.wait_with_output()` is still blocked in `handle`.
+        Err(_) => {
+            // WNOWAIT kept the child unreaped, so `pid` cannot be reused yet.
             unsafe {
-                libc::kill(pid as libc::pid_t, libc::SIGKILL);
+                libc::kill(pid, libc::SIGKILL);
             }
-            let _ = handle.join();
-            None
-        }
-        Err(mpsc::RecvTimeoutError::Disconnected) => {
-            let _ = handle.join();
+            let _ = waiter.join();
+            let _ = child.wait();
+            if let Some(handle) = stdout_handle {
+                let _ = handle.join();
+            }
+            if let Some(handle) = stderr_handle {
+                let _ = handle.join();
+            }
             None
         }
     }

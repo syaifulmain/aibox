@@ -107,8 +107,12 @@ Item {
     // --------------------------------------------------------------
     // TAB 1: OS IMAGES & ONE-TAP DOWNLOADS
     // --------------------------------------------------------------
-    OsCatalogPanel {
-        app: mainContentRoot.app
-        visible: mainContentRoot.app.activeTab === 1
+    Loader {
+        anchors.fill: parent
+        active: mainContentRoot.app !== null && mainContentRoot.app.activeTab === 1
+        visible: active
+        sourceComponent: OsCatalogPanel {
+            app: mainContentRoot.app
+        }
     }
 }
