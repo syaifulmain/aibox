@@ -21,11 +21,11 @@ use crate::network::acl::build_allowlist_refresh_if_needed;
 use crate::network::allowlist::SystemResolver;
 use crate::process::CommandRunner;
 use crate::provision::lifecycle::{
-    build_prepare_script_with_desktop, enter_incus_exec_args_for_user,
-    exec_incus_command_args_for_user, start_environment_script_with_desktop,
-    stop_environment_script_with_session,
+    build_enter_incus_exec_args, build_exec_incus_command_args, build_prepare_enter_script,
+    build_start_environment_script, build_stop_environment_script, DesktopRefreshMode,
+    EnterExecSpec, ExecCommandSpec, PrepareEnterScriptSpec,
 };
-use crate::provision::user::runtime_dir_owner_script;
+use crate::provision::user::build_runtime_dir_owner_snippet;
 use crate::secrets::inject::push_environment_secrets_to_container_as;
 use crate::services::system_diff::{
     capture_system_state_script, diff_system_state, format_system_change_summary,
@@ -70,7 +70,7 @@ fn build_allowlist_refresh_for_env(env: &Environment) -> String {
 }
 
 fn desktop_plan_for(env: &Environment) -> DisplayPlan {
-    let mode = if crate::provision::is_vm_env_type(&env.env_type) {
+    let mode = if crate::provision::is_vm_environment_type(&env.env_type) {
         DesktopMode::Off
     } else {
         DesktopMode::from_enabled(env.desktop_enabled)
@@ -79,7 +79,7 @@ fn desktop_plan_for(env: &Environment) -> DisplayPlan {
 }
 
 fn audio_plan_for(env: &Environment) -> AudioPlan {
-    let mode = if crate::provision::is_vm_env_type(&env.env_type) {
+    let mode = if crate::provision::is_vm_environment_type(&env.env_type) {
         AudioMode::Off
     } else {
         AudioMode::parse(&env.audio_mode)
@@ -89,7 +89,7 @@ fn audio_plan_for(env: &Environment) -> AudioPlan {
 }
 
 fn dbus_plan_for(env: &Environment) -> DbusPlan {
-    let mode = if crate::provision::is_vm_env_type(&env.env_type) || !env.dbus_enabled {
+    let mode = if crate::provision::is_vm_environment_type(&env.env_type) || !env.dbus_enabled {
         DbusMode::Off
     } else {
         DbusMode::On
@@ -98,7 +98,7 @@ fn dbus_plan_for(env: &Environment) -> DbusPlan {
 }
 
 fn extra_devices_plan_for(env: &Environment) -> ExtraDevicesPlan {
-    let toggles = if crate::provision::is_vm_env_type(&env.env_type) {
+    let toggles = if crate::provision::is_vm_environment_type(&env.env_type) {
         ExtraDeviceToggles::from_envs(false, false, false)
     } else {
         ExtraDeviceToggles::from_envs(env.camera_enabled, env.usb_enabled, env.printer_enabled)
@@ -114,7 +114,7 @@ fn appearance_plan_for_mode(desktop_mode: DesktopMode) -> AppearancePlan {
 }
 
 fn appearance_plan_for(env: &Environment) -> AppearancePlan {
-    let desktop_mode = if crate::provision::is_vm_env_type(&env.env_type) {
+    let desktop_mode = if crate::provision::is_vm_environment_type(&env.env_type) {
         DesktopMode::Off
     } else {
         DesktopMode::from_enabled(env.desktop_enabled)
@@ -192,12 +192,18 @@ fn prepare_environment_script_with_plans(
     let allow_refresh = build_allowlist_refresh_for_env(env);
     let mut session = plans.bridge_script(&env.name);
     if let Some(user) = env.login_user() {
-        let rt_script = runtime_dir_owner_script(&env.name, &user, &plans.session_env());
-        if !rt_script.is_empty() {
-            session = combine_scripts(&[session, rt_script]);
+        let runtime_dir_snippet =
+            build_runtime_dir_owner_snippet(&env.name, &user, &plans.session_env());
+        if !runtime_dir_snippet.is_empty() {
+            session = combine_scripts(&[session, runtime_dir_snippet]);
         }
     }
-    build_prepare_script_with_desktop(&env.name, &auto_snap, &allow_refresh, &session)
+    build_prepare_enter_script(&PrepareEnterScriptSpec {
+        environment_name: &env.name,
+        auto_snapshot_snippet: &auto_snap,
+        allowlist_refresh_snippet: &allow_refresh,
+        desktop_refresh: DesktopRefreshMode::BridgeScript(&session),
+    })
 }
 
 fn start_environment_script_for(engine: &Engine, env: &Environment) -> String {
@@ -209,7 +215,7 @@ fn start_environment_script_for(engine: &Engine, env: &Environment) -> String {
     let dbus = dbus_plan_for(env);
     let extra = extra_devices_plan_for(env);
     let session = session_bridge_script(&env.name, &desktop, &audio, &appearance, &dbus, &extra);
-    start_environment_script_with_desktop(&env.name, &auto_snap, &allow_refresh, &session)
+    build_start_environment_script(&env.name, &auto_snap, &allow_refresh, &session)
 }
 
 fn stop_environment_script_for(
@@ -222,29 +228,17 @@ fn stop_environment_script_for(
     } else {
         String::new()
     };
-    let dbus_stop = if env.dbus_enabled && !crate::provision::is_vm_env_type(&env.env_type) {
+    let dbus_stop = if env.dbus_enabled && !crate::provision::is_vm_environment_type(&env.env_type)
+    {
         stop_dbus_bridge_script_with(&env.name, &detect_host_dbus())
     } else {
         String::new()
     };
-    stop_environment_script_with_session(&env.name, include_auto_snapshot, &auto_snap, &dbus_stop)
+    build_stop_environment_script(&env.name, include_auto_snapshot, &auto_snap, &dbus_stop)
 }
 
 fn find_executable(name: &str) -> bool {
-    let Some(path_var) = std::env::var_os("PATH") else {
-        return false;
-    };
-    for dir in std::env::split_paths(&path_var) {
-        let candidate = dir.join(name);
-        if candidate.is_file() {
-            if let Ok(meta) = fs::metadata(&candidate) {
-                if meta.permissions().mode() & 0o111 != 0 {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+    crate::util::paths::find_executable_binary(name).is_some()
 }
 
 fn run_pre_steps_for_exec_with_plans(
@@ -364,15 +358,16 @@ pub fn run_enter(
     let login_user = env.login_user();
     // The plan owns DISPLAY when desktop integration is on; passing an empty
     // display keeps Off purely headless instead of falling back to `:0`.
-    let exec_args = enter_incus_exec_args_for_user(
-        &parsed.env_name,
-        &remote_env_path,
-        &c_ws_path,
-        "",
-        &term,
-        &session_env,
-        login_user.as_ref(),
-    );
+    let exec_args = build_enter_incus_exec_args(&EnterExecSpec {
+        environment_name: &parsed.env_name,
+        remote_env_path: &remote_env_path,
+        container_workspace_path: &c_ws_path,
+        display: "",
+        term: &term,
+        extra_env: &session_env,
+        login_user: login_user.as_ref(),
+        use_legacy_display_fallback: false,
+    });
 
     if env.record_enabled && find_executable("script") {
         if let Some((log_file, timing_file)) =
@@ -455,14 +450,14 @@ pub fn run_exec(
     let c_ws_path = container_workspace_path_for(&parsed.env_name, false);
     let session_env = plans.session_env();
     let login_user = env.login_user();
-    let args = exec_incus_command_args_for_user(
-        &parsed.env_name,
-        &parsed.exec_command,
-        &remote_env_path,
-        &c_ws_path,
-        &session_env,
-        login_user.as_ref(),
-    );
+    let args = build_exec_incus_command_args(&ExecCommandSpec {
+        environment_name: &parsed.env_name,
+        command: &parsed.exec_command,
+        remote_env_path: &remote_env_path,
+        container_workspace_path: &c_ws_path,
+        extra_env: &session_env,
+        login_user: login_user.as_ref(),
+    });
     let before_state = if parsed.summary {
         let probe = capture_system_state_script(&parsed.env_name);
         let out = runner.run("/bin/bash", &["-c", &probe]);
@@ -595,7 +590,7 @@ mod tests {
     use super::*;
     use crate::display::DeviceSpec;
     use crate::provision::lifecycle::{
-        enter_incus_exec_args_with_env, exec_incus_command_args_with_env,
+        build_enter_incus_exec_args, build_exec_incus_command_args, EnterExecSpec, ExecCommandSpec,
     };
 
     fn appearance_plan() -> AppearancePlan {
@@ -703,14 +698,24 @@ mod tests {
             &empty_extra_plan(),
         );
         for args in [
-            enter_incus_exec_args_with_env("box", "", "/home/workspace", "", "", &env),
-            exec_incus_command_args_with_env(
-                "box",
-                &["firefox".to_string()],
-                "",
-                "/home/workspace",
-                &env,
-            ),
+            build_enter_incus_exec_args(&EnterExecSpec {
+                environment_name: "box",
+                remote_env_path: "",
+                container_workspace_path: "/home/workspace",
+                display: "",
+                term: "",
+                extra_env: &env,
+                login_user: None,
+                use_legacy_display_fallback: false,
+            }),
+            build_exec_incus_command_args(&ExecCommandSpec {
+                environment_name: "box",
+                command: &["firefox".to_string()],
+                remote_env_path: "",
+                container_workspace_path: "/home/workspace",
+                extra_env: &env,
+                login_user: None,
+            }),
         ] {
             for pair in [
                 "XCURSOR_THEME=Bibata",

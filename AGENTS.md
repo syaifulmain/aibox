@@ -69,9 +69,9 @@ Key entry points:
   Dispatches `--redact-session` and headless CLI invocations in Rust, and calls
   `aibox_gui_main` in `rust/crates/aibox-app/cpp/main.cpp` for the QML GUI.
 - `rust/crates/aibox-core/src/`: pure Rust application logic split by domain
-  (`util`, `config`, `theme`, `i18n`, `secrets`, `session`, `history`,
-  `snapshot`, `workspace`, `network`, `backup`, `health`, `provision`, `incus`,
-  `task`, `engine`, `cli`).
+  (`util`, `process`, `config`, `theme`, `i18n`, `secrets`, `session`,
+  `history`, `snapshot`, `workspace`, `network`, `display`, `backup`, `health`,
+  `provision`, `services`, `incus`, `task`, `engine`, `cli`).
 - `rust/crates/aibox-app/src/qt_backend*.rs`: `cxx-qt` `Backend` QObject
   wrapping `Engine` and GUI state, split by feature module.
 - `rust/crates/aibox-app/src/qt_theme.rs` & `qt_translator.rs`: `cxx-qt`
@@ -123,6 +123,66 @@ alias that matches its import path.
 - Every new user-visible string uses `qsTr()` and is added to both
   `src/i18n/en.json` and `src/i18n/da.json`.
 - Comments explain why, not what. Keep them short and in English.
+
+### Naming, prefixes, and domain glossary
+
+- **Rust casing**: `snake_case` for files, modules, functions, and variables;
+  `UpperCamelCase` for types and enum variants; `SCREAMING_SNAKE_CASE` for
+  constants. Acronyms in types use single-word casing (`Url`, `Vm`, `Os`, `Io`,
+  `Dbus`, `Ssh`, `Acl`).
+- **QML casing**: `PascalCase` for component filenames; `camelCase` for `id`,
+  properties, and functions.
+- **No unclear abbreviations**: avoid `_s` suffixes (`name_s`), `ws`, `bdir`,
+  `res`, `val`, `cfg`, `proc`, `tmpl`/`tpl`, `cur`, `hist`, `sess`. Idiomatic
+  short names (`i`, `err`, `id`) are fine.
+- **Booleans, collections, and units**: internal booleans start with `is_`,
+  `has_`, `can_`, or `should_`. Collections use plural nouns. Numeric values
+  with units include the unit suffix (`_bytes`, `_secs`, `_ms`, `_minutes`,
+  `_days`, `_percent`, `_count`); arbitrary size strings use `_spec` (such as
+  `ram_limit_spec`, `disk_quota_spec`), not `_gib`. Replace magic numbers and
+  strings with named constants.
+- **Preserved external contracts**: when renaming internal Rust fields on
+  `Serialize`/`Deserialize` types, preserve the wire key with
+  `#[serde(rename = "...")]`. Never rename QML `cxx_name`, `qproperty`,
+  signals, invokables, `QVariant`/JSON keys, `user.aibox.*`, `AIBOX_*`, or
+  systemd unit names.
+- **Function prefixes (one level of abstraction, side effects visible)**:
+  - `prepare_`: validates inputs and business rules and builds a ready-to-run
+    plan (`Result<*Plan, *Error>`); never executes external commands.
+  - `build_`: pure in-memory assembly of shell scripts, snippets, CLI args, or
+    plans (`_script`, `_snippet`, `_args`, `_command`, `_plan`).
+  - `render_`: pure formatting of templates or structured text (TOML, systemd).
+  - `format_`: pure conversion of values/commands into display strings.
+  - `parse_`: pure parsing of raw text, JSON, or command output.
+  - `validate_`: pure domain/format check returning cleaned value or `Err`.
+  - `sanitize_`: pure normalization without failing.
+  - `detect_`: read-only host/OS observation (sockets, devices, btrfs, UID).
+  - `resolve_`: read-only mapping to canonical paths, catalog entries, or DNS.
+  - `load_` / `save_`: read / atomic write disk I/O.
+  - `apply_`: direct in-memory mutation of a target struct.
+  - `reconcile_` / `cleanup_` / `prune_`: real OS/disk state mutations.
+  - `is_` / `has_` / `can_` / `should_`: pure boolean predicates.
+- **Domain glossary (one concept, one term)**:
+  - `Environment`: an AIBox-managed isolated system (container or VM); prefer
+    `environment` over `instance`, `box`, `guest`, or `machine` in domain code.
+  - `Instance` (`RawIncusInstance`): raw Incus CLI/JSON object before domain
+    mapping (kept only in Incus wire/adapter code and locked keys).
+  - `EnvironmentKind` (`Container` / `Vm`, `is_vm`): virtualization kind.
+  - `Template` (`is_template`): stopped `Environment` marked reusable for CoW
+    cloning.
+  - `OsCatalogEntry` / `OsImage` (`os_id`, `image_alias`): catalog entry or
+    cached image (distinct from a running `Environment`).
+  - `Preset` (`preset_id`): capability and profile bundle.
+  - `Workspace` (`host_workspace_path`, `container_workspace_path`): shared
+    project directory mounted at `/home/workspace`.
+  - `SessionBridge`: combined host-to-environment desktop, audio, appearance,
+    D-Bus, and extra-device integration.
+  - `LoginUser`: optional non-root default user inside an environment.
+  - `GlobalSecret` / `EnvironmentSecret`: host-stored secret vs per-environment
+    secret.
+  - `SystemSnapshot` / `WorkspaceSnapshot`: Incus rootfs snapshot vs Btrfs
+    `.snapshots/<name>` subvolume snapshot.
+  - `BackupArchive`: exported `.tar.gz` bundle containing system + workspace.
 
 ## Omarchy design conventions
 

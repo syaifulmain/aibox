@@ -1,5 +1,5 @@
-use crate::display::strip_ephemeral_proxy_devices_script;
-use crate::provision::user::{exec_user_args, exec_user_flags_shell, LoginUser};
+use crate::display::{combine_scripts, strip_ephemeral_proxy_devices_script};
+use crate::provision::user::{build_exec_user_args, build_exec_user_shell_flags, LoginUser};
 use crate::provision::ProvisionError;
 use crate::snapshot::workspace::workspace_mount_migration_script;
 use crate::util::paths::CONTAINER_WORKSPACE_PATH;
@@ -18,218 +18,183 @@ pub struct TemplateTaskPlan {
     pub script: String,
 }
 
-/// Legacy grant kept only for the old `build_prepare_script` wrapper.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DesktopRefreshMode<'a> {
+    LegacyXhostLocal,
+    BridgeScript(&'a str),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct PrepareEnterScriptSpec<'a> {
+    pub environment_name: &'a str,
+    pub auto_snapshot_snippet: &'a str,
+    pub allowlist_refresh_snippet: &'a str,
+    pub desktop_refresh: DesktopRefreshMode<'a>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct EnterExecSpec<'a> {
+    pub environment_name: &'a str,
+    pub remote_env_path: &'a str,
+    pub container_workspace_path: &'a str,
+    pub display: &'a str,
+    pub term: &'a str,
+    pub extra_env: &'a [(String, String)],
+    pub login_user: Option<&'a LoginUser>,
+    pub use_legacy_display_fallback: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ExecCommandSpec<'a> {
+    pub environment_name: &'a str,
+    pub command: &'a [String],
+    pub remote_env_path: &'a str,
+    pub container_workspace_path: &'a str,
+    pub extra_env: &'a [(String, String)],
+    pub login_user: Option<&'a LoginUser>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct EnterCommandSpec<'a> {
+    pub environment_name: &'a str,
+    pub remote_env_path: &'a str,
+    pub extra_env: &'a [(String, String)],
+    pub login_user: Option<&'a LoginUser>,
+    pub use_legacy_display_fallback: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ToggleStartStopRequest<'a> {
+    pub environment_name: &'a str,
+    pub is_template: bool,
+    pub is_running: bool,
+    pub auto_snapshot_snippet: &'a str,
+    pub allowlist_refresh_snippet: &'a str,
+    pub session_bridge_script: &'a str,
+    pub session_teardown_script: &'a str,
+}
+
+/// Legacy grant kept only for the old `LegacyXhostLocal` mode.
 const LEGACY_XHOST_LOCAL: &str = "if command -v xhost >/dev/null 2>&1 && [[ -n \"${DISPLAY:-}\" ]]; then\n    xhost +local: >/dev/null 2>&1 || true\nfi\n";
+const DEFAULT_TERM: &str = "xterm-256color";
+const DEFAULT_DISPLAY: &str = ":0";
 
-pub fn build_prepare_script(name: &str, auto_snap: &str, allow_refresh: &str) -> String {
-    build_prepare_script_inner(name, auto_snap, allow_refresh, None)
-}
-
-/// Production prepare script: applies the desktop bridge after the container is
-/// running, so a changed host socket is refreshed on every Enter.
-pub fn build_prepare_script_with_desktop(
-    name: &str,
-    auto_snap: &str,
-    allow_refresh: &str,
-    desktop_script: &str,
-) -> String {
-    build_prepare_script_inner(name, auto_snap, allow_refresh, Some(desktop_script))
-}
-
-fn build_prepare_script_inner(
-    name: &str,
-    auto_snap: &str,
-    allow_refresh: &str,
-    desktop_script: Option<&str>,
-) -> String {
-    let q_name = shell_quote(name);
-    let migrate = workspace_mount_migration_script(name);
-    let strip_proxies = strip_ephemeral_proxy_devices_script(name);
-    let (legacy_xhost, desktop) = match desktop_script {
-        Some(script) => ("", script),
-        None => (LEGACY_XHOST_LOCAL, ""),
+pub fn build_prepare_enter_script(spec: &PrepareEnterScriptSpec<'_>) -> String {
+    let quoted_name = shell_quote(spec.environment_name);
+    let migrate_snippet = workspace_mount_migration_script(spec.environment_name);
+    let strip_proxies_snippet = strip_ephemeral_proxy_devices_script(spec.environment_name);
+    let (legacy_xhost, desktop_bridge) = match spec.desktop_refresh {
+        DesktopRefreshMode::BridgeScript(script) => ("", script),
+        DesktopRefreshMode::LegacyXhostLocal => (LEGACY_XHOST_LOCAL, ""),
     };
-    let desktop_line = if desktop.is_empty() {
+    let desktop_line = if desktop_bridge.is_empty() {
         String::new()
     } else {
-        format!("{desktop}\n")
+        format!("{desktop_bridge}\n")
     };
     format!(
-        "\n{legacy_xhost}{auto_snap}\n{allow_refresh}\n{migrate}\nSTATUS=$(incus info {q_name} | awk '/^Status:/ {{print $2}}')\nif [[ \"$STATUS\" != \"RUNNING\" ]]; then\n{strip_proxies}\n    incus start {q_name}\n    sleep 1\nfi\n{desktop_line}incus config set {q_name} user.aibox.lastused=\"$(date +%s)\" >/dev/null 2>&1 || true\n"
+        "\n{legacy_xhost}{auto_snap}\n{allow_refresh}\n{migrate_snippet}\nSTATUS=$(incus info {quoted_name} | awk '/^Status:/ {{print $2}}')\nif [[ \"$STATUS\" != \"RUNNING\" ]]; then\n{strip_proxies_snippet}\n    incus start {quoted_name}\n    sleep 1\nfi\n{desktop_line}incus config set {quoted_name} user.aibox.lastused=\"$(date +%s)\" >/dev/null 2>&1 || true\n",
+        auto_snap = spec.auto_snapshot_snippet,
+        allow_refresh = spec.allowlist_refresh_snippet,
     )
 }
 
-pub fn start_environment_script(name: &str, auto_snap: &str, allow_refresh: &str) -> String {
-    start_environment_script_with_desktop(name, auto_snap, allow_refresh, "")
-}
-
-/// Production start script that applies the desktop bridge after `incus start`.
-pub fn start_environment_script_with_desktop(
-    name: &str,
-    auto_snap: &str,
-    allow_refresh: &str,
-    desktop_script: &str,
+/// Builds the start script, applying the desktop bridge after `incus start`.
+pub fn build_start_environment_script(
+    environment_name: &str,
+    auto_snapshot_snippet: &str,
+    allowlist_refresh_snippet: &str,
+    session_bridge_script: &str,
 ) -> String {
-    let q_name = shell_quote(name);
-    let migrate = workspace_mount_migration_script(name);
-    let strip_proxies = strip_ephemeral_proxy_devices_script(name);
+    let quoted_name = shell_quote(environment_name);
+    let migrate_snippet = workspace_mount_migration_script(environment_name);
+    let strip_proxies_snippet = strip_ephemeral_proxy_devices_script(environment_name);
     let mut script =
         String::from("set -euo pipefail\necho '@@STAGE:20:Preparing environment...'\n");
-    if !auto_snap.is_empty() {
-        script.push_str(auto_snap);
+    if !auto_snapshot_snippet.is_empty() {
+        script.push_str(auto_snapshot_snippet);
         script.push('\n');
     }
-    if !allow_refresh.is_empty() {
-        script.push_str(allow_refresh);
+    if !allowlist_refresh_snippet.is_empty() {
+        script.push_str(allowlist_refresh_snippet);
         script.push('\n');
     }
-    let desktop_line = if desktop_script.is_empty() {
+    let desktop_line = if session_bridge_script.is_empty() {
         String::new()
     } else {
-        format!("{desktop_script}\n")
+        format!("{session_bridge_script}\n")
     };
     script.push_str(&format!(
-        "echo '@@STAGE:55:Starting container...'\n{migrate}\n{strip_proxies}\nincus start {q_name}\nsleep 1\n{desktop_line}\
-         incus config set {q_name} user.aibox.lastused=\"$(date +%s)\" >/dev/null 2>&1 || true\n\
+        "echo '@@STAGE:55:Starting container...'\n{migrate_snippet}\n{strip_proxies_snippet}\nincus start {quoted_name}\nsleep 1\n{desktop_line}\
+         incus config set {quoted_name} user.aibox.lastused=\"$(date +%s)\" >/dev/null 2>&1 || true\n\
          echo '@@STAGE:100:Started.'"
     ));
     script
 }
 
-pub fn stop_environment_script(name: &str, include_auto_snapshot: bool, auto_snap: &str) -> String {
-    stop_environment_script_with_session(name, include_auto_snapshot, auto_snap, "")
-}
-
-/// Production stop script with an optional bridge teardown snippet.
+/// Builds the stop script with an optional bridge teardown snippet.
 ///
 /// The teardown runs before `incus stop` so host proxy processes are gone even
 /// if the instance stops slowly. An empty snippet keeps the legacy golden
 /// output byte-for-byte identical.
-pub fn stop_environment_script_with_session(
-    name: &str,
-    include_auto_snapshot: bool,
-    auto_snap: &str,
-    stop_script: &str,
+pub fn build_stop_environment_script(
+    environment_name: &str,
+    should_include_auto_snapshot: bool,
+    auto_snapshot_snippet: &str,
+    session_teardown_script: &str,
 ) -> String {
-    let q_name = shell_quote(name);
+    let quoted_name = shell_quote(environment_name);
     let mut script = String::from("set -euo pipefail\n");
-    if include_auto_snapshot && !auto_snap.is_empty() {
-        script.push_str(auto_snap);
+    if should_include_auto_snapshot && !auto_snapshot_snippet.is_empty() {
+        script.push_str(auto_snapshot_snippet);
         script.push('\n');
     }
-    if !stop_script.is_empty() {
-        script.push_str(stop_script);
+    if !session_teardown_script.is_empty() {
+        script.push_str(session_teardown_script);
         script.push('\n');
     }
     script.push_str(&format!(
-        "echo '@@STAGE:40:Stopping container...'\nincus stop {q_name}\necho '@@STAGE:100:Stopped.'"
+        "echo '@@STAGE:40:Stopping container...'\nincus stop {quoted_name}\necho '@@STAGE:100:Stopped.'"
     ));
     script
 }
 
-pub fn enter_incus_exec_args(
-    name: &str,
-    remote_env_path: &str,
-    container_workspace_path: &str,
-    display: &str,
-    term: &str,
-) -> Vec<String> {
-    let display_val = if display.trim().is_empty() {
-        ":0"
+pub fn build_enter_incus_exec_args(spec: &EnterExecSpec<'_>) -> Vec<String> {
+    let effective_display = if spec.use_legacy_display_fallback && spec.display.trim().is_empty() {
+        DEFAULT_DISPLAY
     } else {
-        display
+        spec.display
     };
-    enter_incus_exec_args_inner(
-        name,
-        remote_env_path,
-        container_workspace_path,
-        display_val,
-        term,
-        &[],
-        None,
-    )
-}
-
-/// Same as `enter_incus_exec_args`, plus explicit desktop environment pairs.
-pub fn enter_incus_exec_args_with_env(
-    name: &str,
-    remote_env_path: &str,
-    container_workspace_path: &str,
-    display: &str,
-    term: &str,
-    extra_env: &[(String, String)],
-) -> Vec<String> {
-    enter_incus_exec_args_for_user(
-        name,
-        remote_env_path,
-        container_workspace_path,
-        display,
-        term,
-        extra_env,
-        None,
-    )
-}
-
-/// Like [`enter_incus_exec_args_with_env`], optionally targeting a non-root user.
-pub fn enter_incus_exec_args_for_user(
-    name: &str,
-    remote_env_path: &str,
-    container_workspace_path: &str,
-    display: &str,
-    term: &str,
-    extra_env: &[(String, String)],
-    user: Option<&LoginUser>,
-) -> Vec<String> {
-    enter_incus_exec_args_inner(
-        name,
-        remote_env_path,
-        container_workspace_path,
-        display,
-        term,
-        extra_env,
-        user,
-    )
-}
-
-fn enter_incus_exec_args_inner(
-    name: &str,
-    remote_env_path: &str,
-    container_workspace_path: &str,
-    display: &str,
-    term: &str,
-    extra_env: &[(String, String)],
-    user: Option<&LoginUser>,
-) -> Vec<String> {
-    let term_val = if term.trim().is_empty() {
-        "xterm-256color"
+    let effective_term = if spec.term.trim().is_empty() {
+        DEFAULT_TERM
     } else {
-        term
+        spec.term
     };
-    let shell_cmd = if remote_env_path.is_empty() {
+    let shell_command = if spec.remote_env_path.is_empty() {
         "if command -v bash >/dev/null 2>&1; then exec bash -l; else exec sh; fi".to_string()
     } else {
-        let q_env = shell_quote(remote_env_path);
+        let quoted_env = shell_quote(spec.remote_env_path);
         format!(
-            "if [ -f {q_env} ]; then set -a; . {q_env}; set +a; rm -f {q_env}; fi; if command -v bash >/dev/null 2>&1; then exec bash -l; else exec sh; fi"
+            "if [ -f {quoted_env} ]; then set -a; . {quoted_env}; set +a; rm -f {quoted_env}; fi; if command -v bash >/dev/null 2>&1; then exec bash -l; else exec sh; fi"
         )
     };
     let mut args = vec![
         "exec".to_string(),
-        name.to_string(),
+        spec.environment_name.to_string(),
         "--cwd".to_string(),
-        container_workspace_path.to_string(),
+        spec.container_workspace_path.to_string(),
     ];
-    if let Some(u) = user {
-        args.extend(exec_user_args(u));
+    if let Some(user) = spec.login_user {
+        args.extend(build_exec_user_args(user));
     }
-    let display_overridden = extra_env.iter().any(|(key, _)| key == "DISPLAY");
-    if !display.trim().is_empty() && !display_overridden {
+    let display_overridden = spec.extra_env.iter().any(|(key, _)| key == "DISPLAY");
+    if !effective_display.trim().is_empty() && !display_overridden {
         args.push("--env".to_string());
-        args.push(format!("DISPLAY={display}"));
+        args.push(format!("DISPLAY={effective_display}"));
     }
     args.push("--env".to_string());
-    args.push(format!("TERM={term_val}"));
-    for (key, value) in extra_env {
+    args.push(format!("TERM={effective_term}"));
+    for (key, value) in spec.extra_env {
         args.push("--env".to_string());
         args.push(format!("{key}={value}"));
     }
@@ -237,81 +202,28 @@ fn enter_incus_exec_args_inner(
         "--".to_string(),
         "sh".to_string(),
         "-c".to_string(),
-        shell_cmd,
+        shell_command,
     ]);
     args
 }
 
-pub fn exec_incus_command_args(
-    name: &str,
-    cmd: &[String],
-    remote_env_path: &str,
-    container_workspace_path: &str,
-) -> Vec<String> {
-    exec_incus_command_args_with_env(name, cmd, remote_env_path, container_workspace_path, &[])
-}
-
-/// Same as `exec_incus_command_args`, plus explicit desktop environment pairs.
-pub fn exec_incus_command_args_with_env(
-    name: &str,
-    cmd: &[String],
-    remote_env_path: &str,
-    container_workspace_path: &str,
-    extra_env: &[(String, String)],
-) -> Vec<String> {
-    exec_incus_command_args_for_user(
-        name,
-        cmd,
-        remote_env_path,
-        container_workspace_path,
-        extra_env,
-        None,
-    )
-}
-
-/// Like [`exec_incus_command_args_with_env`], optionally targeting a non-root user.
-pub fn exec_incus_command_args_for_user(
-    name: &str,
-    cmd: &[String],
-    remote_env_path: &str,
-    container_workspace_path: &str,
-    extra_env: &[(String, String)],
-    user: Option<&LoginUser>,
-) -> Vec<String> {
-    exec_incus_command_args_inner(
-        name,
-        cmd,
-        remote_env_path,
-        container_workspace_path,
-        extra_env,
-        user,
-    )
-}
-
-fn exec_incus_command_args_inner(
-    name: &str,
-    cmd: &[String],
-    remote_env_path: &str,
-    container_workspace_path: &str,
-    extra_env: &[(String, String)],
-    user: Option<&LoginUser>,
-) -> Vec<String> {
+pub fn build_exec_incus_command_args(spec: &ExecCommandSpec<'_>) -> Vec<String> {
     let mut args = vec![
         "exec".to_string(),
-        name.to_string(),
+        spec.environment_name.to_string(),
         "--cwd".to_string(),
-        container_workspace_path.to_string(),
+        spec.container_workspace_path.to_string(),
     ];
-    if let Some(u) = user {
-        args.extend(exec_user_args(u));
+    if let Some(user) = spec.login_user {
+        args.extend(build_exec_user_args(user));
     }
-    for (key, value) in extra_env {
+    for (key, value) in spec.extra_env {
         args.push("--env".to_string());
         args.push(format!("{key}={value}"));
     }
     args.push("--".to_string());
-    if remote_env_path.is_empty() {
-        args.extend(cmd.iter().cloned());
+    if spec.remote_env_path.is_empty() {
+        args.extend(spec.command.iter().cloned());
     } else {
         args.push("sh".to_string());
         args.push("-c".to_string());
@@ -319,72 +231,49 @@ fn exec_incus_command_args_inner(
             "AIBOX_ENV=\"$1\"; shift; if [ -f \"$AIBOX_ENV\" ]; then set -a; . \"$AIBOX_ENV\"; set +a; rm -f \"$AIBOX_ENV\"; fi; exec \"$@\"".to_string(),
         );
         args.push("aibox-exec".to_string());
-        args.push(remote_env_path.to_string());
-        args.extend(cmd.iter().cloned());
+        args.push(spec.remote_env_path.to_string());
+        args.extend(spec.command.iter().cloned());
     }
     args
 }
 
-pub fn build_enter_command(name: &str, remote_env_path: &str) -> String {
-    build_enter_command_inner(name, remote_env_path, true, &[], None)
-}
-
-/// Production Enter command with explicit desktop environment pairs.
-pub fn build_enter_command_with_env(
-    name: &str,
-    remote_env_path: &str,
-    extra_env: &[(String, String)],
-) -> String {
-    build_enter_command_for_user(name, remote_env_path, extra_env, None)
-}
-
-/// Like [`build_enter_command_with_env`], optionally targeting a non-root user.
-pub fn build_enter_command_for_user(
-    name: &str,
-    remote_env_path: &str,
-    extra_env: &[(String, String)],
-    user: Option<&LoginUser>,
-) -> String {
-    build_enter_command_inner(name, remote_env_path, false, extra_env, user)
-}
-
-fn build_enter_command_inner(
-    name: &str,
-    remote_env_path: &str,
-    legacy_display: bool,
-    extra_env: &[(String, String)],
-    user: Option<&LoginUser>,
-) -> String {
-    let q_name = shell_quote(name);
-    let q_ws = shell_quote(CONTAINER_WORKSPACE_PATH);
-    let ws_mount_arg = format!(
-        "\"$(incus config device get {q_name} workspace path 2>/dev/null || echo {q_ws})\""
+pub fn build_enter_shell_command(spec: &EnterCommandSpec<'_>) -> String {
+    let quoted_name = shell_quote(spec.environment_name);
+    let quoted_workspace = shell_quote(CONTAINER_WORKSPACE_PATH);
+    let workspace_mount_arg = format!(
+        "\"$(incus config device get {quoted_name} workspace path 2>/dev/null || echo {quoted_workspace})\""
     );
-    let user_flags = user.map(exec_user_flags_shell).unwrap_or_default();
-    let env_flags = build_enter_env_flags(legacy_display, extra_env);
+    let user_flags = spec
+        .login_user
+        .map(build_exec_user_shell_flags)
+        .unwrap_or_default();
+    let env_flags = build_enter_env_flags(spec.use_legacy_display_fallback, spec.extra_env);
     // The legacy wrapper only passed env flags to the bash branch; the
     // production variant must carry the desktop environment into both branches.
-    let fallback_env = if legacy_display {
+    let fallback_env = if spec.use_legacy_display_fallback {
         String::new()
     } else {
         env_flags.clone()
     };
-    if remote_env_path.is_empty() {
+    if spec.remote_env_path.is_empty() {
         format!(
-            "incus exec {q_name} --cwd {ws_mount_arg}{user_flags}{env_flags} -- bash -l || incus exec {q_name} --cwd {ws_mount_arg}{user_flags}{fallback_env} -- sh"
+            "incus exec {quoted_name} --cwd {workspace_mount_arg}{user_flags}{env_flags} -- bash -l || incus exec {quoted_name} --cwd {workspace_mount_arg}{user_flags}{fallback_env} -- sh"
         )
     } else {
-        let q_env = shell_quote(remote_env_path);
+        let quoted_env = shell_quote(spec.remote_env_path);
         format!(
-            "incus exec {q_name} --cwd {ws_mount_arg}{user_flags}{env_flags} -- sh -c 'F=\"$1\"; if [ -f \"$F\" ]; then set -a; . \"$F\"; set +a; rm -f \"$F\"; fi; exec bash -l' aibox-enter {q_env} || incus exec {q_name} --cwd {ws_mount_arg}{user_flags}{fallback_env} -- sh -c 'F=\"$1\"; if [ -f \"$F\" ]; then set -a; . \"$F\"; set +a; rm -f \"$F\"; fi; exec sh' aibox-enter {q_env}"
+            "incus exec {quoted_name} --cwd {workspace_mount_arg}{user_flags}{env_flags} -- sh -c 'F=\"$1\"; if [ -f \"$F\" ]; then set -a; . \"$F\"; set +a; rm -f \"$F\"; fi; exec bash -l' aibox-enter {quoted_env} || incus exec {quoted_name} --cwd {workspace_mount_arg}{user_flags}{fallback_env} -- sh -c 'F=\"$1\"; if [ -f \"$F\" ]; then set -a; . \"$F\"; set +a; rm -f \"$F\"; fi; exec sh' aibox-enter {quoted_env}"
         )
     }
 }
 
-fn build_enter_env_flags(legacy_display: bool, extra_env: &[(String, String)]) -> String {
+fn build_enter_env_flags(
+    use_legacy_display_fallback: bool,
+    extra_env: &[(String, String)],
+) -> String {
     let mut flags = String::new();
     let display_overridden = extra_env.iter().any(|(key, _)| key == "DISPLAY");
-    if legacy_display && !display_overridden {
+    if use_legacy_display_fallback && !display_overridden {
         flags.push_str(" --env DISPLAY=\"${DISPLAY:-:0}\"");
     }
     flags.push_str(" --env TERM=\"${TERM:-xterm-256color}\"");
@@ -397,137 +286,99 @@ fn build_enter_env_flags(legacy_display: bool, extra_env: &[(String, String)]) -
     flags
 }
 
-pub fn ai_exec_command_text(name: &str, has_secrets: bool, workspace_mount_path: &str) -> String {
-    ai_exec_command_text_for_user(name, has_secrets, workspace_mount_path, None)
-}
-
-/// Like [`ai_exec_command_text`], optionally targeting a non-root login user.
-pub fn ai_exec_command_text_for_user(
-    name: &str,
+pub fn format_ai_exec_command(
+    environment_name: &str,
     has_secrets: bool,
     workspace_mount_path: &str,
-    user: Option<&LoginUser>,
+    login_user: Option<&LoginUser>,
 ) -> String {
-    if name.is_empty() {
+    if environment_name.is_empty() {
         return String::new();
     }
     if has_secrets {
-        return format!("aibox exec {name} -- bash");
+        return format!("aibox exec {environment_name} -- bash");
     }
     let trimmed = workspace_mount_path.trim();
-    let ws = if trimmed.is_empty() {
+    let workspace_path = if trimmed.is_empty() {
         CONTAINER_WORKSPACE_PATH
     } else {
         trimmed
     };
-    if let Some(u) = user {
+    if let Some(user) = login_user {
         return format!(
-            "incus exec {name} --user {} --group {} --env HOME={} --cwd {ws} -- bash -l",
-            u.uid,
-            u.gid,
-            u.home()
+            "incus exec {environment_name} --user {} --group {} --env HOME={} --cwd {workspace_path} -- bash -l",
+            user.uid,
+            user.gid,
+            user.home()
         );
     }
-    format!("incus exec {name} --cwd {ws} -- bash")
+    format!("incus exec {environment_name} --cwd {workspace_path} -- bash")
 }
 
 pub fn prepare_toggle_start_stop(
-    name: &str,
-    is_template: bool,
-    is_running: bool,
-    auto_snap: &str,
-    allow_refresh: &str,
+    request: &ToggleStartStopRequest<'_>,
 ) -> Result<ToggleStartStopPlan, ProvisionError> {
-    prepare_toggle_start_stop_with_session(
-        name,
-        is_template,
-        is_running,
-        auto_snap,
-        allow_refresh,
-        "",
-    )
-}
-
-/// Toggle plan with a combined display/audio bridge snippet applied on Start.
-pub fn prepare_toggle_start_stop_with_session(
-    name: &str,
-    is_template: bool,
-    is_running: bool,
-    auto_snap: &str,
-    allow_refresh: &str,
-    session_script: &str,
-) -> Result<ToggleStartStopPlan, ProvisionError> {
-    prepare_toggle_start_stop_with_session_and_stop(
-        name,
-        is_template,
-        is_running,
-        auto_snap,
-        allow_refresh,
-        session_script,
-        "",
-    )
-}
-
-/// Toggle plan that also tears down host bridge processes before a Stop.
-pub fn prepare_toggle_start_stop_with_session_and_stop(
-    name: &str,
-    is_template: bool,
-    is_running: bool,
-    auto_snap: &str,
-    allow_refresh: &str,
-    session_script: &str,
-    stop_script: &str,
-) -> Result<ToggleStartStopPlan, ProvisionError> {
-    if is_template {
+    if request.is_template {
         return Err(ProvisionError::TemplateStartNotAllowed);
     }
-    if is_running {
+    if request.is_running {
         Ok(ToggleStartStopPlan {
             is_stopping: true,
-            title: format!("Stopping '{name}'"),
-            script: stop_environment_script_with_session(name, false, auto_snap, stop_script),
+            title: format!("Stopping '{}'", request.environment_name),
+            script: build_stop_environment_script(
+                request.environment_name,
+                false,
+                request.auto_snapshot_snippet,
+                request.session_teardown_script,
+            ),
         })
     } else {
         Ok(ToggleStartStopPlan {
             is_stopping: false,
-            title: format!("Starting '{name}'"),
-            script: start_environment_script_with_desktop(
-                name,
-                auto_snap,
-                allow_refresh,
-                session_script,
+            title: format!("Starting '{}'", request.environment_name),
+            script: build_start_environment_script(
+                request.environment_name,
+                request.auto_snapshot_snippet,
+                request.allowlist_refresh_snippet,
+                request.session_bridge_script,
             ),
         })
     }
 }
 
-pub fn set_environment_template_script(
-    name: &str,
+pub fn prepare_set_environment_template(
+    environment_name: &str,
     is_running: bool,
     is_template: bool,
+    session_teardown_script: &str,
 ) -> TemplateTaskPlan {
-    let q_name = shell_quote(name);
+    let quoted_name = shell_quote(environment_name);
     if is_template {
         let mut script =
             String::from("set -euo pipefail\necho '@@STAGE:30:Preparing template...'\n");
         if is_running {
-            script.push_str(&format!("incus stop {q_name}\n"));
+            script.push_str(&format!("incus stop {quoted_name}\n"));
         }
         script.push_str(&format!(
-            "incus config set {q_name} user.aibox.template=true\necho '@@STAGE:100:Marked as template.'"
+            "incus config set {quoted_name} user.aibox.template=true\necho '@@STAGE:100:Marked as template.'"
         ));
+        let full_script = if is_running && !session_teardown_script.is_empty() {
+            combine_scripts(&[session_teardown_script.to_string(), script])
+        } else {
+            script
+        };
         TemplateTaskPlan {
-            title: format!("Marking '{name}' as template"),
-            script,
+            title: format!("Marking '{environment_name}' as template"),
+            script: full_script,
         }
     } else {
         let script = format!(
             "set -euo pipefail\necho '@@STAGE:50:Unmarking template...'\n\
-             incus config unset {q_name} user.aibox.template >/dev/null 2>&1 || true\n\
+             incus config unset {quoted_name} user.aibox.template >/dev/null 2>&1 || true\n\
              echo '@@STAGE:100:Template unmarked.'"
         );
         TemplateTaskPlan {
-            title: format!("Unmarking '{name}' as template"),
+            title: format!("Unmarking '{environment_name}' as template"),
             script,
         }
     }
@@ -539,15 +390,25 @@ mod tests {
 
     #[test]
     fn start_and_prepare_scripts_migrate_legacy_workspace_mount() {
-        let start = start_environment_script("box", "", "");
+        let start = build_start_environment_script("box", "", "", "");
         assert!(start.contains("workspace path='/home/workspace'"));
-        let prepare = build_prepare_script("box", "", "");
+        let prepare = build_prepare_enter_script(&PrepareEnterScriptSpec {
+            environment_name: "box",
+            auto_snapshot_snippet: "",
+            allowlist_refresh_snippet: "",
+            desktop_refresh: DesktopRefreshMode::LegacyXhostLocal,
+        });
         assert!(prepare.contains("workspace path='/home/workspace'"));
     }
 
     #[test]
     fn desktop_script_runs_after_the_container_is_running() {
-        let prepare = build_prepare_script_with_desktop("box", "", "", "DESKTOP_APPLY");
+        let prepare = build_prepare_enter_script(&PrepareEnterScriptSpec {
+            environment_name: "box",
+            auto_snapshot_snippet: "",
+            allowlist_refresh_snippet: "",
+            desktop_refresh: DesktopRefreshMode::BridgeScript("DESKTOP_APPLY"),
+        });
         let sleep_at = prepare.find("sleep 1").expect("sleep");
         let desktop_at = prepare.find("DESKTOP_APPLY").expect("desktop");
         let lastused_at = prepare.find("user.aibox.lastused").expect("lastused");
@@ -555,7 +416,7 @@ mod tests {
         assert!(desktop_at < lastused_at);
         assert!(!prepare.contains("xhost +local:"));
 
-        let start = start_environment_script_with_desktop("box", "", "", "DESKTOP_APPLY");
+        let start = build_start_environment_script("box", "", "", "DESKTOP_APPLY");
         let start_at = start.find("incus start 'box'").expect("start");
         let desktop_at = start.find("DESKTOP_APPLY").expect("desktop");
         let lastused_at = start.find("user.aibox.lastused").expect("lastused");
@@ -566,14 +427,16 @@ mod tests {
     #[test]
     fn env_pairs_are_inserted_after_cwd_and_before_the_command() {
         let env = vec![("DISPLAY".to_string(), ":0".to_string())];
-        let args = enter_incus_exec_args_with_env(
-            "box",
-            "",
-            "/home/workspace",
-            "",
-            "xterm-256color",
-            &env,
-        );
+        let args = build_enter_incus_exec_args(&EnterExecSpec {
+            environment_name: "box",
+            remote_env_path: "",
+            container_workspace_path: "/home/workspace",
+            display: "",
+            term: "xterm-256color",
+            extra_env: &env,
+            login_user: None,
+            use_legacy_display_fallback: false,
+        });
         let cwd_at = args.iter().position(|arg| arg == "--cwd").expect("cwd");
         let display_at = args
             .iter()
@@ -584,7 +447,14 @@ mod tests {
         assert!(display_at < dash_at);
 
         let cmd = vec!["firefox".to_string()];
-        let exec = exec_incus_command_args_with_env("box", &cmd, "", "/home/workspace", &env);
+        let exec = build_exec_incus_command_args(&ExecCommandSpec {
+            environment_name: "box",
+            command: &cmd,
+            remote_env_path: "",
+            container_workspace_path: "/home/workspace",
+            extra_env: &env,
+            login_user: None,
+        });
         let cwd_at = exec.iter().position(|arg| arg == "--cwd").expect("cwd");
         let display_at = exec
             .iter()
@@ -594,14 +464,27 @@ mod tests {
         assert!(cwd_at < display_at);
         assert!(display_at < dash_at);
 
-        let enter = build_enter_command_with_env("box", "/run/env", &env);
+        let enter = build_enter_shell_command(&EnterCommandSpec {
+            environment_name: "box",
+            remote_env_path: "/run/env",
+            extra_env: &env,
+            login_user: None,
+            use_legacy_display_fallback: false,
+        });
         assert_eq!(enter.matches("DISPLAY=:0").count(), 2);
-        assert!(!build_enter_command_with_env("box", "/run/env", &[]).contains("DISPLAY="));
+        assert!(!build_enter_shell_command(&EnterCommandSpec {
+            environment_name: "box",
+            remote_env_path: "/run/env",
+            extra_env: &[],
+            login_user: None,
+            use_legacy_display_fallback: false,
+        })
+        .contains("DISPLAY="));
     }
 
     #[test]
     fn start_strips_ephemeral_proxies_and_aborts_on_incus_start_failure() {
-        let start = start_environment_script_with_desktop("box", "", "", "echo BRIDGE_RAN");
+        let start = build_start_environment_script("box", "", "", "echo BRIDGE_RAN");
         let strip_at = start
             .find("incus config device show 'box'")
             .expect("strip proxies");
@@ -609,7 +492,12 @@ mod tests {
         assert!(strip_at < start_at);
         assert!(!start.contains("incus start 'box' &&"));
 
-        let prepare = build_prepare_script_with_desktop("box", "", "", "echo BRIDGE_RAN");
+        let prepare = build_prepare_enter_script(&PrepareEnterScriptSpec {
+            environment_name: "box",
+            auto_snapshot_snippet: "",
+            allowlist_refresh_snippet: "",
+            desktop_refresh: DesktopRefreshMode::BridgeScript("echo BRIDGE_RAN"),
+        });
         let prep_status_at = prepare
             .find("if [[ \"$STATUS\" != \"RUNNING\" ]]")
             .expect("status");
@@ -669,41 +557,72 @@ mod tests {
             uid: 1000,
             gid: 1000,
         };
-        let enter_args = enter_incus_exec_args_for_user(
-            "box",
-            "",
-            "/home/workspace",
-            "",
-            "xterm-256color",
-            &[],
-            Some(&user),
-        );
+        let enter_args = build_enter_incus_exec_args(&EnterExecSpec {
+            environment_name: "box",
+            remote_env_path: "",
+            container_workspace_path: "/home/workspace",
+            display: "",
+            term: "xterm-256color",
+            extra_env: &[],
+            login_user: Some(&user),
+            use_legacy_display_fallback: false,
+        });
         let cwd_idx = enter_args.iter().position(|a| a == "--cwd").unwrap();
         let user_idx = enter_args.iter().position(|a| a == "--user").unwrap();
         assert_eq!(user_idx, cwd_idx + 2);
         assert!(enter_args.contains(&"HOME=/home/dev".to_string()));
 
         let cmd = vec!["id".to_string()];
-        let exec_args =
-            exec_incus_command_args_for_user("box", &cmd, "", "/home/workspace", &[], Some(&user));
+        let exec_args = build_exec_incus_command_args(&ExecCommandSpec {
+            environment_name: "box",
+            command: &cmd,
+            remote_env_path: "",
+            container_workspace_path: "/home/workspace",
+            extra_env: &[],
+            login_user: Some(&user),
+        });
         let cwd_idx = exec_args.iter().position(|a| a == "--cwd").unwrap();
         let user_idx = exec_args.iter().position(|a| a == "--user").unwrap();
         assert_eq!(user_idx, cwd_idx + 2);
 
-        let enter_cmd = build_enter_command_for_user("box", "/run/env", &[], Some(&user));
+        let enter_cmd = build_enter_shell_command(&EnterCommandSpec {
+            environment_name: "box",
+            remote_env_path: "/run/env",
+            extra_env: &[],
+            login_user: Some(&user),
+            use_legacy_display_fallback: false,
+        });
         assert_eq!(enter_cmd.matches("--user '1000'").count(), 2);
 
         // None variants remain unchanged.
         assert_eq!(
-            enter_incus_exec_args_with_env("box", "", "/home/workspace", "", "", &[]),
-            enter_incus_exec_args_for_user("box", "", "/home/workspace", "", "", &[], None)
+            build_enter_incus_exec_args(&EnterExecSpec {
+                environment_name: "box",
+                remote_env_path: "",
+                container_workspace_path: "/home/workspace",
+                display: "",
+                term: "",
+                extra_env: &[],
+                login_user: None,
+                use_legacy_display_fallback: false,
+            }),
+            build_enter_incus_exec_args(&EnterExecSpec {
+                environment_name: "box",
+                remote_env_path: "",
+                container_workspace_path: "/home/workspace",
+                display: "",
+                term: "",
+                extra_env: &[],
+                login_user: None,
+                use_legacy_display_fallback: false,
+            })
         );
         assert_eq!(
-            ai_exec_command_text_for_user("box", false, "/home/workspace", Some(&user)),
+            format_ai_exec_command("box", false, "/home/workspace", Some(&user)),
             "incus exec box --user 1000 --group 1000 --env HOME=/home/dev --cwd /home/workspace -- bash -l"
         );
         assert_eq!(
-            ai_exec_command_text_for_user("box", true, "/home/workspace", Some(&user)),
+            format_ai_exec_command("box", true, "/home/workspace", Some(&user)),
             "aibox exec box -- bash"
         );
     }

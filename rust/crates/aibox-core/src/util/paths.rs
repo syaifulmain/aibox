@@ -13,6 +13,7 @@ use crate::util::json::to_json_indented;
 
 /// Container-side mount path for the shared workspace directory.
 pub const CONTAINER_WORKSPACE_PATH: &str = "/home/workspace";
+const MAX_TEMP_FILE_ATTEMPTS: usize = 16;
 
 /// Reimplements `QDir::cleanPath` on POSIX paths without resolving symlinks.
 pub fn clean_path(path: &str) -> String {
@@ -67,14 +68,70 @@ pub fn xdg_config_dir() -> PathBuf {
     }
 }
 
-/// Expands a leading `~` or `~/` using `home_dir()`.
-pub fn expand_tilde(raw: &str) -> String {
+/// Expands a leading `~` or `~/` using an explicit `home` directory.
+pub fn expand_tilde_with_home(raw: &str, home: &Path) -> String {
     if raw == "~" {
-        home_dir().to_string_lossy().into_owned()
+        home.to_string_lossy().into_owned()
     } else if let Some(rest) = raw.strip_prefix("~/") {
-        format!("{}/{}", home_dir().to_string_lossy(), rest)
+        format!("{}/{rest}", home.to_string_lossy())
     } else {
         raw.to_string()
+    }
+}
+
+/// Expands a leading `~` or `~/` using `home_dir()`.
+pub fn expand_tilde(raw: &str) -> String {
+    expand_tilde_with_home(raw, &home_dir())
+}
+
+/// Searches `PATH` for a file named `name` and returns its full path if found.
+pub fn find_executable(name: &str) -> Option<String> {
+    let path_var = env::var_os("PATH")?;
+    for dir in env::split_paths(&path_var) {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            return Some(candidate.to_string_lossy().into_owned());
+        }
+    }
+    None
+}
+
+/// Searches `PATH` for an executable file (`+x` permission bit) named `name`.
+pub fn find_executable_binary(name: &str) -> Option<String> {
+    let path_var = env::var_os("PATH")?;
+    for dir in env::split_paths(&path_var) {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            if let Ok(metadata) = fs::metadata(&candidate) {
+                if metadata.permissions().mode() & 0o111 != 0 {
+                    return Some(candidate.to_string_lossy().into_owned());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Returns `path` itself if it exists, otherwise walks up to the nearest existing ancestor.
+pub fn nearest_existing_path(path: &Path) -> Option<PathBuf> {
+    let mut current_path = path.to_path_buf();
+    while !current_path.exists() {
+        let parent = current_path.parent()?.to_path_buf();
+        if parent == current_path {
+            return None;
+        }
+        current_path = parent;
+    }
+    Some(current_path)
+}
+
+/// Returns the nearest existing ancestor directory for `path`.
+pub fn nearest_existing_dir(path: &Path) -> Option<PathBuf> {
+    let existing = nearest_existing_path(path)?;
+    if existing.is_dir() {
+        Some(existing)
+    } else {
+        existing.parent().map(Path::to_path_buf)
     }
 }
 
@@ -118,7 +175,7 @@ where
     let (mut file, tmp_path) = {
         let mut opened = None;
         let mut last_err = None;
-        for _ in 0..16 {
+        for _ in 0..MAX_TEMP_FILE_ATTEMPTS {
             let seq = ATOMIC_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let candidate = parent.join(format!(".{file_name}.tmp.{pid}.{seq}"));
             let mut options = OpenOptions::new();
@@ -218,8 +275,8 @@ pub fn default_location_file_path() -> String {
             return clean_path(&trimmed);
         }
     }
-    let cfg = xdg_config_dir();
-    let base = cfg.to_string_lossy();
+    let config_dir = xdg_config_dir();
+    let base = config_dir.to_string_lossy();
     let base_trimmed = base.trim();
     let resolved_base = if base_trimmed.is_empty() {
         format!("{}/.config", home_dir().to_string_lossy())
@@ -231,8 +288,8 @@ pub fn default_location_file_path() -> String {
 
 /// Reads the configured system path from `location.json`, falling back to `default_system_path()`.
 pub fn configured_system_path() -> String {
-    let loc_path = default_location_file_path();
-    if let Ok(bytes) = fs::read(&loc_path) {
+    let location_path = default_location_file_path();
+    if let Ok(bytes) = fs::read(&location_path) {
         if let Ok(Value::Object(obj)) = serde_json::from_slice::<Value>(&bytes) {
             if let Some(raw_val) = obj.get("systemPath").and_then(|v| v.as_str()) {
                 let trimmed = raw_val.trim();
@@ -251,14 +308,14 @@ pub fn configured_system_path() -> String {
 
 /// Saves `system_path` to `location.json`.
 pub fn save_location_file(system_path: &str) -> Result<(), String> {
-    let loc_path = default_location_file_path();
+    let location_path = default_location_file_path();
     let payload = json!({
         "version": 1,
         "systemPath": clean_path(system_path),
     });
     let json_text = to_json_indented(&payload)
         .map_err(|e| format!("failed to serialize location.json: {e}"))?;
-    atomic_write(Path::new(&loc_path), json_text.as_bytes()).map_err(String::from)
+    atomic_write(Path::new(&location_path), json_text.as_bytes()).map_err(String::from)
 }
 
 /// Resolves the `.aibox` / `aibox` directory for a project or global mode.

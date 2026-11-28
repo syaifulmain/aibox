@@ -9,8 +9,6 @@ pub mod scripts;
 pub mod space;
 pub mod stale;
 
-use std::path::Path;
-
 use serde_json::Value;
 
 use crate::util::json::to_json_compact;
@@ -48,13 +46,7 @@ pub use stale::{
     build_stale_report, classify_environment_staleness, StalenessClass, StalenessResult,
 };
 
-pub(crate) fn expand_tilde(path: &str, home: &Path) -> String {
-    if let Some(rest) = path.strip_prefix("~/") {
-        format!("{}/{rest}", home.display())
-    } else {
-        path.to_string()
-    }
-}
+pub(crate) use crate::util::paths::expand_tilde_with_home as expand_tilde;
 
 /// Returns the backups directory path under `os_storage_path`.
 pub fn backups_dir_path(os_storage_path: &str) -> String {
@@ -102,6 +94,8 @@ pub fn build_stale_report_json(
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
     use serde_json::json;
     use std::fs;

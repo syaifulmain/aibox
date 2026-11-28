@@ -18,9 +18,8 @@ use aibox_core::health::pool::{
     pool_warning_for_create, pool_warning_for_quota_edit, resize_storage_pool_script,
     sum_env_root_disk_quotas, validate_storage_pool_resize,
 };
-use aibox_core::provision::autostart::{
-    set_environment_autostart_script, validate_autostart_options,
-};
+use aibox_core::provision::autostart::{build_set_autostart_script, validate_autostart_options};
+use aibox_core::provision::is_vm_environment_type;
 use aibox_core::task::lock::is_task_lock_active;
 use aibox_core::util::paths::home_dir;
 
@@ -64,7 +63,7 @@ impl qobject::Backend {
         if let Err(err) = validate_autostart_options(priority, delay_secs) {
             return QString::from(err.as_str());
         }
-        let script = set_environment_autostart_script(&name_s, enabled, priority, delay_secs);
+        let script = build_set_autostart_script(&name_s, enabled, priority, delay_secs);
         self.as_mut().run_shell_task(
             &format!("Updating boot autostart for '{name_s}'"),
             &script,
@@ -87,7 +86,7 @@ impl qobject::Backend {
         else {
             return;
         };
-        if aibox_core::provision::is_vm_env_type(&env.env_type) || env.is_template {
+        if is_vm_environment_type(&env.env_type) || env.is_template {
             return;
         }
         let host = if enabled {
@@ -120,7 +119,7 @@ impl qobject::Backend {
         else {
             return;
         };
-        if aibox_core::provision::is_vm_env_type(&env.env_type) || env.is_template {
+        if is_vm_environment_type(&env.env_type) || env.is_template {
             return;
         }
         let host = if mode == AudioMode::Off {
@@ -150,7 +149,7 @@ impl qobject::Backend {
         else {
             return;
         };
-        if aibox_core::provision::is_vm_env_type(&env.env_type) || env.is_template {
+        if is_vm_environment_type(&env.env_type) || env.is_template {
             return;
         }
         let host = detect_host_audio();
@@ -177,7 +176,7 @@ impl qobject::Backend {
         else {
             return;
         };
-        if aibox_core::provision::is_vm_env_type(&env.env_type) || env.is_template {
+        if is_vm_environment_type(&env.env_type) || env.is_template {
             return;
         }
         let script = set_dbus_mode_script(
@@ -211,7 +210,7 @@ impl qobject::Backend {
         else {
             return;
         };
-        if aibox_core::provision::is_vm_env_type(&env.env_type) || env.is_template {
+        if is_vm_environment_type(&env.env_type) || env.is_template {
             return;
         }
         let mut toggles =
@@ -249,7 +248,7 @@ impl qobject::Backend {
         else {
             return;
         };
-        if aibox_core::provision::is_vm_env_type(&env.env_type) || env.is_template {
+        if is_vm_environment_type(&env.env_type) || env.is_template {
             return;
         }
         let mode = if env.dbus_enabled {
@@ -285,7 +284,7 @@ impl qobject::Backend {
         else {
             return;
         };
-        if aibox_core::provision::is_vm_env_type(&env.env_type) || env.is_template {
+        if is_vm_environment_type(&env.env_type) || env.is_template {
             return;
         }
         let plan = build_desktop_plan(

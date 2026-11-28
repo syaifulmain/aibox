@@ -40,12 +40,19 @@ pub trait CommandRunner {
     fn socket_writable(&self, path: &str) -> bool;
 }
 
+const DEFAULT_COMMAND_TIMEOUT_MS: u64 = 8000;
+const TIMEOUT_EXIT_CODE: i32 = 124;
+
 /// Default host command runner using `std::process::Command` and `libc::access`.
 pub struct SystemRunner;
 
 impl CommandRunner for SystemRunner {
     fn run(&self, program: &str, args: &[&str]) -> CommandOutput {
-        self.run_with_timeout(program, args, Some(Duration::from_millis(8000)))
+        self.run_with_timeout(
+            program,
+            args,
+            Some(Duration::from_millis(DEFAULT_COMMAND_TIMEOUT_MS)),
+        )
     }
 
     fn run_with_timeout(
@@ -81,7 +88,7 @@ impl CommandRunner for SystemRunner {
 
         let status = match timeout {
             None => child.wait().ok(),
-            Some(dur) => {
+            Some(timeout_duration) => {
                 let pid = child.id() as libc::pid_t;
                 let (tx, rx) = mpsc::channel();
                 let waiter = std::thread::spawn(move || {
@@ -104,7 +111,7 @@ impl CommandRunner for SystemRunner {
                     let _ = tx.send(());
                 });
 
-                match rx.recv_timeout(dur) {
+                match rx.recv_timeout(timeout_duration) {
                     Ok(()) => {
                         let _ = waiter.join();
                         child.wait().ok()
@@ -116,14 +123,14 @@ impl CommandRunner for SystemRunner {
                         }
                         let _ = waiter.join();
                         let _ = child.wait();
-                        if let Some(h) = stdout_handle {
-                            let _ = h.join();
+                        if let Some(handle) = stdout_handle {
+                            let _ = handle.join();
                         }
-                        if let Some(h) = stderr_handle {
-                            let _ = h.join();
+                        if let Some(handle) = stderr_handle {
+                            let _ = handle.join();
                         }
                         return CommandOutput {
-                            exit_code: 124,
+                            exit_code: TIMEOUT_EXIT_CODE,
                             std_out: String::new(),
                             std_err: "Command timed out.".to_string(),
                         };
@@ -133,15 +140,15 @@ impl CommandRunner for SystemRunner {
         };
 
         let stdout_bytes = stdout_handle
-            .and_then(|h| h.join().ok())
+            .and_then(|handle| handle.join().ok())
             .unwrap_or_default();
         let stderr_bytes = stderr_handle
-            .and_then(|h| h.join().ok())
+            .and_then(|handle| handle.join().ok())
             .unwrap_or_default();
 
         match status {
-            Some(st) => CommandOutput {
-                exit_code: st.code().unwrap_or(-1),
+            Some(exit_status) => CommandOutput {
+                exit_code: exit_status.code().unwrap_or(-1),
                 std_out: String::from_utf8_lossy(&stdout_bytes).into_owned(),
                 std_err: String::from_utf8_lossy(&stderr_bytes).into_owned(),
             },
@@ -154,7 +161,7 @@ impl CommandRunner for SystemRunner {
             return false;
         }
         CString::new(path)
-            .map(|c| unsafe { libc::access(c.as_ptr(), libc::R_OK | libc::W_OK) == 0 })
+            .map(|c_path| unsafe { libc::access(c_path.as_ptr(), libc::R_OK | libc::W_OK) == 0 })
             .unwrap_or(false)
     }
 }

@@ -63,6 +63,22 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### Stage 3 Code Standardization — `config` & `secrets` (`aibox-core`, `aibox-app`)
+
+- **Standardized `secrets` terminology (`secrets/{store,state,mod}.rs`, `session.rs`, `qt_backend_secrets.rs`)**: Replaced internal `instance` terminology with `environment` (`environment_secrets_dir_path`, `environment_secret_values`, `refresh_environment_secret_values_cache`, `set_global_secret_environment_visible`, `hidden_in_environments`) while preserving the `secrets.json` `"hiddenInInstances"` wire key and the QML `setGlobalSecretInstanceVisible` bridge contract.
+- **Standardized `config` settings & manifest (`config/settings/safety.rs`, `config/manifest.rs`)**: Replaced magic threshold numbers with named constants (`MIN_AUTO_SNAPSHOT_KEEP_COUNT`, `MAX_AUTO_SNAPSHOT_KEEP_COUNT`, `MIN_WATCHDOG_DISK_WARN_PERCENT`, `MAX_WATCHDOG_DISK_WARN_PERCENT`, `MAX_WATCHDOG_DISK_CRITICAL_PERCENT`, `MAX_IDLE_STOP_MINUTES`, `MIN_STALE_DAYS`, `MAX_STALE_DAYS`), added `is_`/`should_` boolean prefixes, and removed abbreviations (`cfg`, `m`, `p`, `hp`, `gp`).
+
+### Stage 2 Code Standardization — `util` & `process` (`aibox-core`, `aibox-app`)
+
+- **Consolidated cross-domain helpers into `util/paths.rs` and `util/json.rs`**: Unified duplicated `find_executable` / `find_binary` (`qt_backend.rs`, `qt_theme.rs`, `cli/commands/env.rs`, `display/dbus.rs`), `nearest_existing_path` / `nearest_existing_dir` (`qt_backend.rs`, `qt_watcher.rs`), `expand_tilde_with_home` (`backup/mod.rs`), and moved `QtPrettyFormatter` + `to_json_qt_indented` from `cli/commands/mod.rs` to `aibox-core::util::json`.
+- **Standardized `process.rs` and `util/` naming & constants**: Added named constants (`DEFAULT_COMMAND_TIMEOUT_MS`, `TIMEOUT_EXIT_CODE`, `MAX_TEMP_FILE_ATTEMPTS`, `MIN_CPU_OPTIONS_CORES`, `MAX_CPU_OPTIONS_CORES`), replaced unclear abbreviations (`loc_path`, `cfg`, `dur`, `st`, `h`, `c`, `caps`, `m`, `n`, `s`), and updated [AGENTS.md](AGENTS.md) with the English standardization conventions and domain glossary.
+
+### Stage 1 Code Standardization — `provision` Pilot (`aibox-core`, `aibox-app`)
+
+- **Consolidated `provision` builder chains and parameter structs (`provision/{mod,create,clone,resources,lifecycle,autostart,user,templates}.rs`)**: Replaced the multi-wrapper script/argument chains (`create_environment_script*`, `clone_environment_script*`, `build_prepare_script*`, `start_environment_script*`, `stop_environment_script*`, `enter_incus_exec_args*`, `exec_incus_command_args*`, `build_enter_command*`, `ai_exec_command_text*`, `prepare_toggle_start_stop*`) with single unified functions taking explicit spec/request structs (`ResourceQuotasSpec`, `CreateScriptSpec`, `CreateEnvironmentRequest`, `CloneScriptSpec`, `CloneEnvironmentRequest`, `UpdateResourcesRequest`, `PrepareEnterScriptSpec`, `EnterExecSpec`, `ExecCommandSpec`, `EnterCommandSpec`, `ToggleStartStopRequest`), removing all 11 `#[allow(clippy::too_many_arguments)]` attributes in `provision/`.
+- **Standardized naming, prefixes, booleans, units, and constants (`provision/*`, callers)**: Applied `build_*`, `prepare_*`, `format_*`, `derive_*` prefixes; replaced misleading `_gib` string names with `ram_limit_spec` / `disk_quota_spec`; renamed internal booleans to `is_*` / `has_*` / `should_*` / `does_*` and removed abbreviations (`_s`, `ws`, `clean_proc`); extracted named constants (`MIN_CPU_CORES`, `MAX_CPU_CORES`, `FALLBACK_LOGIN_USERNAME`, `MAX_LOGIN_USERNAME_LEN`, `EXEC_READY_TIMEOUT_SECS`).
+- **Moved provisioning orchestration out of Qt bridge (`qt_backend_provision.rs`, `provision/{resources,lifecycle}.rs`)**: Moved OS image download/remove/cache checks, allowlist DNS preflight predicate, and template stop-bridge composition into `aibox-core::provision`, and updated `cli/commands/{env,manifest,run}.rs`, `config/manifest.rs`, `qt_backend{,_health,_task}.rs`, and `tests/golden/provision.rs` with zero behavioral or script-output changes.
+
 ### Optional Non-Root Default User (`aibox-core`, `aibox-app`, QML, i18n, `README.md`)
 
 - **Default User choice in Create dialog (`UserSection.qml`, `CreateDialog.qml`, `AppState.qml`)**: New environments default to **Root only**; users can opt into **Create non-root user** (pre-filled with a sanitized host username and **Allow passwordless sudo** enabled by default). Hidden when creating from a template.

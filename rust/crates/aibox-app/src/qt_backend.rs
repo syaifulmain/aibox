@@ -1149,7 +1149,7 @@ impl Default for BackendRust {
             default_ram: QString::from("6GiB"),
             default_cpu: 4,
             suggested_login_user: QString::from(
-                aibox_core::provision::user::suggested_login_user(
+                aibox_core::provision::user::derive_default_login_username(
                     &std::env::var("USER").unwrap_or_default(),
                 )
                 .as_str(),
@@ -1564,25 +1564,16 @@ impl qobject::Backend {
         let home = aibox_core::util::paths::home_dir()
             .to_string_lossy()
             .to_string();
-        let mut p = if raw.trim().is_empty() {
+        let normalized = if raw.trim().is_empty() {
             home.clone()
         } else {
             clean_path(&raw)
         };
-        while !p.is_empty() && !Path::new(&p).exists() {
-            let parent = Path::new(&p)
-                .parent()
-                .map(|pp| pp.to_string_lossy().to_string())
-                .unwrap_or_default();
-            if parent == p || parent.is_empty() {
-                break;
-            }
-            p = parent;
-        }
-        if p.is_empty() || !Path::new(&p).exists() {
-            p = home;
-        }
-        QUrl::from_local_file(&QString::from(p.as_str()))
+        let resolved = aibox_core::util::paths::nearest_existing_path(Path::new(&normalized))
+            .map(|existing| existing.to_string_lossy().into_owned())
+            .filter(|existing| !existing.is_empty() && Path::new(existing).exists())
+            .unwrap_or(home);
+        QUrl::from_local_file(&QString::from(resolved.as_str()))
     }
 
     pub fn local_path(&self, url: &QUrl) -> QString {
@@ -1605,14 +1596,4 @@ impl qobject::Backend {
 }
 
 pub(crate) use crate::qt_backend_task::{launch_command_in_terminal, spawn_detached};
-
-pub(crate) fn find_executable(name: &str) -> Option<String> {
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
-        let candidate = dir.join(name);
-        if candidate.is_file() {
-            return Some(candidate.to_string_lossy().to_string());
-        }
-    }
-    None
-}
+pub(crate) use aibox_core::util::paths::find_executable;

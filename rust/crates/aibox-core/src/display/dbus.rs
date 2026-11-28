@@ -162,20 +162,7 @@ pub fn detect_host_dbus_with(
 
 /// Finds an executable on `PATH`.
 pub fn find_binary(name: &str) -> Option<String> {
-    use std::os::unix::fs::PermissionsExt;
-
-    let path_var = env::var_os("PATH")?;
-    for dir in env::split_paths(&path_var) {
-        let candidate = dir.join(name);
-        if candidate.is_file() {
-            if let Ok(metadata) = std::fs::metadata(&candidate) {
-                if metadata.permissions().mode() & 0o111 != 0 {
-                    return Some(candidate.to_string_lossy().to_string());
-                }
-            }
-        }
-    }
-    None
+    crate::util::paths::find_executable_binary(name)
 }
 
 /// Builds the filtered-bus plan for one environment.

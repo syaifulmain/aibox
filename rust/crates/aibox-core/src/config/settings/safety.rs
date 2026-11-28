@@ -3,47 +3,60 @@
 use crate::config::error::ConfigError;
 use crate::config::model::Config;
 
+const MIN_AUTO_SNAPSHOT_KEEP_COUNT: i32 = 1;
+const MAX_AUTO_SNAPSHOT_KEEP_COUNT: i32 = 50;
+const MIN_WATCHDOG_DISK_WARN_PERCENT: i32 = 50;
+const MAX_WATCHDOG_DISK_WARN_PERCENT: i32 = 98;
+const MAX_WATCHDOG_DISK_CRITICAL_PERCENT: i32 = 99;
+const MAX_IDLE_STOP_MINUTES: i32 = 1440;
+const MIN_STALE_DAYS: i32 = 1;
+const MAX_STALE_DAYS: i32 = 3650;
+
 pub fn save_auto_snapshot_settings(
-    cfg: &Config,
-    enabled: bool,
+    config: &Config,
+    is_enabled: bool,
     keep_count: i32,
 ) -> Result<Config, ConfigError> {
-    if !(1..=50).contains(&keep_count) {
+    if !(MIN_AUTO_SNAPSHOT_KEEP_COUNT..=MAX_AUTO_SNAPSHOT_KEEP_COUNT).contains(&keep_count) {
         return Err(ConfigError::invalid(
             "autoSnapshotKeep",
             "Auto-snapshot retention must be between 1 and 50.",
         ));
     }
-    let mut next = cfg.clone();
-    next.auto_snapshot_enabled = enabled;
+    let mut next = config.clone();
+    next.auto_snapshot_enabled = is_enabled;
     next.auto_snapshot_keep = keep_count;
     Ok(next)
 }
 
 pub fn save_watchdog_settings(
-    cfg: &Config,
-    enabled: bool,
-    disk_warn: i32,
-    disk_critical: i32,
-    auto_stop: bool,
+    config: &Config,
+    is_enabled: bool,
+    disk_warn_percent: i32,
+    disk_critical_percent: i32,
+    should_auto_stop: bool,
 ) -> Result<Config, ConfigError> {
-    if !(50..=98).contains(&disk_warn) {
+    if !(MIN_WATCHDOG_DISK_WARN_PERCENT..=MAX_WATCHDOG_DISK_WARN_PERCENT)
+        .contains(&disk_warn_percent)
+    {
         return Err(ConfigError::invalid(
             "watchdogDiskWarn",
             "Disk warning threshold must be between 50% and 98%.",
         ));
     }
-    if disk_critical <= disk_warn || disk_critical > 99 {
+    if disk_critical_percent <= disk_warn_percent
+        || disk_critical_percent > MAX_WATCHDOG_DISK_CRITICAL_PERCENT
+    {
         return Err(ConfigError::invalid(
             "watchdogDiskCritical",
             "Disk critical threshold must be higher than the warning threshold (up to 99%).",
         ));
     }
-    let mut next = cfg.clone();
-    next.watchdog_enabled = enabled;
-    next.watchdog_disk_warn = disk_warn;
-    next.watchdog_disk_critical = disk_critical;
-    next.watchdog_auto_stop = auto_stop;
+    let mut next = config.clone();
+    next.watchdog_enabled = is_enabled;
+    next.watchdog_disk_warn = disk_warn_percent;
+    next.watchdog_disk_critical = disk_critical_percent;
+    next.watchdog_auto_stop = should_auto_stop;
     Ok(next)
 }
 
@@ -51,38 +64,38 @@ pub fn stale_day_options() -> Vec<i32> {
     vec![7, 14, 30, 60, 90, 180]
 }
 
-pub fn save_idle_stop_settings(cfg: &Config, minutes: i32) -> Result<Config, ConfigError> {
-    if !(0..=1440).contains(&minutes) {
+pub fn save_idle_stop_settings(config: &Config, idle_minutes: i32) -> Result<Config, ConfigError> {
+    if !(0..=MAX_IDLE_STOP_MINUTES).contains(&idle_minutes) {
         return Err(ConfigError::invalid(
             "idleStopMinutes",
             "Idle auto-stop timeout must be between 0 (off) and 1440 minutes.",
         ));
     }
-    let mut next = cfg.clone();
-    next.idle_stop_minutes = minutes;
+    let mut next = config.clone();
+    next.idle_stop_minutes = idle_minutes;
     Ok(next)
 }
 
-pub fn save_stale_settings(cfg: &Config, days: i32) -> Result<Config, ConfigError> {
-    if !(1..=3650).contains(&days) {
+pub fn save_stale_settings(config: &Config, stale_days: i32) -> Result<Config, ConfigError> {
+    if !(MIN_STALE_DAYS..=MAX_STALE_DAYS).contains(&stale_days) {
         return Err(ConfigError::invalid(
             "staleDays",
             "Stale threshold must be between 1 and 3650 days.",
         ));
     }
-    let mut next = cfg.clone();
-    next.stale_days = days;
+    let mut next = config.clone();
+    next.stale_days = stale_days;
     Ok(next)
 }
 
-pub fn save_session_recording_settings(cfg: &Config, enabled: bool) -> Config {
-    let mut next = cfg.clone();
-    next.record_sessions = enabled;
+pub fn save_session_recording_settings(config: &Config, is_enabled: bool) -> Config {
+    let mut next = config.clone();
+    next.record_sessions = is_enabled;
     next
 }
 
 pub fn save_appearance_settings(
-    cfg: &Config,
+    config: &Config,
     mode_override: &str,
     high_contrast: bool,
     reduce_motion: bool,
@@ -94,7 +107,7 @@ pub fn save_appearance_settings(
             "Theme mode override must be auto, light, or dark.",
         ));
     }
-    let mut next = cfg.clone();
+    let mut next = config.clone();
     next.theme_mode_override = normalized;
     next.high_contrast = high_contrast;
     next.reduce_motion = reduce_motion;
@@ -112,8 +125,8 @@ pub fn parse_diff_excludes(raw_text: &str) -> Vec<String> {
     out
 }
 
-pub fn save_diff_excludes(cfg: &Config, raw_excludes: &str) -> Config {
-    let mut next = cfg.clone();
+pub fn save_diff_excludes(config: &Config, raw_excludes: &str) -> Config {
+    let mut next = config.clone();
     next.diff_excludes = parse_diff_excludes(raw_excludes);
     next
 }

@@ -6,6 +6,9 @@ use std::sync::OnceLock;
 use regex::Regex;
 use serde_json::Value;
 
+const MIN_CPU_OPTIONS_CORES: i32 = 1;
+const MAX_CPU_OPTIONS_CORES: i32 = 1024;
+
 fn size_parse_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
@@ -32,19 +35,19 @@ fn size_option_regex() -> &'static Regex {
 /// assert_eq!(parse_size_bytes("nonsense"), 0);
 /// ```
 pub fn parse_size_bytes(size_text: &str) -> i64 {
-    let Some(caps) = size_parse_regex().captures(size_text) else {
+    let Some(captures) = size_parse_regex().captures(size_text) else {
         return 0;
     };
-    let Ok(value) = caps[1].parse::<f64>() else {
+    let Ok(value) = captures[1].parse::<f64>() else {
         return 0;
     };
     if !value.is_finite() || value <= 0.0 {
         return 0;
     }
 
-    let unit = caps
+    let unit = captures
         .get(2)
-        .map(|m| m.as_str().to_ascii_uppercase())
+        .map(|unit_match| unit_match.as_str().to_ascii_uppercase())
         .unwrap_or_default();
     let scale = match unit.as_str() {
         "KIB" | "KB" => 1024.0,
@@ -127,17 +130,18 @@ pub fn validated_cpu_options(values: &[Value]) -> Vec<i32> {
     let mut seen = HashSet::new();
     for raw in values {
         let parsed = match raw {
-            Value::Number(n) => n
+            Value::Number(number) => number
                 .as_i64()
-                .or_else(|| n.as_f64().map(|f| f.round() as i64))
+                .or_else(|| number.as_f64().map(|f| f.round() as i64))
                 .and_then(|v| i32::try_from(v).ok()),
-            Value::String(s) => s.trim().parse::<i32>().ok(),
+            Value::String(text) => text.trim().parse::<i32>().ok(),
             _ => None,
         };
         let Some(cores) = parsed else {
             continue;
         };
-        if !(1..=1024).contains(&cores) || !seen.insert(cores) {
+        if !(MIN_CPU_OPTIONS_CORES..=MAX_CPU_OPTIONS_CORES).contains(&cores) || !seen.insert(cores)
+        {
             continue;
         }
         result.push(cores);

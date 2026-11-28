@@ -121,16 +121,16 @@ impl qobject::Backend {
         name: &QString,
         visible: bool,
     ) -> QString {
-        let name_s = name.to_string();
-        let clean = name_s.trim().to_string();
-        let demo = self.demo_mode;
-        if !visible && !demo {
-            let referenced = self
+        let secret_name = name.to_string();
+        let clean_name = secret_name.trim().to_string();
+        let is_demo_mode = self.demo_mode;
+        if !visible && !is_demo_mode {
+            let is_referenced = self
                 .engine
                 .environments
                 .iter()
-                .any(|env| env.secret_names.iter().any(|s| s == &clean));
-            if referenced
+                .any(|env| env.secret_names.iter().any(|item| item == &clean_name));
+            if is_referenced
                 && (*self.busy()
                     || aibox_core::task::lock::is_task_lock_active(
                         std::path::Path::new(&self.engine.paths.state_dir),
@@ -143,18 +143,20 @@ impl qobject::Backend {
                 );
             }
         }
-        let res = {
+        let result = {
             let mut rust = self.as_mut().rust_mut();
-            rust.engine
-                .secrets
-                .set_global_secret_instance_visible(&name_s, visible, demo)
+            rust.engine.secrets.set_global_secret_environment_visible(
+                &secret_name,
+                visible,
+                is_demo_mode,
+            )
         };
-        if let Err(e) = res {
-            return QString::from(e.to_string().as_str());
+        if let Err(err) = result {
+            return QString::from(err.to_string().as_str());
         }
 
         if !visible {
-            if demo {
+            if is_demo_mode {
                 let mut changed_demo = false;
                 {
                     let mut rust = self.as_mut().rust_mut();
@@ -162,7 +164,7 @@ impl qobject::Backend {
                         if let Some(arr) = env.get_mut("secretNames").and_then(|v| v.as_array_mut())
                         {
                             let before = arr.len();
-                            arr.retain(|v| v.as_str() != Some(clean.as_str()));
+                            arr.retain(|v| v.as_str() != Some(clean_name.as_str()));
                             if arr.len() != before {
                                 changed_demo = true;
                             }
@@ -178,8 +180,8 @@ impl qobject::Backend {
                 {
                     let mut rust = self.as_mut().rust_mut();
                     for env in &mut rust.engine.environments {
-                        if env.secret_names.iter().any(|s| s == &clean) {
-                            env.secret_names.retain(|s| s != &clean);
+                        if env.secret_names.iter().any(|item| item == &clean_name) {
+                            env.secret_names.retain(|item| item != &clean_name);
                             changed_envs = true;
                             updates.push((env.name.clone(), env.secret_names.clone()));
                         }
@@ -191,7 +193,7 @@ impl qobject::Backend {
                 if !updates.is_empty() {
                     let script = build_clear_global_secret_script(&updates);
                     self.as_mut().run_shell_task(
-                        &format!("Removing secret '{clean}' from environments"),
+                        &format!("Removing secret '{clean_name}' from environments"),
                         &script,
                         "",
                         "",

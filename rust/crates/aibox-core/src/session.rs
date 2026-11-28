@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 
 use crate::secrets::redact::StreamingRedactor;
 use crate::secrets::store::{
-    default_secrets_store_path, instance_secrets_dir_path, load_secrets_store,
+    default_secrets_store_path, environment_secrets_dir_path, load_secrets_store,
 };
 use crate::secrets::zeroize_string;
 use crate::util::format::format_bytes;
@@ -860,7 +860,7 @@ pub fn redact_session_main(log_path: &str, sessions_dir: &str) -> i32 {
         }
     }
 
-    let instance_dir = instance_secrets_dir_path(&store_path);
+    let instance_dir = environment_secrets_dir_path(&store_path);
     if !instance_dir.is_empty() && Path::new(&instance_dir).is_dir() {
         if let Ok(entries) = fs::read_dir(&instance_dir) {
             let mut paths: Vec<PathBuf> = entries

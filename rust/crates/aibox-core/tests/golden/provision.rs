@@ -5,21 +5,27 @@ use serde_json::{json, Value};
 fn dispatch(fn_name: &str, _case: &str, args: &Value) -> Value {
     match fn_name {
         "Backend::createEnvironmentScript" => {
-            json!(provision::create::create_environment_script(
-                args["name"].as_str().expect("name"),
-                args["localAlias"].as_str().expect("localAlias"),
-                args["remoteImage"].as_str().expect("remoteImage"),
-                args["workspace"].as_str().expect("workspace"),
-                args["cacheBase"].as_str().expect("cacheBase"),
-                args["profileFlags"].as_str().expect("profileFlags"),
-                args["ramGiB"].as_str().expect("ramGiB"),
-                args["diskGiB"].as_str().expect("diskGiB"),
-                args["cpuCores"].as_i64().expect("cpuCores") as i32,
-                args["x11"].as_bool().expect("x11"),
-                args["processLimit"].as_str().expect("processLimit"),
-                args["ioLimit"].as_str().expect("ioLimit"),
-                args["swapLimit"].as_str().expect("swapLimit"),
-                args["isVm"].as_bool().expect("isVm"),
+            json!(provision::create::build_create_environment_script(
+                &provision::create::CreateScriptSpec {
+                    environment_name: args["name"].as_str().expect("name"),
+                    local_alias: args["localAlias"].as_str().expect("localAlias"),
+                    remote_image: args["remoteImage"].as_str().expect("remoteImage"),
+                    host_workspace_path: args["workspace"].as_str().expect("workspace"),
+                    cache_base_path: args["cacheBase"].as_str().expect("cacheBase"),
+                    profile_flags: args["profileFlags"].as_str().expect("profileFlags"),
+                    quotas: provision::ResourceQuotasSpec {
+                        cpu_cores: args["cpuCores"].as_i64().expect("cpuCores") as i32,
+                        ram_limit_spec: args["ramGiB"].as_str().expect("ramGiB"),
+                        disk_quota_spec: args["diskGiB"].as_str().expect("diskGiB"),
+                        process_limit: args["processLimit"].as_str().expect("processLimit"),
+                        io_limit: args["ioLimit"].as_str().expect("ioLimit"),
+                        swap_limit: args["swapLimit"].as_str().expect("swapLimit"),
+                    },
+                    has_x11: args["x11"].as_bool().expect("x11"),
+                    is_vm: args["isVm"].as_bool().expect("isVm"),
+                    display_bridge: provision::create::DisplayBridgeSetup::LegacyX11Socket,
+                    user_setup_snippet: "",
+                }
             ))
         }
         "Backend::cloneEnvironmentScript" => {
@@ -29,65 +35,82 @@ fn dispatch(fn_name: &str, _case: &str, args: &Value) -> Value {
                 .iter()
                 .map(|v| v.as_str().expect("cidr").to_string())
                 .collect();
-            json!(provision::clone::clone_environment_script(
-                args["sourceName"].as_str().expect("sourceName"),
-                args["newName"].as_str().expect("newName"),
-                args["workspace"].as_str().expect("workspace"),
-                args["diskGiB"].as_str().expect("diskGiB"),
-                args["ramGiB"].as_str().expect("ramGiB"),
-                args["cpuCores"].as_i64().expect("cpuCores") as i32,
-                args["startAfter"].as_bool().expect("startAfter"),
-                args["netMode"].as_str().expect("netMode"),
-                args["netAllowlist"].as_str().expect("netAllowlist"),
-                &cidrs,
-                args["processLimit"].as_str().expect("processLimit"),
-                args["ioLimit"].as_str().expect("ioLimit"),
-                args["swapLimit"].as_str().expect("swapLimit"),
-                args["isVm"].as_bool().expect("isVm"),
+            json!(provision::clone::build_clone_environment_script(
+                &provision::clone::CloneScriptSpec {
+                    source_name: args["sourceName"].as_str().expect("sourceName"),
+                    new_name: args["newName"].as_str().expect("newName"),
+                    host_workspace_path: args["workspace"].as_str().expect("workspace"),
+                    source_workspace_path: "",
+                    quotas: provision::ResourceQuotasSpec {
+                        cpu_cores: args["cpuCores"].as_i64().expect("cpuCores") as i32,
+                        ram_limit_spec: args["ramGiB"].as_str().expect("ramGiB"),
+                        disk_quota_spec: args["diskGiB"].as_str().expect("diskGiB"),
+                        process_limit: args["processLimit"].as_str().expect("processLimit"),
+                        io_limit: args["ioLimit"].as_str().expect("ioLimit"),
+                        swap_limit: args["swapLimit"].as_str().expect("swapLimit"),
+                    },
+                    should_start_after: args["startAfter"].as_bool().expect("startAfter"),
+                    network_mode: args["netMode"].as_str().expect("netMode"),
+                    network_allowlist: args["netAllowlist"].as_str().expect("netAllowlist"),
+                    resolved_cidrs: &cidrs,
+                    is_vm: args["isVm"].as_bool().expect("isVm"),
+                }
             ))
         }
         "Backend::updateResourcesScript" => {
-            json!(provision::resources::update_resources_script(
+            json!(provision::resources::build_update_resources_script(
                 args["name"].as_str().expect("name"),
-                args["cpuCores"].as_i64().expect("cpuCores") as i32,
-                args["ramGiB"].as_str().expect("ramGiB"),
-                args["diskGiB"].as_str().expect("diskGiB"),
-                args["processLimit"].as_str().expect("processLimit"),
-                args["ioLimit"].as_str().expect("ioLimit"),
-                args["swapLimit"].as_str().expect("swapLimit"),
+                &provision::ResourceQuotasSpec {
+                    cpu_cores: args["cpuCores"].as_i64().expect("cpuCores") as i32,
+                    ram_limit_spec: args["ramGiB"].as_str().expect("ramGiB"),
+                    disk_quota_spec: args["diskGiB"].as_str().expect("diskGiB"),
+                    process_limit: args["processLimit"].as_str().expect("processLimit"),
+                    io_limit: args["ioLimit"].as_str().expect("ioLimit"),
+                    swap_limit: args["swapLimit"].as_str().expect("swapLimit"),
+                },
                 args["isVm"].as_bool().expect("isVm"),
             ))
         }
         "Backend::buildPrepareScript" => {
-            json!(provision::lifecycle::build_prepare_script(
-                args["name"].as_str().expect("name"),
-                "",
-                args["allowRefresh"].as_str().expect("allowRefresh"),
+            json!(provision::lifecycle::build_prepare_enter_script(
+                &provision::lifecycle::PrepareEnterScriptSpec {
+                    environment_name: args["name"].as_str().expect("name"),
+                    auto_snapshot_snippet: "",
+                    allowlist_refresh_snippet: args["allowRefresh"].as_str().expect("allowRefresh"),
+                    desktop_refresh: provision::lifecycle::DesktopRefreshMode::LegacyXhostLocal,
+                }
             ))
         }
         "Backend::startEnvironmentScript" => {
-            json!(provision::lifecycle::start_environment_script(
+            json!(provision::lifecycle::build_start_environment_script(
                 args["name"].as_str().expect("name"),
+                "",
                 "",
                 "",
             ))
         }
         "Backend::stopEnvironmentScript" => {
-            json!(provision::lifecycle::stop_environment_script(
+            json!(provision::lifecycle::build_stop_environment_script(
                 args["name"].as_str().expect("name"),
                 args["includeAutoSnapshot"]
                     .as_bool()
                     .expect("includeAutoSnapshot"),
                 "",
+                "",
             ))
         }
         "Backend::enterIncusExecArgs" => {
-            json!(provision::lifecycle::enter_incus_exec_args(
-                args["name"].as_str().expect("name"),
-                args["remoteEnvPath"].as_str().expect("remoteEnvPath"),
-                util::paths::CONTAINER_WORKSPACE_PATH,
-                args["display"].as_str().expect("display"),
-                args["term"].as_str().expect("term"),
+            json!(provision::lifecycle::build_enter_incus_exec_args(
+                &provision::lifecycle::EnterExecSpec {
+                    environment_name: args["name"].as_str().expect("name"),
+                    remote_env_path: args["remoteEnvPath"].as_str().expect("remoteEnvPath"),
+                    container_workspace_path: util::paths::CONTAINER_WORKSPACE_PATH,
+                    display: args["display"].as_str().expect("display"),
+                    term: args["term"].as_str().expect("term"),
+                    extra_env: &[],
+                    login_user: None,
+                    use_legacy_display_fallback: true,
+                }
             ))
         }
         "Backend::execIncusCommandArgs" => {
@@ -97,17 +120,26 @@ fn dispatch(fn_name: &str, _case: &str, args: &Value) -> Value {
                 .iter()
                 .map(|v| v.as_str().expect("arg").to_string())
                 .collect();
-            json!(provision::lifecycle::exec_incus_command_args(
-                args["name"].as_str().expect("name"),
-                &cmd,
-                args["remoteEnvPath"].as_str().expect("remoteEnvPath"),
-                util::paths::CONTAINER_WORKSPACE_PATH,
+            json!(provision::lifecycle::build_exec_incus_command_args(
+                &provision::lifecycle::ExecCommandSpec {
+                    environment_name: args["name"].as_str().expect("name"),
+                    command: &cmd,
+                    remote_env_path: args["remoteEnvPath"].as_str().expect("remoteEnvPath"),
+                    container_workspace_path: util::paths::CONTAINER_WORKSPACE_PATH,
+                    extra_env: &[],
+                    login_user: None,
+                }
             ))
         }
         "Backend::buildEnterCommand" => {
-            json!(provision::lifecycle::build_enter_command(
-                args["name"].as_str().expect("name"),
-                args["remoteEnvPath"].as_str().expect("remoteEnvPath"),
+            json!(provision::lifecycle::build_enter_shell_command(
+                &provision::lifecycle::EnterCommandSpec {
+                    environment_name: args["name"].as_str().expect("name"),
+                    remote_env_path: args["remoteEnvPath"].as_str().expect("remoteEnvPath"),
+                    extra_env: &[],
+                    login_user: None,
+                    use_legacy_display_fallback: true,
+                }
             ))
         }
         other => panic!("unregistered golden function: {other}"),

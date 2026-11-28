@@ -25,19 +25,23 @@ impl LoginUser {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewUserSpec {
     pub name: String,
-    pub sudo: bool,
+    pub has_sudo: bool,
     pub preferred_uid: u32,
 }
+
+pub const FALLBACK_LOGIN_USERNAME: &str = "dev";
+pub const MAX_LOGIN_USERNAME_LEN: usize = 32;
+pub const EXEC_READY_TIMEOUT_SECS: u32 = 60;
 
 const RESERVED_USERNAMES: &[&str] = &["root", "workspace", "nobody", "daemon", "bin", "sys"];
 
 /// Validates a Linux username for the non-root default user.
-pub fn validate_login_username(raw: &str) -> Result<String, ProvisionError> {
+pub fn validate_login_username(raw_name: &str) -> Result<String, ProvisionError> {
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| {
         Regex::new(r"^[a-z_][a-z0-9_-]{0,31}$").expect("valid login username regex")
     });
-    let trimmed = raw.trim();
+    let trimmed = raw_name.trim();
     if !re.is_match(trimmed) || RESERVED_USERNAMES.contains(&trimmed) {
         return Err(ProvisionError::InvalidLoginUser);
     }
@@ -45,10 +49,10 @@ pub fn validate_login_username(raw: &str) -> Result<String, ProvisionError> {
 }
 
 /// Derives a valid default username from the host `$USER` value.
-pub fn suggested_login_user(host_user: &str) -> String {
+pub fn derive_default_login_username(host_user: &str) -> String {
     let trimmed = host_user.trim();
     if trimmed.is_empty() {
-        return "dev".to_string();
+        return FALLBACK_LOGIN_USERNAME.to_string();
     }
     let mut sanitized = String::with_capacity(trimmed.len());
     for ch in trimmed.chars() {
@@ -62,16 +66,16 @@ pub fn suggested_login_user(host_user: &str) -> String {
     if sanitized
         .chars()
         .next()
-        .is_none_or(|c| !(c.is_ascii_lowercase() || c == '_'))
+        .is_none_or(|ch| !(ch.is_ascii_lowercase() || ch == '_'))
     {
         sanitized.insert(0, '_');
     }
-    let truncated: String = sanitized.chars().take(32).collect();
-    validate_login_username(&truncated).unwrap_or_else(|_| "dev".to_string())
+    let truncated: String = sanitized.chars().take(MAX_LOGIN_USERNAME_LEN).collect();
+    validate_login_username(&truncated).unwrap_or_else(|_| FALLBACK_LOGIN_USERNAME.to_string())
 }
 
 /// Builds `incus exec` arguments that run the session as `user`.
-pub fn exec_user_args(user: &LoginUser) -> Vec<String> {
+pub fn build_exec_user_args(user: &LoginUser) -> Vec<String> {
     vec![
         "--user".to_string(),
         user.uid.to_string(),
@@ -87,16 +91,16 @@ pub fn exec_user_args(user: &LoginUser) -> Vec<String> {
 }
 
 /// Builds shell-quoted `incus exec` user flags with a leading space.
-pub fn exec_user_flags_shell(user: &LoginUser) -> String {
-    let uid_s = user.uid.to_string();
-    let gid_s = user.gid.to_string();
+pub fn build_exec_user_shell_flags(user: &LoginUser) -> String {
+    let uid_text = user.uid.to_string();
+    let gid_text = user.gid.to_string();
     let home_env = format!("HOME={}", user.home());
     let user_env = format!("USER={}", user.name);
     let logname_env = format!("LOGNAME={}", user.name);
     format!(
         " --user {} --group {} --env {} --env {} --env {}",
-        shell_quote(&uid_s),
-        shell_quote(&gid_s),
+        shell_quote(&uid_text),
+        shell_quote(&gid_text),
         shell_quote(&home_env),
         shell_quote(&user_env),
         shell_quote(&logname_env),
@@ -104,9 +108,9 @@ pub fn exec_user_flags_shell(user: &LoginUser) -> String {
 }
 
 /// Generates the bash snippet appended to the create script to provision `spec`.
-pub fn create_user_snippet(spec: &NewUserSpec) -> String {
-    let q_name = shell_quote(&spec.name);
-    let want_sudo = if spec.sudo { "1" } else { "0" };
+pub fn build_create_user_snippet(spec: &NewUserSpec) -> String {
+    let quoted_name = shell_quote(&spec.name);
+    let want_sudo = if spec.has_sudo { "1" } else { "0" };
     let inner = r#"set -eu; u="$1"; pref="$2"; want_sudo="$3"
 uid_taken() {
     if command -v getent >/dev/null 2>&1; then
@@ -146,14 +150,14 @@ if [ "$want_sudo" = 1 ]; then
     printf '%s ALL=(ALL) NOPASSWD:ALL\n' "$u" > /etc/sudoers.d/90-aibox-user
     chmod 0440 /etc/sudoers.d/90-aibox-user
 fi"#;
-    let q_inner = shell_quote(inner);
+    let quoted_inner = shell_quote(inner);
     format!(
         "echo \"@@STAGE:94:Creating user '{name}'...\"\n\
-         for _ in $(seq 1 60); do incus exec \"$NAME\" -- true >/dev/null 2>&1 && break; sleep 1; done\n\
-         incus exec \"$NAME\" -- sh -c {q_inner} aibox-user {q_name} {uid} {want_sudo}\n\
-         AIBOX_UID=$(incus exec \"$NAME\" -- id -u {q_name})\n\
-         AIBOX_GID=$(incus exec \"$NAME\" -- id -g {q_name})\n\
-         incus config set \"$NAME\" user.aibox.user={q_name} user.aibox.uid=\"$AIBOX_UID\" user.aibox.gid=\"$AIBOX_GID\"\n",
+         for _ in $(seq 1 {EXEC_READY_TIMEOUT_SECS}); do incus exec \"$NAME\" -- true >/dev/null 2>&1 && break; sleep 1; done\n\
+         incus exec \"$NAME\" -- sh -c {quoted_inner} aibox-user {quoted_name} {uid} {want_sudo}\n\
+         AIBOX_UID=$(incus exec \"$NAME\" -- id -u {quoted_name})\n\
+         AIBOX_GID=$(incus exec \"$NAME\" -- id -g {quoted_name})\n\
+         incus config set \"$NAME\" user.aibox.user={quoted_name} user.aibox.uid=\"$AIBOX_UID\" user.aibox.gid=\"$AIBOX_GID\"\n",
         name = spec.name,
         uid = spec.preferred_uid,
     )
@@ -161,21 +165,22 @@ fi"#;
 
 /// Ensures `XDG_RUNTIME_DIR` inside the container is owned by `user` so desktop
 /// and audio sockets created under `/run/user/<uid>` remain accessible.
-pub fn runtime_dir_owner_script(
-    env_name: &str,
+pub fn build_runtime_dir_owner_snippet(
+    environment_name: &str,
     user: &LoginUser,
     session_env: &[(String, String)],
 ) -> String {
-    let Some((_, runtime_dir)) = session_env.iter().find(|(k, _)| k == "XDG_RUNTIME_DIR") else {
+    let Some((_, runtime_dir)) = session_env.iter().find(|(key, _)| key == "XDG_RUNTIME_DIR")
+    else {
         return String::new();
     };
     if runtime_dir.trim().is_empty() {
         return String::new();
     }
-    let q_name = shell_quote(env_name);
-    let q_dir = shell_quote(runtime_dir);
+    let quoted_name = shell_quote(environment_name);
+    let quoted_dir = shell_quote(runtime_dir);
     format!(
-        "incus exec {q_name} -- sh -c 'mkdir -p \"$1\" && chown \"$2:$3\" \"$1\" && chmod 0700 \"$1\"' aibox-rt {q_dir} {} {} >/dev/null 2>&1 || true",
+        "incus exec {quoted_name} -- sh -c 'mkdir -p \"$1\" && chown \"$2:$3\" \"$1\" && chmod 0700 \"$1\"' aibox-rt {quoted_dir} {} {} >/dev/null 2>&1 || true",
         user.uid, user.gid
     )
 }
@@ -213,23 +218,23 @@ mod tests {
     }
 
     #[test]
-    fn suggested_login_user_sanitizes_host_user() {
-        assert_eq!(suggested_login_user("Saep.User"), "saep-user");
-        assert_eq!(suggested_login_user("root"), "dev");
-        assert_eq!(suggested_login_user("workspace"), "dev");
-        assert_eq!(suggested_login_user("123alice"), "_123alice");
-        assert_eq!(suggested_login_user(""), "dev");
+    fn derive_default_login_username_sanitizes_host_user() {
+        assert_eq!(derive_default_login_username("Saep.User"), "saep-user");
+        assert_eq!(derive_default_login_username("root"), "dev");
+        assert_eq!(derive_default_login_username("workspace"), "dev");
+        assert_eq!(derive_default_login_username("123alice"), "_123alice");
+        assert_eq!(derive_default_login_username(""), "dev");
     }
 
     #[test]
-    fn exec_user_args_and_shell_flags_match_expected_format() {
+    fn build_exec_user_args_and_shell_flags_match_expected_format() {
         let user = LoginUser {
             name: "dev".to_string(),
             uid: 1000,
             gid: 1000,
         };
         assert_eq!(
-            exec_user_args(&user),
+            build_exec_user_args(&user),
             vec![
                 "--user",
                 "1000",
@@ -243,7 +248,7 @@ mod tests {
                 "LOGNAME=dev",
             ]
         );
-        let flags = exec_user_flags_shell(&user);
+        let flags = build_exec_user_shell_flags(&user);
         assert!(flags.starts_with(" --user "));
         assert!(flags.contains("'HOME=/home/dev'"));
         assert!(flags.contains("'USER=dev'"));
@@ -251,10 +256,10 @@ mod tests {
     }
 
     #[test]
-    fn create_user_snippet_includes_useradd_uid_and_conditional_sudo() {
-        let with_sudo = create_user_snippet(&NewUserSpec {
+    fn build_create_user_snippet_includes_useradd_uid_and_conditional_sudo() {
+        let with_sudo = build_create_user_snippet(&NewUserSpec {
             name: "dev".to_string(),
-            sudo: true,
+            has_sudo: true,
             preferred_uid: 1000,
         });
         assert!(with_sudo.ends_with('\n'));
@@ -263,9 +268,9 @@ mod tests {
         assert!(with_sudo.contains("90-aibox-user"));
         assert!(with_sudo.contains("aibox-user 'dev' 1000 1"));
 
-        let without_sudo = create_user_snippet(&NewUserSpec {
+        let without_sudo = build_create_user_snippet(&NewUserSpec {
             name: "dev".to_string(),
-            sudo: false,
+            has_sudo: false,
             preferred_uid: 1000,
         });
         assert!(without_sudo.contains("aibox-user 'dev' 1000 0"));
@@ -273,14 +278,14 @@ mod tests {
     }
 
     #[test]
-    fn runtime_dir_owner_script_handles_present_and_absent_xdg_runtime_dir() {
+    fn build_runtime_dir_owner_snippet_handles_present_and_absent_xdg_runtime_dir() {
         let user = LoginUser {
             name: "dev".to_string(),
             uid: 1000,
             gid: 1000,
         };
-        assert_eq!(runtime_dir_owner_script("box", &user, &[]), "");
-        let script = runtime_dir_owner_script(
+        assert_eq!(build_runtime_dir_owner_snippet("box", &user, &[]), "");
+        let script = build_runtime_dir_owner_snippet(
             "box",
             &user,
             &[("XDG_RUNTIME_DIR".to_string(), "/run/user/1000".to_string())],

@@ -8,14 +8,11 @@ pub mod snapshot;
 pub mod ssh_config;
 pub mod svc;
 
-use std::io;
 use std::sync::OnceLock;
 
 use chrono::Local;
 use regex::Regex;
-use serde::Serialize;
 use serde_json::json;
-use serde_json::ser::{Formatter, Serializer};
 
 use crate::cli::{help_text, CliIo, Command, ExitCode, ParsedArgs};
 use crate::engine::{Engine, ResolvedPaths};
@@ -23,86 +20,8 @@ use crate::health::checks::run_health_checks;
 use crate::history::{record_operation_history, RecordOperationParams};
 use crate::incus::list::Environment;
 use crate::process::CommandRunner;
+pub use crate::util::json::to_json_qt_indented;
 use crate::util::paths::workspace_path_for;
-
-struct QtPrettyFormatter {
-    current_indent: usize,
-}
-
-impl QtPrettyFormatter {
-    fn new() -> Self {
-        Self { current_indent: 0 }
-    }
-
-    fn write_indent<W: ?Sized + io::Write>(&self, writer: &mut W) -> io::Result<()> {
-        for _ in 0..self.current_indent {
-            writer.write_all(b"    ")?;
-        }
-        Ok(())
-    }
-}
-
-impl Formatter for QtPrettyFormatter {
-    fn begin_array<W: ?Sized + io::Write>(&mut self, writer: &mut W) -> io::Result<()> {
-        self.current_indent += 1;
-        writer.write_all(b"[")
-    }
-
-    fn end_array<W: ?Sized + io::Write>(&mut self, writer: &mut W) -> io::Result<()> {
-        self.current_indent -= 1;
-        writer.write_all(b"\n")?;
-        self.write_indent(writer)?;
-        writer.write_all(b"]")
-    }
-
-    fn begin_array_value<W: ?Sized + io::Write>(
-        &mut self,
-        writer: &mut W,
-        first: bool,
-    ) -> io::Result<()> {
-        if !first {
-            writer.write_all(b",")?;
-        }
-        writer.write_all(b"\n")?;
-        self.write_indent(writer)
-    }
-
-    fn begin_object<W: ?Sized + io::Write>(&mut self, writer: &mut W) -> io::Result<()> {
-        self.current_indent += 1;
-        writer.write_all(b"{")
-    }
-
-    fn end_object<W: ?Sized + io::Write>(&mut self, writer: &mut W) -> io::Result<()> {
-        self.current_indent -= 1;
-        writer.write_all(b"\n")?;
-        self.write_indent(writer)?;
-        writer.write_all(b"}")
-    }
-
-    fn begin_object_key<W: ?Sized + io::Write>(
-        &mut self,
-        writer: &mut W,
-        first: bool,
-    ) -> io::Result<()> {
-        if !first {
-            writer.write_all(b",")?;
-        }
-        writer.write_all(b"\n")?;
-        self.write_indent(writer)
-    }
-
-    fn begin_object_value<W: ?Sized + io::Write>(&mut self, writer: &mut W) -> io::Result<()> {
-        writer.write_all(b": ")
-    }
-}
-
-pub fn to_json_qt_indented<T: Serialize + ?Sized>(value: &T) -> Result<String, serde_json::Error> {
-    let mut buf = Vec::new();
-    let mut ser = Serializer::with_formatter(&mut buf, QtPrettyFormatter::new());
-    value.serialize(&mut ser)?;
-    buf.push(b'\n');
-    Ok(String::from_utf8(buf).expect("serde_json emits valid UTF-8"))
-}
 
 pub(crate) fn workspace_path_for_env(engine: &Engine, env: &Environment) -> String {
     if !env.workspace_path.is_empty() {

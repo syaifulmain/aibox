@@ -7,7 +7,7 @@ use crate::incus::list::Environment;
 use crate::network::acl::network_control_script;
 use crate::network::allowlist::{parse_allowlist_entries, resolve_allowlist_cidrs, SystemResolver};
 use crate::network::ports::add_port_forward_script_with_bind;
-use crate::provision::autostart::{set_environment_autostart_script, validate_autostart_options};
+use crate::provision::autostart::{build_set_autostart_script, validate_autostart_options};
 use crate::util::shell::shell_quote;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -455,111 +455,120 @@ pub fn parse_manifest_port_spec(spec: &str) -> Result<(i32, i32, bool), String> 
     let parts: Vec<&str> = spec.trim().split(':').collect();
     match parts.as_slice() {
         [single] => {
-            let p = single
+            let port = single
                 .parse::<i32>()
                 .map_err(|_| format!("Invalid port spec: '{spec}'."))?;
-            Ok((p, p, false))
+            Ok((port, port, false))
         }
         [host, guest] => {
-            let hp = host
+            let host_port = host
                 .parse::<i32>()
                 .map_err(|_| format!("Invalid host port in '{spec}'."))?;
-            let gp = guest
+            let guest_port = guest
                 .parse::<i32>()
                 .map_err(|_| format!("Invalid guest port in '{spec}'."))?;
-            Ok((hp, gp, false))
+            Ok((host_port, guest_port, false))
         }
         [bind, host, guest] => {
             let bind_lan = *bind == "0.0.0.0";
             if !bind_lan && *bind != "127.0.0.1" {
                 return Err(format!("Unsupported bind address '{bind}' in '{spec}'."));
             }
-            let hp = host
+            let host_port = host
                 .parse::<i32>()
                 .map_err(|_| format!("Invalid host port in '{spec}'."))?;
-            let gp = guest
+            let guest_port = guest
                 .parse::<i32>()
                 .map_err(|_| format!("Invalid guest port in '{spec}'."))?;
-            Ok((hp, gp, bind_lan))
+            Ok((host_port, guest_port, bind_lan))
         }
         _ => Err(format!("Invalid port spec: '{spec}'.")),
     }
 }
 
 /// Builds an idempotent reconciliation script applying boot, integration, port,
-/// and package settings from `m`.
-pub fn reconcile_manifest_script(m: &EnvManifest, existing_ports: &[i32]) -> String {
+/// and package settings from `manifest`.
+pub fn reconcile_manifest_script(manifest: &EnvManifest, existing_ports: &[i32]) -> String {
     let mut parts = Vec::new();
     parts.push("set -euo pipefail".to_string());
-    parts.push(set_environment_autostart_script(
-        &m.name,
-        m.autostart,
-        m.autostart_priority,
-        m.autostart_delay,
+    parts.push(build_set_autostart_script(
+        &manifest.name,
+        manifest.autostart,
+        manifest.autostart_priority,
+        manifest.autostart_delay,
     ));
 
-    if !m.preset.eq_ignore_ascii_case("vm") {
+    if !manifest.preset.eq_ignore_ascii_case("vm") {
         parts.push(set_desktop_mode_script(
-            &m.name,
-            DesktopMode::from_enabled(m.desktop),
+            &manifest.name,
+            DesktopMode::from_enabled(manifest.desktop),
             &detect_host_session(),
         ));
         parts.push(set_audio_mode_script(
-            &m.name,
-            AudioMode::parse(&m.audio),
+            &manifest.name,
+            AudioMode::parse(&manifest.audio),
             &detect_host_audio(),
         ));
         parts.push(set_dbus_mode_script(
-            &m.name,
-            DbusMode::from_enabled(m.dbus),
+            &manifest.name,
+            DbusMode::from_enabled(manifest.dbus),
             &detect_host_dbus(),
         ));
         parts.push(set_extra_devices_script(
-            &m.name,
-            &ExtraDeviceToggles::from_envs(m.camera, m.usb, m.printer),
+            &manifest.name,
+            &ExtraDeviceToggles::from_envs(manifest.camera, manifest.usb, manifest.printer),
             &detect_host_devices(),
         ));
     }
 
-    let q_name = shell_quote(&m.name);
-    let net_mode = m.network_mode.trim().to_ascii_lowercase();
-    let allow_raw = m.network_allowlist.join(", ");
+    let quoted_name = shell_quote(&manifest.name);
+    let net_mode = manifest.network_mode.trim().to_ascii_lowercase();
+    let allowlist_raw = manifest.network_allowlist.join(", ");
     let resolved_cidrs = if net_mode == "allowlist" {
-        let entries = parse_allowlist_entries(&allow_raw);
+        let entries = parse_allowlist_entries(&allowlist_raw);
         resolve_allowlist_cidrs(&entries, &SystemResolver).0
     } else {
         Vec::new()
     };
     parts.push(network_control_script(
-        &m.name,
+        &manifest.name,
         &net_mode,
-        &allow_raw,
+        &allowlist_raw,
         &resolved_cidrs,
         false,
     ));
 
-    if m.secrets.is_empty() {
+    if manifest.secrets.is_empty() {
         parts.push(format!(
-            "incus config unset {q_name} user.aibox.secrets >/dev/null 2>&1 || true"
+            "incus config unset {quoted_name} user.aibox.secrets >/dev/null 2>&1 || true"
         ));
     } else {
-        let q_secrets = shell_quote(&m.secrets.join(","));
+        let quoted_secrets = shell_quote(&manifest.secrets.join(","));
         parts.push(format!(
-            "incus config set {q_name} user.aibox.secrets={q_secrets}"
+            "incus config set {quoted_name} user.aibox.secrets={quoted_secrets}"
         ));
     }
 
-    for spec in &m.ports {
-        if let Ok((hp, gp, bind_lan)) = parse_manifest_port_spec(spec) {
-            if !existing_ports.contains(&hp) {
-                parts.push(add_port_forward_script_with_bind(&m.name, hp, gp, bind_lan));
+    for spec in &manifest.ports {
+        if let Ok((host_port, guest_port, bind_lan)) = parse_manifest_port_spec(spec) {
+            if !existing_ports.contains(&host_port) {
+                parts.push(add_port_forward_script_with_bind(
+                    &manifest.name,
+                    host_port,
+                    guest_port,
+                    bind_lan,
+                ));
             }
         }
     }
 
-    if !m.packages.is_empty() {
-        let q_pkgs: Vec<String> = m.packages.iter().map(|p| shell_quote(p)).collect();
-        let pkg_list = q_pkgs.join(" ");
+    if !manifest.packages.is_empty() {
+        let quoted_packages: Vec<String> = manifest
+            .packages
+            .iter()
+            .map(|package| shell_quote(package))
+            .collect();
+        let pkg_list = quoted_packages.join(" ");
         let inner = format!(
             "if command -v pacman >/dev/null 2>&1; then \
                pacman -S --noconfirm --needed {pkg_list}; \
@@ -570,10 +579,10 @@ pub fn reconcile_manifest_script(m: &EnvManifest, existing_ports: &[i32]) -> Str
              fi"
         );
         parts.push(format!(
-            "if [ \"$(incus info {q_name} | awk '/^Status:/ {{print $2}}')\" != \"RUNNING\" ]; then incus start {q_name}; fi"
+            "if [ \"$(incus info {quoted_name} | awk '/^Status:/ {{print $2}}')\" != \"RUNNING\" ]; then incus start {quoted_name}; fi"
         ));
         parts.push(format!(
-            "incus exec {q_name} -- sh -c {}",
+            "incus exec {quoted_name} -- sh -c {}",
             shell_quote(&inner)
         ));
     }

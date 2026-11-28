@@ -20,38 +20,40 @@ pub fn validate_autostart_options(priority: i32, delay_secs: i32) -> Result<(), 
 
 /// Builds the shell script to update `boot.autostart`, `boot.autostart.priority`,
 /// and `boot.autostart.delay` for an Incus instance.
-pub fn set_environment_autostart_script(
-    name: &str,
-    enabled: bool,
+pub fn build_set_autostart_script(
+    environment_name: &str,
+    is_enabled: bool,
     priority: i32,
     delay_secs: i32,
 ) -> String {
-    let q_name = shell_quote(name);
+    let quoted_name = shell_quote(environment_name);
     let mut lines = Vec::new();
     lines.push("set -euo pipefail".to_string());
     lines.push("echo '@@STAGE:50:Updating boot autostart settings...'".to_string());
-    if enabled {
-        let mut set_cmd = format!("incus config set {q_name} boot.autostart=true");
+    if is_enabled {
+        let mut set_command = format!("incus config set {quoted_name} boot.autostart=true");
         if priority > 0 {
-            set_cmd.push_str(&format!(" boot.autostart.priority={priority}"));
+            set_command.push_str(&format!(" boot.autostart.priority={priority}"));
         }
         if delay_secs > 0 {
-            set_cmd.push_str(&format!(" boot.autostart.delay={delay_secs}"));
+            set_command.push_str(&format!(" boot.autostart.delay={delay_secs}"));
         }
-        lines.push(set_cmd);
+        lines.push(set_command);
         if priority <= 0 {
             lines.push(format!(
-                "incus config unset {q_name} boot.autostart.priority >/dev/null 2>&1 || true"
+                "incus config unset {quoted_name} boot.autostart.priority >/dev/null 2>&1 || true"
             ));
         }
         if delay_secs <= 0 {
             lines.push(format!(
-                "incus config unset {q_name} boot.autostart.delay >/dev/null 2>&1 || true"
+                "incus config unset {quoted_name} boot.autostart.delay >/dev/null 2>&1 || true"
             ));
         }
     } else {
         // Keep existing priority/delay intact so re-enabling restores them.
-        lines.push(format!("incus config set {q_name} boot.autostart=false"));
+        lines.push(format!(
+            "incus config set {quoted_name} boot.autostart=false"
+        ));
     }
     lines.push("echo '@@STAGE:100:Updated.'".to_string());
     lines.join("\n")
@@ -75,17 +77,17 @@ mod tests {
 
     #[test]
     fn generates_autostart_enable_and_disable_scripts() {
-        let on_with_values = set_environment_autostart_script("srv-1", true, 50, 15);
+        let on_with_values = build_set_autostart_script("srv-1", true, 50, 15);
         assert!(on_with_values.contains(
             "incus config set 'srv-1' boot.autostart=true boot.autostart.priority=50 boot.autostart.delay=15"
         ));
 
-        let on_zero = set_environment_autostart_script("srv-1", true, 0, 0);
+        let on_zero = build_set_autostart_script("srv-1", true, 0, 0);
         assert!(on_zero.contains("incus config set 'srv-1' boot.autostart=true"));
         assert!(on_zero.contains("incus config unset 'srv-1' boot.autostart.priority"));
         assert!(on_zero.contains("incus config unset 'srv-1' boot.autostart.delay"));
 
-        let off = set_environment_autostart_script("srv-1", false, 50, 15);
+        let off = build_set_autostart_script("srv-1", false, 50, 15);
         assert!(off.contains("incus config set 'srv-1' boot.autostart=false"));
         assert!(!off.contains("boot.autostart.priority"));
         assert!(!off.contains("boot.autostart.delay"));

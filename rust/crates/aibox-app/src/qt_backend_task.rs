@@ -29,10 +29,10 @@ use aibox_core::network::allowlist::{
     SystemResolver,
 };
 use aibox_core::provision::lifecycle::{
-    build_enter_command_for_user, build_prepare_script_with_desktop,
-    stop_environment_script_with_session,
+    build_enter_shell_command, build_prepare_enter_script, build_stop_environment_script,
+    DesktopRefreshMode, EnterCommandSpec, PrepareEnterScriptSpec,
 };
-use aibox_core::provision::user::runtime_dir_owner_script;
+use aibox_core::provision::user::build_runtime_dir_owner_snippet;
 use aibox_core::secrets::inject::{
     build_incus_file_push_args_for_owner, build_secret_env_file_content,
     create_host_temp_secret_file,
@@ -78,7 +78,7 @@ impl EnvBridgeFlags {
         {
             Some(env) => Self {
                 name: env_name.to_string(),
-                is_vm: aibox_core::provision::is_vm_env_type(&env.env_type),
+                is_vm: aibox_core::provision::is_vm_environment_type(&env.env_type),
                 desktop_enabled: env.desktop_enabled,
                 audio_mode: env.audio_mode.clone(),
                 dbus_enabled: env.dbus_enabled,
@@ -661,7 +661,7 @@ impl qobject::Backend {
             .iter()
             .find(|env| env.name == env_name)
             .is_some_and(|env| {
-                env.dbus_enabled && !aibox_core::provision::is_vm_env_type(&env.env_type)
+                env.dbus_enabled && !aibox_core::provision::is_vm_environment_type(&env.env_type)
             });
         if enabled {
             stop_dbus_bridge_script_with(env_name, &detect_host_dbus())
@@ -696,17 +696,18 @@ impl qobject::Backend {
         std::thread::spawn(move || {
             let (mut session_script, session_env) = bridge_flags.build_bridge_and_env();
             if let Some(ref user) = login_user {
-                let rt_script = runtime_dir_owner_script(&env_name, user, &session_env);
-                if !rt_script.is_empty() {
-                    session_script = combine_scripts(&[session_script, rt_script]);
+                let runtime_dir_snippet =
+                    build_runtime_dir_owner_snippet(&env_name, user, &session_env);
+                if !runtime_dir_snippet.is_empty() {
+                    session_script = combine_scripts(&[session_script, runtime_dir_snippet]);
                 }
             }
-            let script = build_prepare_script_with_desktop(
-                &env_name,
-                &auto_snap,
-                &allowlist_snippet,
-                &session_script,
-            );
+            let script = build_prepare_enter_script(&PrepareEnterScriptSpec {
+                environment_name: &env_name,
+                auto_snapshot_snippet: &auto_snap,
+                allowlist_refresh_snippet: &allowlist_snippet,
+                desktop_refresh: DesktopRefreshMode::BridgeScript(&session_script),
+            });
             let output = Command::new("/bin/bash").arg("-c").arg(&script).output();
             let _ = qt_thread.queue(move |mut backend| {
                 if backend.enter_env_name != env_name {
@@ -854,8 +855,13 @@ impl qobject::Backend {
             .iter()
             .find(|e| e.name == name)
             .and_then(|e| e.login_user());
-        let mut enter_cmd =
-            build_enter_command_for_user(&name, remote_env_path, &session_env, login_user.as_ref());
+        let mut enter_cmd = build_enter_shell_command(&EnterCommandSpec {
+            environment_name: &name,
+            remote_env_path,
+            extra_env: &session_env,
+            login_user: login_user.as_ref(),
+            use_legacy_display_fallback: false,
+        });
         let record_enabled = self
             .engine
             .environments
@@ -1181,12 +1187,8 @@ impl qobject::Backend {
             let desc = format!("Idle auto-stopping '{idle_stop_target}' (reason: idle)");
             let auto_snap = self.auto_snapshot_snippet_for(&idle_stop_target);
             let dbus_stop = self.dbus_stop_script_for_env(&idle_stop_target);
-            let script = stop_environment_script_with_session(
-                &idle_stop_target,
-                true,
-                &auto_snap,
-                &dbus_stop,
-            );
+            let script =
+                build_stop_environment_script(&idle_stop_target, true, &auto_snap, &dbus_stop);
             self.as_mut()
                 .run_shell_task_with_reason(&desc, &script, "", &idle_stop_target, "idle");
         }

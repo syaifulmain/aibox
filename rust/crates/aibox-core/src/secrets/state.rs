@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::secrets::error::SecretsError;
 use crate::secrets::store::{
-    default_secrets_store_path, environment_secrets_store_path, instance_secrets_dir_path,
+    default_secrets_store_path, environment_secrets_dir_path, environment_secrets_store_path,
     is_valid_secret_name, load_secret_name_list, load_secrets_document,
     load_secrets_document_for_permission_fix, load_secrets_store, save_secrets_store,
 };
@@ -58,7 +58,7 @@ pub struct SecretsState {
     pub secrets: Vec<(String, String)>,
     pub secrets_error: String,
     pub hidden_global_secrets: Vec<String>,
-    pub instance_secret_values: Vec<String>,
+    pub environment_secret_values: Vec<String>,
     pub environment_secrets_env: String,
     pub environment_secrets: Vec<EnvSecretRow>,
     pub environment_secrets_error: String,
@@ -67,7 +67,7 @@ pub struct SecretsState {
 impl Drop for SecretsState {
     fn drop(&mut self) {
         zeroize_pairs(&mut self.secrets);
-        zeroize_vec(&mut self.instance_secret_values);
+        zeroize_vec(&mut self.environment_secret_values);
         zeroize_env_rows(&mut self.environment_secrets);
     }
 }
@@ -109,12 +109,12 @@ impl SecretsState {
         self.reload_secrets(demo_mode);
     }
 
-    pub fn reload_secrets(&mut self, demo_mode: bool) {
+    pub fn reload_secrets(&mut self, is_demo_mode: bool) {
         match load_secrets_document(&self.secrets_path) {
-            Ok(doc) => {
+            Ok(document) => {
                 zeroize_pairs(&mut self.secrets);
-                self.secrets = doc.pairs;
-                self.hidden_global_secrets = doc.hidden_in_instances;
+                self.secrets = document.pairs;
+                self.hidden_global_secrets = document.hidden_in_environments;
                 self.secrets_error.clear();
             }
             Err(err) => {
@@ -124,23 +124,26 @@ impl SecretsState {
                     load_secret_name_list(&self.secrets_path, "hiddenInInstances");
             }
         }
-        self.refresh_instance_secret_values_cache(demo_mode);
+        self.refresh_environment_secret_values_cache(is_demo_mode);
     }
 
-    pub fn refresh_instance_secret_values_cache(&mut self, demo_mode: bool) {
-        zeroize_vec(&mut self.instance_secret_values);
-        if demo_mode {
+    pub fn refresh_environment_secret_values_cache(&mut self, is_demo_mode: bool) {
+        zeroize_vec(&mut self.environment_secret_values);
+        if is_demo_mode {
             for row in &self.environment_secrets {
                 if !row.value.is_empty()
-                    && !self.instance_secret_values.iter().any(|v| v == &row.value)
+                    && !self
+                        .environment_secret_values
+                        .iter()
+                        .any(|value| value == &row.value)
                 {
-                    self.instance_secret_values.push(row.value.clone());
+                    self.environment_secret_values.push(row.value.clone());
                 }
             }
             return;
         }
 
-        let dir_path = instance_secrets_dir_path(&self.secrets_path);
+        let dir_path = environment_secrets_dir_path(&self.secrets_path);
         if dir_path.is_empty() || !Path::new(&dir_path).is_dir() {
             return;
         }
@@ -148,17 +151,24 @@ impl SecretsState {
             return;
         };
         let mut paths: Vec<_> = entries
-            .filter_map(|e| e.ok())
-            .map(|e| e.path())
-            .filter(|p| p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("json"))
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("json")
+            })
             .collect();
         paths.sort();
 
         for path in paths {
             if let Ok(pairs) = load_secrets_store(&path.to_string_lossy()) {
-                for (_, val) in pairs {
-                    if !val.is_empty() && !self.instance_secret_values.iter().any(|v| v == &val) {
-                        self.instance_secret_values.push(val);
+                for (_, value) in pairs {
+                    if !value.is_empty()
+                        && !self
+                            .environment_secret_values
+                            .iter()
+                            .any(|existing| existing == &value)
+                    {
+                        self.environment_secret_values.push(value);
                     }
                 }
             }
@@ -184,7 +194,7 @@ impl SecretsState {
                 values.push(val.clone());
             }
         }
-        for val in &self.instance_secret_values {
+        for val in &self.environment_secret_values {
             if !val.is_empty() && !values.iter().any(|v| v == val) {
                 values.push(val.clone());
             }
@@ -289,17 +299,17 @@ impl SecretsState {
             return Ok(());
         }
 
-        let doc = match load_secrets_document(&self.secrets_path) {
-            Ok(doc) => doc,
+        let document = match load_secrets_document(&self.secrets_path) {
+            Ok(document) => document,
             Err(SecretsError::InsecurePermissions { .. }) => {
                 load_secrets_document_for_permission_fix(&self.secrets_path)?
             }
             Err(err) => return Err(err),
         };
-        let mut next = doc.pairs;
+        let mut next = document.pairs;
         upsert_pair(&mut next, clean_name, value);
 
-        let mut hidden = doc.hidden_in_instances;
+        let mut hidden = document.hidden_in_environments;
         if hidden.is_empty() && !self.hidden_global_secrets.is_empty() {
             hidden = self.hidden_global_secrets.clone();
         }
@@ -312,46 +322,54 @@ impl SecretsState {
         Ok(())
     }
 
-    pub fn delete_secret(&mut self, name: &str, demo_mode: bool) -> Result<(), SecretsError> {
+    pub fn delete_secret(&mut self, name: &str, is_demo_mode: bool) -> Result<(), SecretsError> {
         let clean_name = name.trim();
 
-        if demo_mode {
+        if is_demo_mode {
             let next: Vec<(String, String)> = self
                 .secrets
                 .iter()
-                .filter(|(n, _)| n != clean_name)
+                .filter(|(existing_name, _)| existing_name != clean_name)
                 .cloned()
                 .collect();
             zeroize_pairs(&mut self.secrets);
             self.secrets = next;
-            self.hidden_global_secrets.retain(|n| n != clean_name);
+            self.hidden_global_secrets
+                .retain(|existing_name| existing_name != clean_name);
             self.secrets_error.clear();
             return Ok(());
         }
 
-        let mut doc = load_secrets_document(&self.secrets_path)?;
-        let mut next = Vec::with_capacity(doc.pairs.len());
-        for (n, mut v) in doc.pairs {
-            if n == clean_name {
-                zeroize_string(&mut v);
+        let mut document = load_secrets_document(&self.secrets_path)?;
+        let mut next = Vec::with_capacity(document.pairs.len());
+        for (existing_name, mut existing_value) in document.pairs {
+            if existing_name == clean_name {
+                zeroize_string(&mut existing_value);
             } else {
-                next.push((n, v));
+                next.push((existing_name, existing_value));
             }
         }
-        doc.hidden_in_instances.retain(|n| n != clean_name);
-        save_secrets_store(&self.secrets_path, &next, &[], &doc.hidden_in_instances)?;
+        document
+            .hidden_in_environments
+            .retain(|existing_name| existing_name != clean_name);
+        save_secrets_store(
+            &self.secrets_path,
+            &next,
+            &[],
+            &document.hidden_in_environments,
+        )?;
         zeroize_pairs(&mut self.secrets);
         self.secrets = next;
-        self.hidden_global_secrets = doc.hidden_in_instances;
+        self.hidden_global_secrets = document.hidden_in_environments;
         self.secrets_error.clear();
         Ok(())
     }
 
-    pub fn set_global_secret_instance_visible(
+    pub fn set_global_secret_environment_visible(
         &mut self,
         name: &str,
-        visible: bool,
-        demo_mode: bool,
+        is_visible: bool,
+        is_demo_mode: bool,
     ) -> Result<(), SecretsError> {
         let clean_name = name.trim();
         if !is_valid_secret_name(clean_name) {
@@ -360,33 +378,45 @@ impl SecretsState {
             });
         }
 
-        if demo_mode {
-            if !self.secrets.iter().any(|(n, _)| n == clean_name) {
+        if is_demo_mode {
+            if !self
+                .secrets
+                .iter()
+                .any(|(existing_name, _)| existing_name == clean_name)
+            {
                 return Err(SecretsError::SecretNotFound {
                     name: clean_name.to_string(),
                     env: None,
                 });
             }
-            if visible {
-                self.hidden_global_secrets.retain(|n| n != clean_name);
-            } else if !self.hidden_global_secrets.iter().any(|n| n == clean_name) {
+            if is_visible {
+                self.hidden_global_secrets
+                    .retain(|existing_name| existing_name != clean_name);
+            } else if !self
+                .hidden_global_secrets
+                .iter()
+                .any(|existing_name| existing_name == clean_name)
+            {
                 self.hidden_global_secrets.push(clean_name.to_string());
             }
             return Ok(());
         }
 
-        let doc = load_secrets_document(&self.secrets_path)?;
-        let pairs = doc.pairs;
-        if !pairs.iter().any(|(n, _)| n == clean_name) {
+        let document = load_secrets_document(&self.secrets_path)?;
+        let pairs = document.pairs;
+        if !pairs
+            .iter()
+            .any(|(existing_name, _)| existing_name == clean_name)
+        {
             return Err(SecretsError::SecretNotFound {
                 name: clean_name.to_string(),
                 env: None,
             });
         }
 
-        let mut hidden = doc.hidden_in_instances;
-        hidden.retain(|n| n != clean_name);
-        if !visible {
+        let mut hidden = document.hidden_in_environments;
+        hidden.retain(|existing_name| existing_name != clean_name);
+        if !is_visible {
             hidden.push(clean_name.to_string());
         }
 
@@ -462,7 +492,7 @@ impl SecretsState {
                 );
             }
             self.environment_secrets_error.clear();
-            self.refresh_instance_secret_values_cache(demo_mode);
+            self.refresh_environment_secret_values_cache(demo_mode);
             return Ok(());
         }
 
@@ -475,7 +505,7 @@ impl SecretsState {
         if self.environment_secrets_env == env {
             self.reload_environment_secrets(env, assigned_global_names, demo_mode);
         }
-        self.refresh_instance_secret_values_cache(demo_mode);
+        self.refresh_environment_secret_values_cache(demo_mode);
         Ok(())
     }
 
@@ -535,7 +565,7 @@ impl SecretsState {
                 });
             }
             self.environment_secrets_error.clear();
-            self.refresh_instance_secret_values_cache(demo_mode);
+            self.refresh_environment_secret_values_cache(demo_mode);
             return Ok(());
         }
 
@@ -564,7 +594,7 @@ impl SecretsState {
         if self.environment_secrets_env == env {
             self.reload_environment_secrets(env, assigned_global_names, demo_mode);
         }
-        self.refresh_instance_secret_values_cache(demo_mode);
+        self.refresh_environment_secret_values_cache(demo_mode);
         Ok(())
     }
 
@@ -637,8 +667,8 @@ impl SecretsState {
             let (store, hidden_globals) = if demo_mode {
                 (self.secrets.clone(), self.hidden_global_secrets.clone())
             } else {
-                let doc = load_secrets_document(&self.secrets_path)?;
-                (doc.pairs, doc.hidden_in_instances)
+                let document = load_secrets_document(&self.secrets_path)?;
+                (document.pairs, document.hidden_in_environments)
             };
 
             for req_name in assigned_global_names {

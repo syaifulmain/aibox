@@ -8,7 +8,10 @@ use crate::config::manifest::{
 };
 use crate::engine::Engine;
 use crate::process::CommandRunner;
-use crate::provision::create::create_environment_script;
+use crate::provision::create::{
+    build_create_environment_script, CreateScriptSpec, DisplayBridgeSetup,
+};
+use crate::provision::ResourceQuotasSpec;
 use crate::util::paths::{cache_base_path, workspace_path_for};
 
 pub fn run_export_config(
@@ -120,22 +123,26 @@ pub fn run_up(
         "-p default"
     };
 
-    let create_script = create_environment_script(
-        &manifest.name,
-        &local_alias,
-        &remote_image,
-        &ws,
-        &cache_base,
+    let create_script = build_create_environment_script(&CreateScriptSpec {
+        environment_name: &manifest.name,
+        local_alias: &local_alias,
+        remote_image: &remote_image,
+        host_workspace_path: &ws,
+        cache_base_path: &cache_base,
         profile_flags,
-        &manifest.memory,
-        &manifest.disk,
-        manifest.cpu,
-        manifest.desktop,
-        "",
-        "",
-        &manifest.swap,
+        quotas: ResourceQuotasSpec {
+            cpu_cores: manifest.cpu,
+            ram_limit_spec: &manifest.memory,
+            disk_quota_spec: &manifest.disk,
+            process_limit: "",
+            io_limit: "",
+            swap_limit: &manifest.swap,
+        },
+        has_x11: manifest.desktop,
         is_vm,
-    );
+        display_bridge: DisplayBridgeSetup::LegacyX11Socket,
+        user_setup_snippet: "",
+    });
     let reconcile = reconcile_manifest_script(&manifest, &[]);
     let full_script = format!("{create_script}\n{reconcile}");
 

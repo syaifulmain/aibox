@@ -11,7 +11,7 @@ pub(crate) fn render_template(template: &str, vars: &[(&str, &str)]) -> String {
 }
 
 /// Generates a structured reverse-order rollback function and EXIT trap for `target_var` (`NAME` or `DST`).
-pub(crate) fn rollback_trap_snippet(target_var: &str) -> String {
+pub(crate) fn build_rollback_trap_snippet(target_var: &str) -> String {
     render_template(
         r#"AIBOX_DONE=0
 ROLLBACK_WS=0

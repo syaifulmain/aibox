@@ -6,9 +6,10 @@ use crate::cli::{CliIo, ExitCode, ParsedArgs};
 use crate::engine::Engine;
 use crate::network::allowlist::{parse_allowlist_entries, resolve_allowlist_cidrs, SystemResolver};
 use crate::process::CommandRunner;
-use crate::provision::clone::clone_environment_script_with_source;
-use crate::provision::is_vm_env_type;
-use crate::provision::lifecycle::exec_incus_command_args_with_env;
+use crate::provision::clone::{build_clone_environment_script, CloneScriptSpec};
+use crate::provision::is_vm_environment_type;
+use crate::provision::lifecycle::{build_exec_incus_command_args, ExecCommandSpec};
+use crate::provision::ResourceQuotasSpec;
 use crate::snapshot::workspace::container_workspace_path_for;
 use crate::util::names::sanitize_name;
 use crate::util::paths::workspace_path_for;
@@ -69,7 +70,7 @@ pub fn run_ephemeral(
     let suffix = format!("{epoch}-{}-{seq}", std::process::id());
     let eph_name = build_ephemeral_name(&src.name, &suffix);
     let ws_path = workspace_path_for(&engine.paths.workspace_base, &[], &eph_name);
-    let is_vm = is_vm_env_type(&src.env_type);
+    let is_vm = is_vm_environment_type(&src.env_type);
 
     let resolved_cidrs = if src.network_mode == "allowlist" {
         let entries = parse_allowlist_entries(&src.network_allowlist);
@@ -82,23 +83,18 @@ pub fn run_ephemeral(
         Vec::new()
     };
 
-    let clone_script = clone_environment_script_with_source(
-        &src.name,
-        &eph_name,
-        &ws_path,
-        &src.workspace_path,
-        "",
-        "",
-        0,
-        true,
-        &src.network_mode,
-        &src.network_allowlist,
-        &resolved_cidrs,
-        "",
-        "",
-        "",
+    let clone_script = build_clone_environment_script(&CloneScriptSpec {
+        source_name: &src.name,
+        new_name: &eph_name,
+        host_workspace_path: &ws_path,
+        source_workspace_path: &src.workspace_path,
+        quotas: ResourceQuotasSpec::default(),
+        should_start_after: true,
+        network_mode: &src.network_mode,
+        network_allowlist: &src.network_allowlist,
+        resolved_cidrs: &resolved_cidrs,
         is_vm,
-    );
+    });
 
     let clone_rc = run_script_with_task_lock(
         engine,
@@ -119,8 +115,14 @@ pub fn run_ephemeral(
     }
 
     let c_ws_path = container_workspace_path_for(&eph_name, is_vm);
-    let exec_args =
-        exec_incus_command_args_with_env(&eph_name, &parsed.exec_command, "", &c_ws_path, &[]);
+    let exec_args = build_exec_incus_command_args(&ExecCommandSpec {
+        environment_name: &eph_name,
+        command: &parsed.exec_command,
+        remote_env_path: "",
+        container_workspace_path: &c_ws_path,
+        extra_env: &[],
+        login_user: None,
+    });
     let cmd_rc = io.run_forwarded("incus", &exec_args);
 
     if cmd_rc == 0 || !parsed.keep_on_fail {

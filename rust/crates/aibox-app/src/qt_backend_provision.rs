@@ -7,23 +7,24 @@ use cxx_qt_lib::QString;
 use aibox_core::display::host_uid;
 use aibox_core::incus::list::environment_by_name;
 use aibox_core::network::acl::build_allowlist_refresh_if_needed;
-use aibox_core::network::allowlist::{
-    extract_allowlist_hostnames, parse_allowlist_entries, SystemResolver,
-};
-use aibox_core::provision::clone::prepare_clone_environment;
-use aibox_core::provision::create::prepare_create_environment;
+use aibox_core::network::allowlist::SystemResolver;
+use aibox_core::provision::clone::{prepare_clone_environment, CloneEnvironmentRequest};
+use aibox_core::provision::create::{prepare_create_environment, CreateEnvironmentRequest};
 use aibox_core::provision::lifecycle::{
-    ai_exec_command_text_for_user, prepare_toggle_start_stop_with_session_and_stop,
-    set_environment_template_script,
+    format_ai_exec_command, prepare_set_environment_template, prepare_toggle_start_stop,
+    ToggleStartStopRequest,
 };
 use aibox_core::provision::resources::{
-    download_os_image_script, prepare_prefetch_os_image, remove_os_image_script,
-    validate_and_prepare_update_resources,
+    is_os_image_cached_on_disk, prepare_download_os_image, prepare_prefetch_os_image,
+    prepare_remove_os_image, prepare_update_resources, UpdateResourcesRequest,
 };
 use aibox_core::provision::user::NewUserSpec;
+use aibox_core::provision::{
+    has_resolvable_allowlist_hostnames, is_vm_environment_type, ResourceQuotasSpec,
+};
 use aibox_core::snapshot::auto::decide_auto_snapshot;
 use aibox_core::task::lock::is_task_lock_active;
-use aibox_core::util::paths::{cache_base_path, CONTAINER_WORKSPACE_PATH};
+use aibox_core::util::paths::CONTAINER_WORKSPACE_PATH;
 use aibox_core::util::time::{now_compact_stamp, now_epoch_secs};
 
 use crate::qt_backend::{find_executable, qobject};
@@ -51,38 +52,50 @@ impl qobject::Backend {
             .engine
             .environments
             .iter()
-            .map(|e| e.name.clone())
+            .map(|environment| environment.name.clone())
             .collect();
         let new_user = if create_user {
             Some(NewUserSpec {
                 name: login_user.to_string(),
-                sudo: user_sudo,
+                has_sudo: user_sudo,
                 preferred_uid: host_uid(),
             })
         } else {
             None
         };
-        let plan = match prepare_create_environment(
-            *self.busy(),
-            &name.to_string(),
-            &existing_names,
-            &os_id.to_string(),
-            &self.engine.config.os_catalog,
-            &preset.to_string(),
-            &self.engine.config.default_preset_id,
-            &self.engine.config.presets,
-            &disk_gib.to_string(),
-            &ram_gib.to_string(),
-            cpu_cores,
-            &process_limit.to_string(),
-            &io_limit.to_string(),
-            &swap_limit.to_string(),
-            &workspace_parent.to_string(),
-            &self.engine.config.workspace_base,
-            &self.engine.config.os_storage_path,
-            new_user.as_ref(),
-        ) {
-            Ok(p) => p,
+        let raw_name = name.to_string();
+        let os_id_text = os_id.to_string();
+        let preset_text = preset.to_string();
+        let disk_quota_spec = disk_gib.to_string();
+        let ram_limit_spec = ram_gib.to_string();
+        let process_limit_text = process_limit.to_string();
+        let io_limit_text = io_limit.to_string();
+        let swap_limit_text = swap_limit.to_string();
+        let workspace_parent_text = workspace_parent.to_string();
+
+        let plan = match prepare_create_environment(&CreateEnvironmentRequest {
+            is_busy: *self.busy(),
+            raw_name: &raw_name,
+            existing_names: &existing_names,
+            os_id: &os_id_text,
+            os_catalog: &self.engine.config.os_catalog,
+            preset_id: &preset_text,
+            default_preset_id: &self.engine.config.default_preset_id,
+            presets: &self.engine.config.presets,
+            quotas: ResourceQuotasSpec {
+                cpu_cores,
+                ram_limit_spec: &ram_limit_spec,
+                disk_quota_spec: &disk_quota_spec,
+                process_limit: &process_limit_text,
+                io_limit: &io_limit_text,
+                swap_limit: &swap_limit_text,
+            },
+            workspace_parent: &workspace_parent_text,
+            workspace_base: &self.engine.config.workspace_base,
+            os_storage_path: &self.engine.config.os_storage_path,
+            new_user: new_user.as_ref(),
+        }) {
+            Ok(plan) => plan,
             Err(err) => {
                 self.as_mut().set_error_message(&err.to_string());
                 return;
@@ -127,71 +140,73 @@ impl qobject::Backend {
         swap_limit: &QString,
         workspace_parent: &QString,
     ) {
-        let busy_now = *self.busy();
-        let src_s = source_name.to_string();
-        let src_env = environment_by_name(&self.engine.environments, &src_s);
-        let src_exists = src_env.is_some();
-        let src_net_mode = src_env
+        let is_busy = *self.busy();
+        let source_name_text = source_name.to_string();
+        let source_environment = environment_by_name(&self.engine.environments, &source_name_text);
+        let does_source_exist = source_environment.is_some();
+        let source_network_mode = source_environment
             .as_ref()
-            .map(|e| e.network_mode.clone())
+            .map(|environment| environment.network_mode.clone())
             .unwrap_or_default();
-        let src_net_allowlist = src_env
+        let source_network_allowlist = source_environment
             .as_ref()
-            .map(|e| e.network_allowlist.clone())
+            .map(|environment| environment.network_allowlist.clone())
             .unwrap_or_default();
-        let src_env_type = src_env
+        let source_environment_type = source_environment
             .as_ref()
-            .map(|e| e.env_type.clone())
+            .map(|environment| environment.env_type.clone())
             .unwrap_or_default();
-        let src_ws_path = src_env
+        let source_workspace_path = source_environment
             .as_ref()
-            .map(|e| e.workspace_path.clone())
+            .map(|environment| environment.workspace_path.clone())
             .unwrap_or_default();
         let existing_names: Vec<String> = self
             .engine
             .environments
             .iter()
-            .map(|e| e.name.clone())
+            .map(|environment| environment.name.clone())
             .collect();
-        let new_name_s = new_name.to_string();
-        let disk_s = disk_gib.to_string();
-        let ram_s = ram_gib.to_string();
-        let process_s = process_limit.to_string();
-        let io_s = io_limit.to_string();
-        let swap_s = swap_limit.to_string();
-        let ws_parent_s = workspace_parent.to_string();
-        let ws_base = self.engine.config.workspace_base.clone();
+        let raw_new_name = new_name.to_string();
+        let disk_quota_spec = disk_gib.to_string();
+        let ram_limit_spec = ram_gib.to_string();
+        let process_limit_text = process_limit.to_string();
+        let io_limit_text = io_limit.to_string();
+        let swap_limit_text = swap_limit.to_string();
+        let workspace_parent_text = workspace_parent.to_string();
+        let workspace_base = self.engine.config.workspace_base.clone();
 
-        let needs_dns = !busy_now
+        let needs_dns_resolution = !is_busy
             && !self.demo_mode
-            && src_exists
-            && src_net_mode.trim().eq_ignore_ascii_case("allowlist")
-            && !extract_allowlist_hostnames(&parse_allowlist_entries(&src_net_allowlist))
-                .is_empty();
+            && does_source_exist
+            && has_resolvable_allowlist_hostnames(&source_network_mode, &source_network_allowlist);
 
-        if !needs_dns {
+        if !needs_dns_resolution {
             let plan = match prepare_clone_environment(
-                busy_now,
-                &src_s,
-                src_exists,
-                &src_net_mode,
-                &src_net_allowlist,
-                &src_env_type,
-                &src_ws_path,
-                &new_name_s,
-                &existing_names,
-                &disk_s,
-                &ram_s,
-                cpu_cores,
-                start_after,
-                &process_s,
-                &io_s,
-                &swap_s,
-                &ws_parent_s,
-                &ws_base,
+                &CloneEnvironmentRequest {
+                    is_busy,
+                    source_name: &source_name_text,
+                    does_source_exist,
+                    source_network_mode: &source_network_mode,
+                    source_network_allowlist: &source_network_allowlist,
+                    source_environment_type: &source_environment_type,
+                    source_workspace_path: &source_workspace_path,
+                    raw_new_name: &raw_new_name,
+                    existing_names: &existing_names,
+                    quotas: ResourceQuotasSpec {
+                        cpu_cores,
+                        ram_limit_spec: &ram_limit_spec,
+                        disk_quota_spec: &disk_quota_spec,
+                        process_limit: &process_limit_text,
+                        io_limit: &io_limit_text,
+                        swap_limit: &swap_limit_text,
+                    },
+                    should_start_after: start_after,
+                    workspace_parent: &workspace_parent_text,
+                    workspace_base: &workspace_base,
+                },
                 &NoopResolver,
             ) {
-                Ok(p) => p,
+                Ok(plan) => plan,
                 Err(err) => {
                     self.as_mut().set_error_message(&err.to_string());
                     return;
@@ -205,45 +220,49 @@ impl qobject::Backend {
 
         self.as_mut()
             .set_busy(true, "Resolving network allowlist...");
-        let preflight_gen = self
+        let preflight_generation = self
             .preflight_generation
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
             .wrapping_add(1);
         let qt_thread = self.qt_thread();
         std::thread::spawn(move || {
             let resolver = SystemResolver;
-            let res = prepare_clone_environment(
-                false,
-                &src_s,
-                src_exists,
-                &src_net_mode,
-                &src_net_allowlist,
-                &src_env_type,
-                &src_ws_path,
-                &new_name_s,
-                &existing_names,
-                &disk_s,
-                &ram_s,
-                cpu_cores,
-                start_after,
-                &process_s,
-                &io_s,
-                &swap_s,
-                &ws_parent_s,
-                &ws_base,
+            let plan_result = prepare_clone_environment(
+                &CloneEnvironmentRequest {
+                    is_busy: false,
+                    source_name: &source_name_text,
+                    does_source_exist,
+                    source_network_mode: &source_network_mode,
+                    source_network_allowlist: &source_network_allowlist,
+                    source_environment_type: &source_environment_type,
+                    source_workspace_path: &source_workspace_path,
+                    raw_new_name: &raw_new_name,
+                    existing_names: &existing_names,
+                    quotas: ResourceQuotasSpec {
+                        cpu_cores,
+                        ram_limit_spec: &ram_limit_spec,
+                        disk_quota_spec: &disk_quota_spec,
+                        process_limit: &process_limit_text,
+                        io_limit: &io_limit_text,
+                        swap_limit: &swap_limit_text,
+                    },
+                    should_start_after: start_after,
+                    workspace_parent: &workspace_parent_text,
+                    workspace_base: &workspace_base,
+                },
                 &resolver,
             );
             let _ = qt_thread.queue(move |mut backend| {
                 if backend
                     .preflight_generation
                     .load(std::sync::atomic::Ordering::Acquire)
-                    != preflight_gen
+                    != preflight_generation
                     || !*backend.busy()
                 {
                     return;
                 }
                 backend.as_mut().set_busy(false, "");
-                match res {
+                match plan_result {
                     Ok(plan) => {
                         backend.as_mut().run_shell_task(
                             &plan.title,
@@ -261,35 +280,36 @@ impl qobject::Backend {
     }
 
     pub fn toggle_start_stop(mut self: Pin<&mut Self>, name: &QString) {
-        let name_s = name.to_string();
-        if name_s.is_empty() || *self.busy() {
+        let environment_name = name.to_string();
+        if environment_name.is_empty() || *self.busy() {
             return;
         }
-        let Some(env) = environment_by_name(&self.engine.environments, &name_s) else {
+        let Some(environment) = environment_by_name(&self.engine.environments, &environment_name)
+        else {
             return;
         };
-        if env.is_template {
+        if environment.is_template {
             self.as_mut().set_error_message(
                 "Cannot start or stop a template. Clone it to a new environment first.",
             );
             return;
         }
 
-        let auto_snap = if env.running {
+        let auto_snapshot_snippet = if environment.running {
             String::new()
         } else {
-            let ws_path = if env.workspace_path.is_empty() {
-                self.workspace_path_for(&name_s)
+            let workspace_path = if environment.workspace_path.is_empty() {
+                self.workspace_path_for(&environment_name)
             } else {
-                env.workspace_path.clone()
+                environment.workspace_path.clone()
             };
             decide_auto_snapshot(
-                &name_s,
-                env.is_template,
-                env.auto_snapshot_enabled,
-                &env.snapshots,
-                &ws_path,
-                env.workspace_snapshot_enabled,
+                &environment_name,
+                environment.is_template,
+                environment.auto_snapshot_enabled,
+                &environment.snapshots,
+                &workspace_path,
+                environment.workspace_snapshot_enabled,
                 self.engine.config.auto_snapshot_keep,
                 None,
                 now_epoch_secs(),
@@ -297,102 +317,106 @@ impl qobject::Backend {
             )
             .unwrap_or_default()
         };
-        let session_script = if env.running {
+        let session_bridge_script = if environment.running {
             String::new()
         } else {
-            self.session_bridge_script_for_env(&name_s)
+            self.session_bridge_script_for_env(&environment_name)
         };
-        let dbus_stop = if env.running {
-            self.dbus_stop_script_for_env(&name_s)
+        let session_teardown_script = if environment.running {
+            self.dbus_stop_script_for_env(&environment_name)
         } else {
             String::new()
         };
 
-        let needs_dns = !self.demo_mode
-            && !env.is_template
-            && !env.running
-            && env.network_mode.trim().eq_ignore_ascii_case("allowlist")
-            && !extract_allowlist_hostnames(&parse_allowlist_entries(&env.network_allowlist))
-                .is_empty();
+        let needs_dns_resolution = !self.demo_mode
+            && !environment.is_template
+            && !environment.running
+            && has_resolvable_allowlist_hostnames(
+                &environment.network_mode,
+                &environment.network_allowlist,
+            );
 
-        if !needs_dns {
-            let allow_refresh = if !env.is_template && !env.running {
+        if !needs_dns_resolution {
+            let allowlist_refresh_snippet = if !environment.is_template && !environment.running {
                 build_allowlist_refresh_if_needed(
-                    &name_s,
-                    &env.network_mode,
-                    &env.network_allowlist,
-                    env.egress_recording,
+                    &environment_name,
+                    &environment.network_mode,
+                    &environment.network_allowlist,
+                    environment.egress_recording,
                     &NoopResolver,
                 )
             } else {
                 String::new()
             };
 
-            let plan = match prepare_toggle_start_stop_with_session_and_stop(
-                &name_s,
-                env.is_template,
-                env.running,
-                &auto_snap,
-                &allow_refresh,
-                &session_script,
-                &dbus_stop,
-            ) {
-                Ok(p) => p,
+            let plan = match prepare_toggle_start_stop(&ToggleStartStopRequest {
+                environment_name: &environment_name,
+                is_template: environment.is_template,
+                is_running: environment.running,
+                auto_snapshot_snippet: &auto_snapshot_snippet,
+                allowlist_refresh_snippet: &allowlist_refresh_snippet,
+                session_bridge_script: &session_bridge_script,
+                session_teardown_script: &session_teardown_script,
+            }) {
+                Ok(plan) => plan,
                 Err(err) => {
                     self.as_mut().set_error_message(&err.to_string());
                     return;
                 }
             };
             self.as_mut()
-                .run_shell_task(&plan.title, &plan.script, "", &name_s);
+                .run_shell_task(&plan.title, &plan.script, "", &environment_name);
             return;
         }
 
-        let net_mode = env.network_mode.clone();
-        let net_allowlist = env.network_allowlist.clone();
-        let egress_recording = env.egress_recording;
-        let is_template = env.is_template;
-        let running = env.running;
+        let network_mode = environment.network_mode.clone();
+        let network_allowlist = environment.network_allowlist.clone();
+        let egress_recording = environment.egress_recording;
+        let is_template = environment.is_template;
+        let is_running = environment.running;
         self.as_mut()
             .set_busy(true, "Resolving network allowlist...");
-        let preflight_gen = self
+        let preflight_generation = self
             .preflight_generation
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
             .wrapping_add(1);
         let qt_thread = self.qt_thread();
         std::thread::spawn(move || {
             let resolver = SystemResolver;
-            let allow_refresh = build_allowlist_refresh_if_needed(
-                &name_s,
-                &net_mode,
-                &net_allowlist,
+            let allowlist_refresh_snippet = build_allowlist_refresh_if_needed(
+                &environment_name,
+                &network_mode,
+                &network_allowlist,
                 egress_recording,
                 &resolver,
             );
-            let res = prepare_toggle_start_stop_with_session_and_stop(
-                &name_s,
+            let plan_result = prepare_toggle_start_stop(&ToggleStartStopRequest {
+                environment_name: &environment_name,
                 is_template,
-                running,
-                &auto_snap,
-                &allow_refresh,
-                &session_script,
-                &dbus_stop,
-            );
+                is_running,
+                auto_snapshot_snippet: &auto_snapshot_snippet,
+                allowlist_refresh_snippet: &allowlist_refresh_snippet,
+                session_bridge_script: &session_bridge_script,
+                session_teardown_script: &session_teardown_script,
+            });
             let _ = qt_thread.queue(move |mut backend| {
                 if backend
                     .preflight_generation
                     .load(std::sync::atomic::Ordering::Acquire)
-                    != preflight_gen
+                    != preflight_generation
                     || !*backend.busy()
                 {
                     return;
                 }
                 backend.as_mut().set_busy(false, "");
-                match res {
+                match plan_result {
                     Ok(plan) => {
-                        backend
-                            .as_mut()
-                            .run_shell_task(&plan.title, &plan.script, "", &name_s);
+                        backend.as_mut().run_shell_task(
+                            &plan.title,
+                            &plan.script,
+                            "",
+                            &environment_name,
+                        );
                     }
                     Err(err) => {
                         backend.as_mut().set_error_message(&err.to_string());
@@ -403,23 +427,25 @@ impl qobject::Backend {
     }
 
     pub fn set_environment_template(mut self: Pin<&mut Self>, name: &QString, is_template: bool) {
-        let name_s = name.to_string();
-        if name_s.is_empty() || *self.busy() {
+        let environment_name = name.to_string();
+        if environment_name.is_empty() || *self.busy() {
             return;
         }
-        let is_running =
-            environment_by_name(&self.engine.environments, &name_s).is_some_and(|e| e.running);
-        let plan = set_environment_template_script(&name_s, is_running, is_template);
-        let script = if is_template && is_running {
-            aibox_core::display::combine_scripts(&[
-                self.dbus_stop_script_for_env(&name_s),
-                plan.script,
-            ])
+        let is_running = environment_by_name(&self.engine.environments, &environment_name)
+            .is_some_and(|environment| environment.running);
+        let session_teardown_script = if is_template && is_running {
+            self.dbus_stop_script_for_env(&environment_name)
         } else {
-            plan.script
+            String::new()
         };
+        let plan = prepare_set_environment_template(
+            &environment_name,
+            is_running,
+            is_template,
+            &session_teardown_script,
+        );
         self.as_mut()
-            .run_shell_task(&plan.title, &script, "", &name_s);
+            .run_shell_task(&plan.title, &plan.script, "", &environment_name);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -433,52 +459,65 @@ impl qobject::Backend {
         io_limit: &QString,
         swap_limit: &QString,
     ) -> QString {
-        let name_s = name.to_string();
-        let env = environment_by_name(&self.engine.environments, &name_s);
-        let plan = match validate_and_prepare_update_resources(
-            &name_s,
-            *self.busy(),
-            cpu_cores,
-            &ram_gib.to_string(),
-            &disk_gib.to_string(),
-            &process_limit.to_string(),
-            &io_limit.to_string(),
-            &swap_limit.to_string(),
-            env.is_some(),
-            env.as_ref().map_or(0, |e| e.disk_usage_bytes),
-            env.as_ref().map(|e| e.disk_usage.as_str()).unwrap_or(""),
-            env.as_ref()
-                .is_some_and(|e| aibox_core::provision::is_vm_env_type(&e.env_type)),
-        ) {
-            Ok(p) => p,
+        let environment_name = name.to_string();
+        let environment = environment_by_name(&self.engine.environments, &environment_name);
+        let ram_limit_spec = ram_gib.to_string();
+        let disk_quota_spec = disk_gib.to_string();
+        let process_limit_text = process_limit.to_string();
+        let io_limit_text = io_limit.to_string();
+        let swap_limit_text = swap_limit.to_string();
+
+        let plan = match prepare_update_resources(&UpdateResourcesRequest {
+            environment_name: &environment_name,
+            is_busy: *self.busy(),
+            quotas: ResourceQuotasSpec {
+                cpu_cores,
+                ram_limit_spec: &ram_limit_spec,
+                disk_quota_spec: &disk_quota_spec,
+                process_limit: &process_limit_text,
+                io_limit: &io_limit_text,
+                swap_limit: &swap_limit_text,
+            },
+            has_existing_environment: environment.is_some(),
+            used_bytes: environment.as_ref().map_or(0, |item| item.disk_usage_bytes),
+            disk_usage_label: environment
+                .as_ref()
+                .map(|item| item.disk_usage.as_str())
+                .unwrap_or(""),
+            is_vm: environment
+                .as_ref()
+                .is_some_and(|item| is_vm_environment_type(&item.env_type)),
+        }) {
+            Ok(plan) => plan,
             Err(err) => return QString::from(err.to_string().as_str()),
         };
 
         self.as_mut()
-            .run_shell_task(&plan.title, &plan.script, "", &name_s);
+            .run_shell_task(&plan.title, &plan.script, "", &environment_name);
         QString::default()
     }
 
     pub fn download_os_image(mut self: Pin<&mut Self>, os_id: &QString) {
-        let os_s = os_id.to_string();
-        if os_s.is_empty() || *self.busy() {
+        let os_id_text = os_id.to_string();
+        if os_id_text.is_empty() || *self.busy() {
             return;
         }
-        if is_task_lock_active(Path::new(&self.engine.paths.state_dir), false).0 {
-            self.as_mut()
-                .set_error_message("Another AIBox task is currently running.");
-            return;
-        }
-        let Some(entry) = self.engine.config.os_entry_by_id(&os_s).cloned() else {
-            self.as_mut()
-                .set_error_message(&format!("Unknown OS catalog entry: {os_s}"));
-            return;
+        let is_task_locked = is_task_lock_active(Path::new(&self.engine.paths.state_dir), false).0;
+        let (entry_id, plan) = match prepare_download_os_image(
+            &os_id_text,
+            &self.engine.config.os_catalog,
+            &self.engine.config.os_storage_path,
+            is_task_locked,
+        ) {
+            Ok(result) => result,
+            Err(message) => {
+                self.as_mut().set_error_message(&message);
+                return;
+            }
         };
-        let cache_base = cache_base_path(&self.engine.config.os_storage_path, &entry.id);
-        let plan = download_os_image_script(&entry.id, &entry.alias, &cache_base);
         {
             let mut rust = self.as_mut().rust_mut();
-            rust.downloading_os_id = QString::from(entry.id.as_str());
+            rust.downloading_os_id = QString::from(entry_id.as_str());
         }
         self.as_mut().rebuild_os_catalog();
         self.as_mut()
@@ -486,12 +525,11 @@ impl qobject::Backend {
     }
 
     pub fn remove_os_image(mut self: Pin<&mut Self>, os_id: &QString) {
-        let os_s = os_id.to_string();
-        if os_s.is_empty() || *self.busy() {
+        let os_id_text = os_id.to_string();
+        if os_id_text.is_empty() || *self.busy() {
             return;
         }
-        let cache_base = cache_base_path(&self.engine.config.os_storage_path, &os_s);
-        let plan = remove_os_image_script(&os_s, &cache_base);
+        let plan = prepare_remove_os_image(&os_id_text, &self.engine.config.os_storage_path);
         self.as_mut()
             .run_shell_task(&plan.title, &plan.script, "", "");
     }
@@ -501,21 +539,20 @@ impl qobject::Backend {
         if self.demo_mode || find_executable("incus").is_none() {
             return;
         }
-        let os_s = os_id.to_string();
-        let cache_base = cache_base_path(&self.engine.config.os_storage_path, &os_s);
-        let already_cached = std::path::Path::new(&cache_base).exists()
-            && std::path::Path::new(&format!("{cache_base}.root")).exists();
+        let os_id_text = os_id.to_string();
+        let is_cached =
+            is_os_image_cached_on_disk(&self.engine.config.os_storage_path, &os_id_text);
         let Ok(Some(plan)) = prepare_prefetch_os_image(
-            &os_s,
+            &os_id_text,
             &self.engine.config.os_catalog,
             &self.engine.config.os_storage_path,
-            already_cached,
+            is_cached,
         ) else {
             return;
         };
         let in_flight = std::sync::Arc::clone(&self.prefetch_in_flight);
         if let Ok(mut guard) = in_flight.lock() {
-            if !guard.insert(os_s.clone()) {
+            if !guard.insert(os_id_text.clone()) {
                 return;
             }
         }
@@ -526,26 +563,32 @@ impl qobject::Backend {
                 .stderr(std::process::Stdio::null())
                 .status();
             if let Ok(mut guard) = in_flight.lock() {
-                guard.remove(&os_s);
+                guard.remove(&os_id_text);
             }
         });
     }
 
     pub fn copy_ai_command(self: Pin<&mut Self>, name: &QString) {
-        let name_s = name.to_string();
-        if name_s.is_empty() {
+        let environment_name = name.to_string();
+        if environment_name.is_empty() {
             return;
         }
-        let env = environment_by_name(&self.engine.environments, &name_s);
-        let has_secrets = env.as_ref().is_some_and(|e| !e.secret_names.is_empty());
-        let ws_mount = env
+        let environment = environment_by_name(&self.engine.environments, &environment_name);
+        let has_secrets = environment
             .as_ref()
-            .map(|e| e.workspace_mount_path.as_str())
-            .filter(|s| !s.is_empty())
+            .is_some_and(|item| !item.secret_names.is_empty());
+        let workspace_mount_path = environment
+            .as_ref()
+            .map(|item| item.workspace_mount_path.as_str())
+            .filter(|path| !path.is_empty())
             .unwrap_or(CONTAINER_WORKSPACE_PATH);
-        let login_user = env.as_ref().and_then(|e| e.login_user());
-        let cmd =
-            ai_exec_command_text_for_user(&name_s, has_secrets, ws_mount, login_user.as_ref());
-        self.copy_text_with_status(&cmd, &format!("Copied command: {cmd}"));
+        let login_user = environment.as_ref().and_then(|item| item.login_user());
+        let command = format_ai_exec_command(
+            &environment_name,
+            has_secrets,
+            workspace_mount_path,
+            login_user.as_ref(),
+        );
+        self.copy_text_with_status(&command, &format!("Copied command: {command}"));
     }
 }

@@ -13,7 +13,7 @@ pub use inject::{
 pub use redact::{redact_secrets, redact_secrets_bytes, SecretRedactor, StreamingRedactor};
 pub use state::{EnvSecretRow, SecretsState};
 pub use store::{
-    default_secrets_store_path, environment_secrets_store_path, instance_secrets_dir_path,
+    default_secrets_store_path, environment_secrets_dir_path, environment_secrets_store_path,
     is_safe_environment_file_name, is_valid_secret_name, load_secret_name_list, load_secrets_store,
     parse_env_secret_names, save_secrets_store,
 };
@@ -234,7 +234,7 @@ mod tests {
 
         // Global visibility is independent from per-environment use.
         assert!(state
-            .set_global_secret_instance_visible("SHARED_KEY", false, false)
+            .set_global_secret_environment_visible("SHARED_KEY", false, false)
             .is_ok());
         assert!(!state.secrets_list()[0].visible_in_environments);
         state.reload_environment_secrets("alpha", &[], false);
@@ -255,7 +255,7 @@ mod tests {
         assert!(!state.secrets_list()[0].visible_in_environments);
 
         assert!(state
-            .set_global_secret_instance_visible("SHARED_KEY", true, false)
+            .set_global_secret_environment_visible("SHARED_KEY", true, false)
             .is_ok());
         state.reload_environment_secrets("alpha", &[], false);
         assert_eq!(state.environment_secrets.len(), 2);
@@ -322,7 +322,7 @@ mod tests {
             1
         );
         state
-            .set_global_secret_instance_visible("ANTHROPIC_API_KEY", false, true)
+            .set_global_secret_environment_visible("ANTHROPIC_API_KEY", false, true)
             .unwrap();
         assert!(state
             .resolve_environment_secrets("flutter-pos", &[], true)

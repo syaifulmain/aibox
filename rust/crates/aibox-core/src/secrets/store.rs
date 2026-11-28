@@ -60,7 +60,7 @@ pub fn is_safe_environment_file_name(name: &str) -> bool {
 }
 
 /// Returns the `secrets.d` directory next to `secrets_path`, or empty if `secrets_path` is blank.
-pub fn instance_secrets_dir_path(secrets_path: &str) -> String {
+pub fn environment_secrets_dir_path(secrets_path: &str) -> String {
     let trimmed = secrets_path.trim();
     if trimmed.is_empty() {
         return String::new();
@@ -83,7 +83,7 @@ pub fn instance_secrets_dir_path(secrets_path: &str) -> String {
 /// Returns the per-environment secrets store path (`<secrets.d>/<env>.json`), or empty if invalid.
 pub fn environment_secrets_store_path(secrets_path: &str, env_name: &str) -> String {
     let clean_name = env_name.trim();
-    let dir_path = instance_secrets_dir_path(secrets_path);
+    let dir_path = environment_secrets_dir_path(secrets_path);
     if dir_path.is_empty() || !is_safe_environment_file_name(clean_name) {
         return String::new();
     }
@@ -123,7 +123,7 @@ pub fn parse_env_secret_names(raw_csv: &str) -> Vec<String> {
 pub(crate) struct SecretsDocument {
     pub pairs: Vec<(String, String)>,
     pub disabled: Vec<String>,
-    pub hidden_in_instances: Vec<String>,
+    pub hidden_in_environments: Vec<String>,
 }
 
 fn extract_name_list(doc: &Value, key: &str) -> Vec<String> {
@@ -152,27 +152,27 @@ fn read_and_parse_secrets_file(
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)
         .map_err(|e| IoError::new("read", path, e))?;
-    let parse_res: Result<Value, _> = serde_json::from_slice(&bytes);
+    let parse_result: Result<Value, _> = serde_json::from_slice(&bytes);
     zeroize_bytes(&mut bytes);
-    let doc = parse_res.map_err(|source| SecretsError::Parse {
+    let document = parse_result.map_err(|source| SecretsError::Parse {
         path: path.to_path_buf(),
         source,
     })?;
 
-    let disabled = extract_name_list(&doc, "disabled");
-    let hidden_in_instances = extract_name_list(&doc, "hiddenInInstances");
+    let disabled = extract_name_list(&document, "disabled");
+    let hidden_in_environments = extract_name_list(&document, "hiddenInInstances");
 
-    let arr = if let Some(obj) = doc.as_object() {
+    let arr = if let Some(obj) = document.as_object() {
         obj.get("secrets").and_then(|v| v.as_array())
     } else {
-        doc.as_array()
+        document.as_array()
     };
 
     let mut pairs = Vec::new();
     if let Some(arr) = arr {
         let mut seen = HashSet::new();
-        for val in arr {
-            let Some(obj) = val.as_object() else {
+        for value in arr {
+            let Some(obj) = value.as_object() else {
                 continue;
             };
             let name = obj
@@ -180,7 +180,7 @@ fn read_and_parse_secrets_file(
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
-            let secret_val = obj
+            let secret_value = obj
                 .get("value")
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
@@ -188,14 +188,14 @@ fn read_and_parse_secrets_file(
             if !is_valid_secret_name(&name) || !seen.insert(name.clone()) {
                 continue;
             }
-            pairs.push((name, secret_val));
+            pairs.push((name, secret_value));
         }
     }
 
     Ok(SecretsDocument {
         pairs,
         disabled,
-        hidden_in_instances,
+        hidden_in_environments,
     })
 }
 
@@ -273,7 +273,7 @@ pub fn save_secrets_store(
     file_path: &str,
     secrets: &[(String, String)],
     disabled_names: &[String],
-    hidden_in_instances: &[String],
+    hidden_in_environments: &[String],
 ) -> Result<(), SecretsError> {
     let clean = clean_path(file_path.trim());
     if clean.is_empty() {
@@ -333,9 +333,9 @@ pub fn save_secrets_store(
 
     let hidden_arr: Vec<Value> = {
         let mut out = Vec::new();
-        let mut h_seen = HashSet::new();
-        for name in hidden_in_instances {
-            if is_valid_secret_name(name) && h_seen.insert(name.clone()) {
+        let mut hidden_seen = HashSet::new();
+        for name in hidden_in_environments {
+            if is_valid_secret_name(name) && hidden_seen.insert(name.clone()) {
                 out.push(Value::String(name.clone()));
             }
         }
@@ -346,9 +346,9 @@ pub fn save_secrets_store(
     }
 
     let mut payload = to_json_indented(&root).map_err(SecretsError::Serialize)?;
-    let write_res = atomic_write_with_mode(Path::new(&clean), payload.as_bytes(), Some(0o600));
+    let write_result = atomic_write_with_mode(Path::new(&clean), payload.as_bytes(), Some(0o600));
     zeroize_string(&mut payload);
-    write_res?;
+    write_result?;
 
     Ok(())
 }

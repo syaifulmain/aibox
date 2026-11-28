@@ -5,6 +5,7 @@ use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
 use aibox_core::process::{CommandRunner, SystemRunner};
+use aibox_core::util::paths::find_executable;
 
 use cxx_qt::{CxxQtType, Initialize, Threading};
 use cxx_qt_lib::QString;
@@ -449,17 +450,6 @@ fn default_theme_dir(override_dir: &str) -> String {
     }
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
     format!("{home}/.local/state/omarchy/current")
-}
-
-fn find_executable(name: &str) -> Option<String> {
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
-        let candidate = dir.join(name);
-        if candidate.is_file() {
-            return Some(candidate.to_string_lossy().into_owned());
-        }
-    }
-    None
 }
 
 fn theme_watch_dirs_for(directory: &Path, watch_hypr: bool) -> Vec<PathBuf> {
