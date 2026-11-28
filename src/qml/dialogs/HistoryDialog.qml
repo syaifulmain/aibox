@@ -10,7 +10,7 @@ ModalDialog {
     zOrder: 85
     clipCard: true
     size: "lg"
-    cardHeight: Math.min(parent.height - Style.modalGutter, 620)
+    cardHeight: Math.min(parent.height - Style.modalGutter, Style.modalHeightCompact)
     contentSpacing: Style.padCard
     onDismissed: app.historyVisible = false
 

@@ -10,7 +10,7 @@ ModalDialog {
     open: app.staleReportVisible
     zOrder: 28
     size: "lg"
-    cardHeight: Math.min(parent.height - Style.modalGutter, 640)
+    cardHeight: Math.min(parent.height - Style.modalGutter, Style.modalHeightStale)
     onDismissed: {
         app.staleConfirmAction = ""
         app.staleReportVisible = false
@@ -101,10 +101,10 @@ ModalDialog {
 
                 CheckRow {
                     visible: app.staleConfirmAction === "wipe" || app.staleConfirmAction === "export-wipe"
-                    checked: app.staleConfirmDeleteWs
+                    checked: app.shouldDeleteWorkspaceOnStaleWipe
                     rowHeight: Style.controlHeightCompact
                     text: qsTr("Also delete host %1 files & snapshots").arg(backend.containerWorkspacePath)
-                    onToggled: app.staleConfirmDeleteWs = !app.staleConfirmDeleteWs
+                    onToggled: app.shouldDeleteWorkspaceOnStaleWipe = !app.shouldDeleteWorkspaceOnStaleWipe
                 }
 
                 Item { Layout.fillWidth: true }
@@ -136,7 +136,7 @@ ModalDialog {
                             const err = backend.exportAndWipeEnvironment(
                                 app.staleConfirmTarget,
                                 true,
-                                app.staleConfirmDeleteWs)
+                                app.shouldDeleteWorkspaceOnStaleWipe)
                             if (err.length > 0) {
                                 app.staleActionError = err
                             } else {
@@ -144,7 +144,7 @@ ModalDialog {
                                 app.staleReportVisible = false
                             }
                         } else if (app.staleConfirmAction === "wipe") {
-                            backend.wipeEnvironment(app.staleConfirmTarget, app.staleConfirmDeleteWs)
+                            backend.wipeEnvironment(app.staleConfirmTarget, app.shouldDeleteWorkspaceOnStaleWipe)
                             app.staleConfirmAction = ""
                             app.staleReportVisible = false
                         } else if (app.staleConfirmAction === "delete-orphan") {
@@ -272,7 +272,7 @@ ModalDialog {
                                 app.staleConfirmAction = "export-wipe"
                                 app.staleConfirmTarget = modelData.name || ""
                                 app.staleConfirmKind = ""
-                                app.staleConfirmDeleteWs = true
+                                app.shouldDeleteWorkspaceOnStaleWipe = true
                                 app.staleConfirmTitle = qsTr("Export & Wipe '%1'?").arg(modelData.name || "")
                                 app.staleConfirmDetail = qsTr("Exports an instance & workspace backup archive to %1 first. Wipe proceeds ONLY if export succeeds and the archive size is > 0 bytes. Footprint: %2.")
                                                              .arg(backend.backupsDirPath)
@@ -289,7 +289,7 @@ ModalDialog {
                                 app.staleConfirmAction = "wipe"
                                 app.staleConfirmTarget = modelData.name || ""
                                 app.staleConfirmKind = ""
-                                app.staleConfirmDeleteWs = true
+                                app.shouldDeleteWorkspaceOnStaleWipe = true
                                 app.staleConfirmTitle = qsTr("Wipe environment '%1' without export?").arg(modelData.name || "")
                                 app.staleConfirmDetail = qsTr("Permanently destroys the container/VM and its snapshots (%1 disk, %2 snapshots, %3 workspace).")
                                                              .arg(modelData.diskUsageDisplay || "0 KB")

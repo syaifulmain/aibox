@@ -10,7 +10,7 @@ ModalDialog {
     readonly property var diffSummary: backend.diffSummary
     open: app.changeReviewVisible
     size: "lg"
-    cardHeight: Math.min(parent.height - Style.modalGutter, 680)
+    cardHeight: Math.min(parent.height - Style.modalGutter, Style.modalHeightDiff)
     onDismissed: app.changeReviewVisible = false
 
     ModalHeader {
@@ -23,8 +23,8 @@ ModalDialog {
         }
         ActionButton {
             label: qsTr("Refresh")
-            disabled: backend.diffLoading || app.diffSnapName.length === 0
-            onClicked: backend.loadWorkspaceDiff(changeReviewDialogRoot.env.name || "", app.diffSnapName)
+            disabled: backend.diffLoading || app.diffSnapshotName.length === 0
+            onClicked: backend.loadWorkspaceDiff(changeReviewDialogRoot.env.name || "", app.diffSnapshotName)
         }
     }
 
@@ -55,9 +55,9 @@ ModalDialog {
                         required property string modelData
                         compact: true
                         label: modelData
-                        variant: app.diffSnapName === modelData ? "accent" : ""
+                        variant: app.diffSnapshotName === modelData ? "accent" : ""
                         onClicked: {
-                            app.diffSnapName = modelData
+                            app.diffSnapshotName = modelData
                             app.diffSelectedPath = ""
                             app.diffSelectedStatus = ""
                             app.diffSelectedType = ""
@@ -94,8 +94,8 @@ ModalDialog {
                 } else {
                     app.diffActionError = ""
                     app.diffEditExcludes = false
-                    if (app.diffSnapName.length > 0)
-                        backend.loadWorkspaceDiff(changeReviewDialogRoot.env.name || "", app.diffSnapName)
+                    if (app.diffSnapshotName.length > 0)
+                        backend.loadWorkspaceDiff(changeReviewDialogRoot.env.name || "", app.diffSnapshotName)
                 }
             }
         }
@@ -107,21 +107,21 @@ ModalDialog {
         spacing: Style.padCard
 
         Text {
-            visible: app.diffSnapName.length === 0
+            visible: app.diffSnapshotName.length === 0
             text: qsTr("No workspace Btrfs snapshots exist for this environment yet.")
             color: theme.textMuted
             font.family: Style.fontSans
             font.pixelSize: Style.fontBody
         }
         Text {
-            visible: app.diffSnapName.length > 0 && backend.diffLoading
-            text: qsTr("Scanning workspace changes against '%1'...").arg(app.diffSnapName)
+            visible: app.diffSnapshotName.length > 0 && backend.diffLoading
+            text: qsTr("Scanning workspace changes against '%1'...").arg(app.diffSnapshotName)
             color: theme.accentText
             font.family: Style.fontSans
             font.pixelSize: Style.fontBody
         }
         Text {
-            visible: app.diffSnapName.length > 0 && !backend.diffLoading && !(changeReviewDialogRoot.diffSummary.error && changeReviewDialogRoot.diffSummary.error.length > 0)
+            visible: app.diffSnapshotName.length > 0 && !backend.diffLoading && !(changeReviewDialogRoot.diffSummary.error && changeReviewDialogRoot.diffSummary.error.length > 0)
             text: qsTr("+%1 Added   ~%2 Modified   -%3 Deleted   (%4 total)")
                   .arg(changeReviewDialogRoot.diffSummary.addedCount || 0)
                   .arg(changeReviewDialogRoot.diffSummary.modifiedCount || 0)
@@ -133,7 +133,7 @@ ModalDialog {
         }
 
         TagBadge {
-            visible: app.diffSnapName.length > 0 && (changeReviewDialogRoot.diffSummary.truncated || false)
+            visible: app.diffSnapshotName.length > 0 && (changeReviewDialogRoot.diffSummary.truncated || false)
             text: qsTr("RESULTS TRUNCATED (5000 MAX)")
             tone: "warning"
             fillColor: theme.surfaceInput
@@ -149,10 +149,10 @@ ModalDialog {
     Text {
         Layout.fillWidth: true
         visible: app.diffActionError.length > 0
-                 || (app.diffSnapName.length > 0 && changeReviewDialogRoot.diffSummary.error && changeReviewDialogRoot.diffSummary.error.length > 0)
+                 || (app.diffSnapshotName.length > 0 && changeReviewDialogRoot.diffSummary.error && changeReviewDialogRoot.diffSummary.error.length > 0)
         text: app.diffActionError.length > 0
               ? app.diffActionError
-              : (app.diffSnapName.length > 0 ? (changeReviewDialogRoot.diffSummary.error || "") : "")
+              : (app.diffSnapshotName.length > 0 ? (changeReviewDialogRoot.diffSummary.error || "") : "")
         color: theme.dangerText
         font.family: Style.fontSans
         font.pixelSize: Style.fontBody
@@ -176,8 +176,8 @@ ModalDialog {
 
             Text {
                 anchors.centerIn: parent
-                visible: !backend.diffLoading && diffListView.count === 0 && app.diffSnapName.length > 0
-                text: qsTr("No workspace changes since '%1'.").arg(app.diffSnapName)
+                visible: !backend.diffLoading && diffListView.count === 0 && app.diffSnapshotName.length > 0
+                text: qsTr("No workspace changes since '%1'.").arg(app.diffSnapshotName)
                 color: theme.textMuted
                 font.family: Style.fontSans
                 font.pixelSize: Style.fontBody
@@ -190,7 +190,7 @@ ModalDialog {
                 clip: true
                 reuseItems: true
                 spacing: Style.gapSm
-                model: app.diffSnapName.length > 0 ? backend.diffEntries : []
+                model: app.diffSnapshotName.length > 0 ? backend.diffEntries : []
 
                 delegate: Rectangle {
                     required property var modelData
@@ -241,7 +241,7 @@ ModalDialog {
                             app.diffSelectedStatus = modelData.status || ""
                             app.diffSelectedType = modelData.type || ""
                             app.diffActionError = ""
-                            backend.loadFileDiff(changeReviewDialogRoot.env.name || "", app.diffSnapName, app.diffSelectedPath, app.diffSelectedStatus)
+                            backend.loadFileDiff(changeReviewDialogRoot.env.name || "", app.diffSnapshotName, app.diffSelectedPath, app.diffSelectedStatus)
                         }
                     }
                 }
@@ -269,10 +269,10 @@ ModalDialog {
                     Text {
                         Layout.fillWidth: true
                         elide: Text.ElideMiddle
-                        text: app.diffSnapName.length > 0 && backend.selectedDiffInfo.length > 0
+                        text: app.diffSnapshotName.length > 0 && backend.selectedDiffInfo.length > 0
                               ? backend.selectedDiffInfo
                               : qsTr("Select a changed file to inspect its unified diff.")
-                        color: app.diffSnapName.length > 0 && backend.selectedDiffInfo.length > 0 ? theme.textPrimary : theme.textMuted
+                        color: app.diffSnapshotName.length > 0 && backend.selectedDiffInfo.length > 0 ? theme.textPrimary : theme.textMuted
                         font.family: Style.fontMono
                         font.pixelSize: Style.fontSmall
                     }
@@ -283,7 +283,7 @@ ModalDialog {
                         label: qsTr("Restore this file")
                         variant: "accent"
                         onClicked: {
-                            const err = backend.restoreSingleFile(changeReviewDialogRoot.env.name || "", app.diffSnapName, app.diffSelectedPath)
+                            const err = backend.restoreSingleFile(changeReviewDialogRoot.env.name || "", app.diffSnapshotName, app.diffSelectedPath)
                             if (err.length > 0) {
                                 app.diffActionError = err
                             } else {
@@ -313,12 +313,12 @@ ModalDialog {
                         readOnly: true
                         selectByMouse: true
                         wrapMode: TextEdit.NoWrap
-                        text: app.diffSnapName.length > 0 && backend.selectedDiffText.length > 0
+                        text: app.diffSnapshotName.length > 0 && backend.selectedDiffText.length > 0
                               ? backend.selectedDiffText
-                              : (app.diffSnapName.length > 0 && backend.selectedDiffInfo.length > 0 && app.diffSelectedPath.length > 0
+                              : (app.diffSnapshotName.length > 0 && backend.selectedDiffInfo.length > 0 && app.diffSelectedPath.length > 0
                                  ? backend.selectedDiffInfo
                                  : "")
-                        color: app.diffSnapName.length > 0 && backend.selectedDiffText.length > 0 ? theme.textPrimary : theme.textMuted
+                        color: app.diffSnapshotName.length > 0 && backend.selectedDiffText.length > 0 ? theme.textPrimary : theme.textMuted
                         font.family: Style.fontMono
                         font.pixelSize: Style.fontSmall
                         background: null

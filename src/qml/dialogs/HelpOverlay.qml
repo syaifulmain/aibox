@@ -9,7 +9,7 @@ ModalDialog {
     open: app.helpVisible
     size: "sm"
     clipCard: true
-    cardHeight: parent ? Math.min(parent.height - Style.modalGutter, 620) : 620
+    cardHeight: parent ? Math.min(parent.height - Style.modalGutter, Style.modalHeightCompact) : Style.modalHeightCompact
     contentSpacing: Style.gap
     onDismissed: app.helpVisible = false
 

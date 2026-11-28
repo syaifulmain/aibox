@@ -80,8 +80,8 @@ Card {
                         required property var modelData
                         readonly property string activeMode: root.env.networkMode || "online"
                         text: modelData.label
-                        selected: (modelData.id === "allowlist" && app.netAllowlistEditing)
-                                  || (!app.netAllowlistEditing && activeMode === modelData.id)
+                        selected: (modelData.id === "allowlist" && app.isEditingNetworkAllowlist)
+                                  || (!app.isEditingNetworkAllowlist && activeMode === modelData.id)
                         mono: false
                         textSize: Style.fontSmall
                         mediumWhenSelected: true
@@ -94,11 +94,11 @@ Card {
                         onClicked: {
                             const name = root.env.name || ""
                             if (modelData.id === "allowlist") {
-                                app.netAllowlistEditing = true
-                                if (app.netAllowlistDraft.length === 0)
-                                    app.netAllowlistDraft = root.env.networkAllowlist || ""
+                                app.isEditingNetworkAllowlist = true
+                                if (app.networkAllowlistDraft.length === 0)
+                                    app.networkAllowlistDraft = root.env.networkAllowlist || ""
                             } else {
-                                app.netAllowlistEditing = false
+                                app.isEditingNetworkAllowlist = false
                                 backend.setNetworkMode(name, modelData.id, "")
                             }
                         }
@@ -164,7 +164,7 @@ Card {
 
     // Row 3: Allowlist ACL editor
     RowLayout {
-        visible: app.netAllowlistEditing || root.env.networkMode === "allowlist"
+        visible: app.isEditingNetworkAllowlist || root.env.networkMode === "allowlist"
         Layout.fillWidth: true
         spacing: Style.gap
 
@@ -172,20 +172,20 @@ Card {
             id: allowlistInput
             Layout.fillWidth: true
             disabled: backend.busy || root.template
-            text: app.netAllowlistDraft
-            onTextChanged: app.netAllowlistDraft = text
+            text: app.networkAllowlistDraft
+            onTextChanged: app.networkAllowlistDraft = text
             placeholder: qsTr("Allowed domains or CIDRs (e.g. github.com, 1.1.1.1)")
             onAccepted: {
-                if (!backend.busy && !root.template && app.netAllowlistDraft.trim().length > 0)
-                    backend.setNetworkMode(root.env.name || "", "allowlist", app.netAllowlistDraft)
+                if (!backend.busy && !root.template && app.networkAllowlistDraft.trim().length > 0)
+                    backend.setNetworkMode(root.env.name || "", "allowlist", app.networkAllowlistDraft)
             }
         }
 
         ActionButton {
             label: qsTr("Apply ACL")
             variant: "primary"
-            disabled: backend.busy || app.netAllowlistDraft.trim().length === 0 || root.template
-            onClicked: backend.setNetworkMode(root.env.name || "", "allowlist", app.netAllowlistDraft)
+            disabled: backend.busy || app.networkAllowlistDraft.trim().length === 0 || root.template
+            onClicked: backend.setNetworkMode(root.env.name || "", "allowlist", app.networkAllowlistDraft)
         }
 
         ActionButton {

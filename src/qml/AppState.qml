@@ -20,7 +20,7 @@ ApplicationWindow {
 
     Behavior on color {
         enabled: !theme.reduceMotion
-        ColorAnimation { duration: theme.reduceMotion ? 0 : 150 }
+        ColorAnimation { duration: theme.reduceMotion ? 0 : Style.animationNormalMs }
     }
 
     Material.theme: theme.isDark ? Material.Dark : Material.Light
@@ -78,13 +78,13 @@ ApplicationWindow {
     property string cloneSourceName: ""
     property string cloneNewName: ""
     property string networkDraftEnvName: ""
-    property string netAllowlistDraft: ""
-    property bool netAllowlistEditing: false
+    property string networkAllowlistDraft: ""
+    property bool isEditingNetworkAllowlist: false
     property var diskChoiceDraft: []
     property var ramChoiceDraft: []
     property var swapChoiceDraft: []
     property var cpuChoiceDraft: []
-    property bool autoSnapEnabledDraft: backend.autoSnapshotEnabled
+    property bool isAutoSnapshotEnabledDraft: backend.autoSnapshotEnabled
     property bool watchdogEnabledDraft: backend.watchdogEnabled
     property bool watchdogAutoStopDraft: backend.watchdogAutoStop
     property int idleStopMinutesDraft: backend.idleStopMinutes
@@ -103,8 +103,8 @@ ApplicationWindow {
     property string staleConfirmKind: ""
     property string staleConfirmTitle: ""
     property string staleConfirmDetail: ""
-    property bool staleConfirmDeleteWs: true
-    property string newEnvProcLimit: backend.defaultProcessLimit
+    property bool shouldDeleteWorkspaceOnStaleWipe: true
+    property string newEnvProcessLimit: backend.defaultProcessLimit
     property string newEnvIoLimit: backend.defaultIoLimit
     property string newEnvSwap: "Off"
     property bool newEnvCreateUser: false
@@ -127,22 +127,22 @@ ApplicationWindow {
     property int editQuotaCpu: 4
     property string editQuotaRam: ""
     property string editQuotaDisk: ""
-    property string editQuotaProc: ""
+    property string editQuotaProcessLimit: ""
     property string editQuotaIo: ""
     property string editQuotaSwap: "Host"
     property bool backupsVisible: false
     property bool backupIncludeWorkspace: true
     property string backupError: ""
     property string importBackupFile: ""
-    property string importWsFile: ""
+    property string importWorkspaceFile: ""
     property string importNewName: ""
     property bool restoreDialogVisible: false
-    property string restoreSnapName: ""
+    property string restoreSnapshotName: ""
     property bool restoreHasSystem: true
     property bool restoreHasWorkspace: false
     property string restoreMode: "both"
     property bool changeReviewVisible: false
-    property string diffSnapName: ""
+    property string diffSnapshotName: ""
     property string diffSelectedPath: ""
     property string diffSelectedStatus: ""
     property string diffSelectedType: ""
@@ -160,7 +160,7 @@ ApplicationWindow {
 
     Timer {
         id: configNoticeTimer
-        interval: 5000
+        interval: Style.configNoticeDurationMs
         onTriggered: win.configNotice = ""
     }
 
@@ -185,7 +185,7 @@ ApplicationWindow {
         win.staleConfirmKind = ""
         win.staleConfirmTitle = ""
         win.staleConfirmDetail = ""
-        win.staleConfirmDeleteWs = true
+        win.shouldDeleteWorkspaceOnStaleWipe = true
         backend.refreshStaleReport()
         win.staleReportVisible = true
     }
@@ -220,13 +220,13 @@ ApplicationWindow {
                                                            : (env ? (env.name || "") : "")
         if (!env || !env.name || env.name !== envName || backend.busy)
             return
-        const cur = (env.secretNames || []).slice()
-        const idx = cur.indexOf(secretName)
-        if (idx >= 0)
-            cur.splice(idx, 1)
+        const secretNames = (env.secretNames || []).slice()
+        const existingIndex = secretNames.indexOf(secretName)
+        if (existingIndex >= 0)
+            secretNames.splice(existingIndex, 1)
         else
-            cur.push(secretName)
-        backend.setEnvironmentSecrets(env.name, cur)
+            secretNames.push(secretName)
+        backend.setEnvironmentSecrets(env.name, secretNames)
     }
 
     function toggleGlobalSecretVisibility(secretName) {
@@ -260,15 +260,15 @@ ApplicationWindow {
         win.secretFormError = err.length > 0 ? err : ""
     }
 
-    function openChangeReviewDialog(snapName) {
+    function openChangeReviewDialog(snapshotName) {
         const env = backend.selectedEnvironment
         if (!env || !env.name)
             return
-        const wsSnaps = env.workspaceSnapshots || []
-        let chosen = (snapName && snapName.length > 0) ? snapName : ""
-        if (chosen.length === 0 && wsSnaps.length > 0)
-            chosen = wsSnaps[wsSnaps.length - 1]
-        win.diffSnapName = chosen
+        const workspaceSnapshots = env.workspaceSnapshots || []
+        let chosenSnapshot = (snapshotName && snapshotName.length > 0) ? snapshotName : ""
+        if (chosenSnapshot.length === 0 && workspaceSnapshots.length > 0)
+            chosenSnapshot = workspaceSnapshots[workspaceSnapshots.length - 1]
+        win.diffSnapshotName = chosenSnapshot
         win.diffSelectedPath = ""
         win.diffSelectedStatus = ""
         win.diffSelectedType = ""
@@ -276,12 +276,12 @@ ApplicationWindow {
         win.diffExcludesDraft = (backend.diffExcludes || []).join(", ")
         win.diffActionError = ""
         win.changeReviewVisible = true
-        if (chosen.length > 0)
-            backend.loadWorkspaceDiff(env.name, chosen)
+        if (chosenSnapshot.length > 0)
+            backend.loadWorkspaceDiff(env.name, chosenSnapshot)
     }
 
-    function openRestoreDialog(snapName, hasSystem, hasWorkspace) {
-        win.restoreSnapName = snapName || ""
+    function openRestoreDialog(snapshotName, hasSystem, hasWorkspace) {
+        win.restoreSnapshotName = snapshotName || ""
         win.restoreHasSystem = !!hasSystem
         win.restoreHasWorkspace = !!hasWorkspace
         if (hasSystem && hasWorkspace)
@@ -303,7 +303,7 @@ ApplicationWindow {
         win.newEnvDisk = backend.defaultDisk
         win.newEnvRam = backend.defaultRam
         win.newEnvCpu = backend.defaultCpu
-        win.newEnvProcLimit = backend.defaultProcessLimit
+        win.newEnvProcessLimit = backend.defaultProcessLimit
         win.newEnvIoLimit = backend.defaultIoLimit
         win.newEnvSwap = "Off"
         win.newEnvCreateUser = false
@@ -341,11 +341,11 @@ ApplicationWindow {
         win.editQuotaCpu = env.cpuCores || backend.defaultCpu
         win.editQuotaRam = (env.memoryLimit && env.memoryLimit !== "Dynamic") ? env.memoryLimit : backend.defaultRam
         win.editQuotaDisk = (env.diskLimit && env.diskLimit !== "Shared") ? env.diskLimit : backend.defaultDisk
-        win.editQuotaProc = (env.processLimit && env.processLimit.length > 0) ? env.processLimit : "Unlimited"
-        const ioVal = (env.diskWriteLimit && env.diskWriteLimit.length > 0 && env.diskWriteLimit !== "Unlimited")
-                      ? env.diskWriteLimit
-                      : ((env.diskReadLimit && env.diskReadLimit.length > 0) ? env.diskReadLimit : "Unlimited")
-        win.editQuotaIo = ioVal
+        win.editQuotaProcessLimit = (env.processLimit && env.processLimit.length > 0) ? env.processLimit : "Unlimited"
+        const ioLimitSpec = (env.diskWriteLimit && env.diskWriteLimit.length > 0 && env.diskWriteLimit !== "Unlimited")
+                            ? env.diskWriteLimit
+                            : ((env.diskReadLimit && env.diskReadLimit.length > 0) ? env.diskReadLimit : "Unlimited")
+        win.editQuotaIo = ioLimitSpec
         win.editQuotaSwap = (env.swapLimit && env.swapLimit.length > 0) ? env.swapLimit : "Host"
         win.editQuotaError = ""
         win.editQuotasVisible = true
@@ -354,7 +354,7 @@ ApplicationWindow {
     function openBackupsDialog() {
         win.backupError = ""
         win.importBackupFile = ""
-        win.importWsFile = ""
+        win.importWorkspaceFile = ""
         win.importNewName = ""
         backend.refreshBackups()
         win.backupsVisible = true
@@ -364,17 +364,17 @@ ApplicationWindow {
         win.historyTab = 0
         backend.acknowledgeOperationHistory()
         backend.refreshRecordedSessions()
-        const hist = backend.operationHistory
-        if (hist.length > 0) {
-            win.selectedHistoryId = hist[0].id || ""
+        const historyEntries = backend.operationHistory
+        if (historyEntries.length > 0) {
+            win.selectedHistoryId = historyEntries[0].id || ""
             win.selectedHistoryLog = backend.readOperationLog(win.selectedHistoryId)
         } else {
             win.selectedHistoryId = ""
             win.selectedHistoryLog = ""
         }
-        const sess = backend.recordedSessions
-        if (sess.length > 0) {
-            win.selectRecordedSession(sess[0])
+        const sessionEntries = backend.recordedSessions
+        if (sessionEntries.length > 0) {
+            win.selectRecordedSession(sessionEntries[0])
         } else {
             win.selectedSessionId = ""
             win.selectedSessionLogPath = ""
@@ -426,8 +426,8 @@ ApplicationWindow {
     function syncSelectedNetworkDraft() {
         const env = backend.selectedEnvironment
         win.networkDraftEnvName = env.name || ""
-        win.netAllowlistDraft = env.networkAllowlist || ""
-        win.netAllowlistEditing = (env.networkMode === "allowlist")
+        win.networkAllowlistDraft = env.networkAllowlist || ""
+        win.isEditingNetworkAllowlist = (env.networkMode === "allowlist")
     }
 
     function openSettings(section) {
@@ -440,7 +440,7 @@ ApplicationWindow {
         win.poolResizeDraft = ""
         win.poolResizeConfirmVisible = false
         win.poolResizeError = ""
-        win.openSettings(1)
+        win.openSettings(Style.settingsSectionStoragePool)
     }
 
     function showConfigNotice(message, isError) {
@@ -574,8 +574,8 @@ ApplicationWindow {
 
     // Compact "3.7 GiB" / "100GiB" into "3.7G" / "100G" so a sidebar row can
     // show disk, memory and network side by side without clipping.
-    function compactSize(value) {
-        const text = String(value === undefined || value === null ? "" : value).trim()
+    function formatCompactSize(sizeSpec) {
+        const text = String(sizeSpec === undefined || sizeSpec === null ? "" : sizeSpec).trim()
         if (text.length === 0)
             return "—"
         const compact = text.replace(/\s*(GiB|GB)\b/gi, "G")
@@ -584,11 +584,11 @@ ApplicationWindow {
         return compact.length > 0 ? compact : "—"
     }
 
-    function sizePair(usage, limit) {
-        return win.compactSize(usage) + "/" + win.compactSize(limit)
+    function formatSizePair(usageSpec, limitSpec) {
+        return win.formatCompactSize(usageSpec) + "/" + win.formatCompactSize(limitSpec)
     }
 
-    function runningEnvironmentCount() {
+    readonly property int runningEnvironmentCount: {
         let count = 0
         const envs = backend.environments || []
         for (let i = 0; i < envs.length; ++i) {

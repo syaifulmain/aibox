@@ -16,7 +16,7 @@ Rectangle {
 
     Behavior on color {
         enabled: !theme.reduceMotion
-        ColorAnimation { duration: theme.reduceMotion ? 0 : 150 }
+        ColorAnimation { duration: theme.reduceMotion ? 0 : Style.animationNormalMs }
     }
 
     ColumnLayout {
@@ -49,9 +49,9 @@ Rectangle {
                                                  ? (modelData.diskUsageBytes || 0) / modelData.diskQuotaBytes
                                                  : 0
                 readonly property string usageSummary: (listRoot.app
-                                                       ? listRoot.app.sizePair(modelData.diskUsage, modelData.diskLimit)
+                                                       ? listRoot.app.formatSizePair(modelData.diskUsage, modelData.diskLimit)
                                                          + "  ·  "
-                                                         + listRoot.app.sizePair(modelData.memoryUsage, modelData.memoryLimit)
+                                                         + listRoot.app.formatSizePair(modelData.memoryUsage, modelData.memoryLimit)
                                                        : "")
                 readonly property string networkLabel: modelData.networkMode === "offline"
                                                        ? qsTr("NET OFF")

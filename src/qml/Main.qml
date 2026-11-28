@@ -20,13 +20,13 @@ AppState {
             win.activeTab = 0
         }
         function onSelectedIndexChanged() {
-            const curName = backend.selectedEnvironment.name || ""
-            if (curName !== win.networkDraftEnvName || !win.netAllowlistEditing)
+            const selectedEnvName = backend.selectedEnvironment.name || ""
+            if (selectedEnvName !== win.networkDraftEnvName || !win.isEditingNetworkAllowlist)
                 win.syncSelectedNetworkDraft()
         }
         function onEnvironmentsChanged() {
-            const curName = backend.selectedEnvironment.name || ""
-            if (curName !== win.networkDraftEnvName || !win.netAllowlistEditing)
+            const selectedEnvName = backend.selectedEnvironment.name || ""
+            if (selectedEnvName !== win.networkDraftEnvName || !win.isEditingNetworkAllowlist)
                 win.syncSelectedNetworkDraft()
         }
         function onAppearanceSettingsChanged() {

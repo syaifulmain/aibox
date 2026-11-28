@@ -64,6 +64,11 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### Stage 9 Code Standardization — QML (`src/qml/`)
+
+- **Added named timing, modal height, and settings section tokens in `src/qml/components/Style.qml`**: Added `animationFastMs`, `animationNormalMs`, `configNoticeDurationMs`, `modalHeightBackups`/`Compact`/`Stale`/`Settings`/`Diff`, and `settingsSection*` constants, replacing magic numbers across `AppState.qml`, `ShortcutMap.qml`, `AppHeader.qml`, `EnvironmentList.qml`, `SettingsPanel.qml`, `BackupsDialog.qml`, `ChangeReviewDialog.qml`, `HelpOverlay.qml`, `HistoryDialog.qml`, and `StaleReportDialog.qml`.
+- **Standardized QML property, boolean, and helper names**: Renamed abbreviated internal properties (`netAllowlistDraft`, `netAllowlistEditing`, `autoSnapEnabledDraft`, `staleConfirmDeleteWs`, `newEnvProcLimit`, `editQuotaProc`, `importWsFile`, `restoreSnapName`, `diffSnapName`, `warnMsg`) and local JS variables (`cur`, `idx`, `wsSnaps`, `ioVal`, `hist`, `sess`, `curName`, `snapErr`, `wdErr`, `fp`, `wsPath`, `osPath`), converted `runningEnvironmentCount` to a declarative `readonly property int`, renamed `compactSize`/`sizePair` to `formatCompactSize`/`formatSizePair`, and removed the unused `app` property from `ThemeDebugOverlay.qml`.
+
 ### Remove Hover Tooltips and Danish Catalog (`src/qml`, `src/i18n`, `src/resources.qrc`, `rust/crates/aibox-core/tests/i18n_catalog_lint.rs`, docs)
 
 - **Removed every hover tooltip**: `AppHeader.qml`, `NetworkModeCard.qml`, `EnvironmentInspector.qml`, and `ResourceMeterCard.qml` no longer show `ToolTip` popups on buttons, copyable values, the root-file-access row, or the expandable CPU card. The now-unused `hint` property was dropped from `ResourceMeterCard`, and its tooltip-only strings were removed from `en.json`.

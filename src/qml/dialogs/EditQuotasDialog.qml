@@ -59,7 +59,7 @@ ModalDialog {
         quotaRamField.text = numberPart(app.editQuotaRam)
         diskUnit = unitOf(app.editQuotaDisk, "GiB")
         quotaDiskField.text = numberPart(app.editQuotaDisk)
-        quotaProcField.text = app.editQuotaProc
+        quotaProcField.text = app.editQuotaProcessLimit
         ioUnit = unitOf(app.editQuotaIo, "MB")
         quotaIoField.text = numberPart(app.editQuotaIo)
         swapValue = app.editQuotaSwap.length > 0 ? app.editQuotaSwap : "Host"

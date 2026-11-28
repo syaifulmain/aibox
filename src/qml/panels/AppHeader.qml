@@ -62,7 +62,7 @@ Rectangle {
                 minWidth: Style.controlHeight
                 disabled: backend.firstRun || backend.busy
                 Layout.alignment: Qt.AlignVCenter
-                onClicked: app.openSettings(0)
+                onClicked: app.openSettings(Style.settingsSectionLocations)
             }
 
             ActionButton {

@@ -137,7 +137,6 @@ Item {
     }
 
     ThemeDebugOverlay {
-        app: host.app
         targetRoot: host.app ? host.app.contentItem : null
         active: host.app ? host.app.themeDebugVisible : false
     }

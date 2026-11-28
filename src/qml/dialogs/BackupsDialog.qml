@@ -9,7 +9,7 @@ ModalDialog {
     open: app.backupsVisible
     zOrder: 62
     size: "md"
-    cardHeight: Math.min(parent.height - Style.modalGutter, 600)
+    cardHeight: Math.min(parent.height - Style.modalGutter, Style.modalHeightBackups)
     onDismissed: app.backupsVisible = false
 
     ModalHeader {
@@ -178,7 +178,7 @@ ModalDialog {
                         label: qsTr("Select")
                         onClicked: {
                             app.importBackupFile = modelData.filePath || ""
-                            app.importWsFile = modelData.workspaceArchivePath || ""
+                            app.importWorkspaceFile = modelData.workspaceArchivePath || ""
                             app.importNewName = (modelData.envName || "restored") + "-restored"
                             app.backupError = ""
                         }
@@ -189,11 +189,11 @@ ModalDialog {
                         variant: "danger"
                         disabled: backend.busy
                         onClicked: {
-                            const fp = modelData.filePath || ""
-                            backend.deleteBackup(fp, modelData.workspaceArchivePath || "")
-                            if (app.importBackupFile === fp) {
+                            const archivePath = modelData.filePath || ""
+                            backend.deleteBackup(archivePath, modelData.workspaceArchivePath || "")
+                            if (app.importBackupFile === archivePath) {
                                 app.importBackupFile = ""
-                                app.importWsFile = ""
+                                app.importWorkspaceFile = ""
                                 app.importNewName = ""
                             }
                         }
@@ -237,7 +237,7 @@ ModalDialog {
                     onTextChanged: {
                         if (text !== app.importBackupFile) {
                             app.importBackupFile = text
-                            app.importWsFile = ""
+                            app.importWorkspaceFile = ""
                         }
                     }
                 }
@@ -274,12 +274,12 @@ ModalDialog {
                     label: qsTr("Import Backup")
                     disabled: backend.busy || app.importBackupFile.trim().length === 0 || app.importNewName.trim().length === 0
                     onClicked: {
-                        const err = backend.importEnvironment(app.importBackupFile, app.importNewName, app.importWsFile)
+                        const err = backend.importEnvironment(app.importBackupFile, app.importNewName, app.importWorkspaceFile)
                         if (err.length > 0) {
                             app.backupError = err
                         } else {
                             app.importBackupFile = ""
-                            app.importWsFile = ""
+                            app.importWorkspaceFile = ""
                             app.importNewName = ""
                             app.backupsVisible = false
                         }
@@ -321,7 +321,7 @@ ModalDialog {
         nameFilters: [qsTr("Backup archives (*.tar.zst *.tar.gz)"), qsTr("All files (*)")]
         onAccepted: {
             app.importBackupFile = backend.localPath(selectedFile)
-            app.importWsFile = ""
+            app.importWorkspaceFile = ""
             if (app.importNewName.trim().length === 0)
                 app.importNewName = "restored-env"
         }

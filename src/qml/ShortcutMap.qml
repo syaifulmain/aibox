@@ -1,4 +1,5 @@
 import QtQuick
+import "components"
 
 // Global application keyboard shortcuts bound to the window state (`app`).
 Item {
@@ -42,9 +43,9 @@ Item {
         } else if (app.historyVisible) {
             app.historyVisible = false
         } else if (app.settingsVisible) {
-            if (app.settingsSection === 2 && app.osEditorVisible)
+            if (app.settingsSection === Style.settingsSectionOsCatalog && app.osEditorVisible)
                 app.osEditorVisible = false
-            else if (app.settingsSection === 1 && app.poolResizeConfirmVisible)
+            else if (app.settingsSection === Style.settingsSectionStoragePool && app.poolResizeConfirmVisible)
                 app.poolResizeConfirmVisible = false
             else
                 app.settingsVisible = false
@@ -121,7 +122,7 @@ Item {
             if (shortcutMap.app.settingsVisible)
                 shortcutMap.app.settingsVisible = false
             else
-                shortcutMap.app.openSettings(0)
+                shortcutMap.app.openSettings(Style.settingsSectionLocations)
         }
     }
     Shortcut {

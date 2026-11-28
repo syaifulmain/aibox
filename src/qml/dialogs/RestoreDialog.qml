@@ -11,7 +11,7 @@ ModalDialog {
     onDismissed: app.restoreDialogVisible = false
 
     ModalHeader {
-        title: qsTr("Restore Snapshot '%1'").arg(app.restoreSnapName)
+        title: qsTr("Restore Snapshot '%1'").arg(app.restoreSnapshotName)
         subtitle: qsTr("Choose what to restore for environment '%1':").arg(restoreDialogRoot.env.name || "")
         onClosed: app.restoreDialogVisible = false
     }
@@ -122,7 +122,7 @@ ModalDialog {
             variant: "primary"
             disabled: backend.busy
             onClicked: {
-                backend.restoreSnapshot(restoreDialogRoot.env.name || "", app.restoreSnapName, app.restoreMode)
+                backend.restoreSnapshot(restoreDialogRoot.env.name || "", app.restoreSnapshotName, app.restoreMode)
                 app.restoreDialogVisible = false
             }
         }

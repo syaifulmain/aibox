@@ -104,12 +104,12 @@ ModalDialog {
                 if (app.createFromTemplate) {
                     backend.cloneEnvironment(app.newEnvTemplateName, app.newEnvName,
                                              app.newEnvDisk, app.newEnvRam, app.newEnvCpu, true,
-                                             app.newEnvProcLimit, app.newEnvIoLimit,
+                                             app.newEnvProcessLimit, app.newEnvIoLimit,
                                              app.newEnvSwap, app.newEnvSharedPath)
                 } else {
                     backend.createEnvironment(app.newEnvName, app.newEnvOsId, app.newEnvPreset,
                                               app.newEnvDisk, app.newEnvRam, app.newEnvCpu,
-                                              app.newEnvProcLimit, app.newEnvIoLimit,
+                                              app.newEnvProcessLimit, app.newEnvIoLimit,
                                               app.newEnvSwap, app.newEnvSharedPath,
                                               app.newEnvCreateUser, app.newEnvUserName,
                                               app.newEnvUserSudo)

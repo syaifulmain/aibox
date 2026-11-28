@@ -14,7 +14,7 @@ ModalDialog {
     contentSpacing: 0
     borderColor: theme.borderSubtle
     clipCard: true
-    cardHeight: Math.min(parent.height - Style.modalGutter, 650)
+    cardHeight: Math.min(parent.height - Style.modalGutter, Style.modalHeightSettings)
     onDismissed: app.settingsVisible = false
 
     // The window functions read and write the location and OS catalog fields,
@@ -27,8 +27,8 @@ ModalDialog {
     readonly property string osFieldBadge: osCatalogSection.osFieldBadge
     readonly property string osFieldDescription: osCatalogSection.osFieldDescription
 
-    function setPaths(wsPath, osPath) {
-        locationsSection.setPaths(wsPath, osPath)
+    function setPaths(workspacePath, osStoragePath) {
+        locationsSection.setPaths(workspacePath, osStoragePath)
     }
 
     function clearOsFields() {
@@ -81,7 +81,7 @@ ModalDialog {
                 event.accepted = true
             }
             Keys.onDownPressed: function(event) {
-                app.settingsSection = Math.min(5, app.settingsSection + 1)
+                app.settingsSection = Math.min(Style.settingsSectionMax, app.settingsSection + 1)
                 event.accepted = true
             }
 
@@ -166,7 +166,7 @@ ModalDialog {
 
                             Behavior on color {
                                 enabled: !theme.reduceMotion
-                                ColorAnimation { duration: theme.reduceMotion ? 0 : 120 }
+                                ColorAnimation { duration: theme.reduceMotion ? 0 : Style.animationFastMs }
                             }
 
                             Rectangle {
@@ -268,26 +268,26 @@ ModalDialog {
             spacing: Style.padCard
 
             ModalHeader {
-                title: app.settingsSection === 0
+                title: app.settingsSection === Style.settingsSectionLocations
                        ? qsTr("Storage Locations")
-                       : (app.settingsSection === 1
+                       : (app.settingsSection === Style.settingsSectionStoragePool
                           ? qsTr("Incus Storage Pool")
-                          : (app.settingsSection === 2
+                          : (app.settingsSection === Style.settingsSectionOsCatalog
                              ? qsTr("Linux OS Catalog")
-                             : (app.settingsSection === 3
+                             : (app.settingsSection === Style.settingsSectionCreateOptions
                                 ? qsTr("Create Environment Options")
-                                : (app.settingsSection === 4
+                                : (app.settingsSection === Style.settingsSectionSafety
                                    ? qsTr("Safety & Auto-Snapshots")
                                    : qsTr("Appearance & Accessibility")))))
-                subtitle: app.settingsSection === 0
+                subtitle: app.settingsSection === Style.settingsSectionLocations
                           ? qsTr("Choose where shared project files live and where offline OS image copies are saved.")
-                          : (app.settingsSection === 1
+                          : (app.settingsSection === Style.settingsSectionStoragePool
                              ? qsTr("Monitor pool usage and allocated quotas, and grow the loop file in place when space runs low.")
-                             : (app.settingsSection === 2
+                             : (app.settingsSection === Style.settingsSectionOsCatalog
                                 ? qsTr("Add, edit, or remove the distributions shown in the environment creation dialog.")
-                                : (app.settingsSection === 3
+                                : (app.settingsSection === Style.settingsSectionCreateOptions
                                    ? qsTr("Customize the preset cards, disk quota, RAM, and CPU choices shown in the creation dialog.")
-                                   : (app.settingsSection === 4
+                                   : (app.settingsSection === Style.settingsSectionSafety
                                       ? qsTr("Configure automatic Btrfs snapshots before entering or starting an environment.")
                                       : qsTr("Override light/dark polarity, enable high contrast, or reduce theme transition motion.")))))
                 onClosed: app.settingsVisible = false
@@ -331,37 +331,37 @@ ModalDialog {
                     LocationsSection {
                         id: locationsSection
                         app: settingsOverlay.app
-                        visible: app.settingsSection === 0
+                        visible: app.settingsSection === Style.settingsSectionLocations
                     }
 
                     StoragePoolSection {
                         id: poolSection
                         app: settingsOverlay.app
-                        visible: app.settingsSection === 1
+                        visible: app.settingsSection === Style.settingsSectionStoragePool
                     }
 
                     OsCatalogSection {
                         id: osCatalogSection
                         app: settingsOverlay.app
-                        visible: app.settingsSection === 2
+                        visible: app.settingsSection === Style.settingsSectionOsCatalog
                     }
 
                     CreateOptionsSection {
                         id: createOptionsSection
                         app: settingsOverlay.app
-                        visible: app.settingsSection === 3
+                        visible: app.settingsSection === Style.settingsSectionCreateOptions
                     }
 
                     SafetySection {
                         id: safetySection
                         app: settingsOverlay.app
-                        visible: app.settingsSection === 4
+                        visible: app.settingsSection === Style.settingsSectionSafety
                     }
 
                     AppearanceSection {
                         id: appearanceSection
                         app: settingsOverlay.app
-                        visible: app.settingsSection === 5
+                        visible: app.settingsSection === Style.settingsSectionAppearance
                     }
                 }
             }

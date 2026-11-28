@@ -61,6 +61,9 @@ QtObject {
     readonly property real opacityHover: 0.9
     readonly property real opacityDeemphasized: 0.72
     readonly property real opacityInactive: 0.65
+    readonly property int animationFastMs: 120
+    readonly property int animationNormalMs: 150
+    readonly property int configNoticeDurationMs: 5000
 
     // ------------------------------------------------------------------
     // Modal metrics
@@ -70,6 +73,11 @@ QtObject {
     readonly property int modalWidthSm: 520
     readonly property int modalWidthMd: 720
     readonly property int modalWidthLg: 960
+    readonly property int modalHeightBackups: 600
+    readonly property int modalHeightCompact: 620
+    readonly property int modalHeightStale: 640
+    readonly property int modalHeightSettings: 650
+    readonly property int modalHeightDiff: 680
 
     // ------------------------------------------------------------------
     // Window defaults
@@ -78,4 +86,15 @@ QtObject {
     readonly property int windowHeight: 720
     readonly property int windowMinWidth: 960
     readonly property int windowMinHeight: 560
+
+    // ------------------------------------------------------------------
+    // Settings section indices
+    // ------------------------------------------------------------------
+    readonly property int settingsSectionLocations: 0
+    readonly property int settingsSectionStoragePool: 1
+    readonly property int settingsSectionOsCatalog: 2
+    readonly property int settingsSectionCreateOptions: 3
+    readonly property int settingsSectionSafety: 4
+    readonly property int settingsSectionAppearance: 5
+    readonly property int settingsSectionMax: 5
 }
