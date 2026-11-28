@@ -215,6 +215,21 @@ fn write_executable(path: &Path, content: &str) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("chmod +x");
 }
 
+/// Spawns a freshly written script, retrying while the kernel reports `ETXTBSY`
+/// because another thread's fork briefly inherited the file's write handle.
+fn spawn_script(command: &mut std::process::Command) -> std::process::Child {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match command.spawn() {
+            Ok(child) => return child,
+            Err(err) if err.raw_os_error() == Some(26) && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(err) => panic!("spawn fake listener: {err}"),
+        }
+    }
+}
+
 fn test_primary_action_counts() {
     let dir = TempDir::new("primary-action");
     let backend = BackendHandle::new();
@@ -809,10 +824,9 @@ exit 0
     let listener_script = dir.path().join("fake-listener.sh");
     fs::write(&listener_script, "#!/bin/sh\nsleep 60\nexit 0\n").unwrap();
     fs::set_permissions(&listener_script, fs::Permissions::from_mode(0o755)).unwrap();
-    let mut listener = std::process::Command::new(&listener_script)
-        .args(["file", "mount", "probe-box"])
-        .spawn()
-        .expect("spawn fake listener");
+    let mut listener_command = std::process::Command::new(&listener_script);
+    listener_command.args(["file", "mount", "probe-box"]);
+    let mut listener = spawn_script(&mut listener_command);
     std::thread::sleep(Duration::from_millis(150));
     let fa_dir = state_dir.join("file-access");
     fs::create_dir_all(&fa_dir).unwrap();

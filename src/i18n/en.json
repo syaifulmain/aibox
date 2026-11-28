@@ -422,7 +422,7 @@
   "Session recording": "Session recording",
   "Sessions (%1)": "Sessions (%1)",
   "Sessions log in as a regular user.": "Sessions log in as a regular user.",
-  "Sessions run as root (current behaviour).": "Sessions run as root (current behaviour).",
+  "Sessions run as root (legacy behaviour).": "Sessions run as root (legacy behaviour).",
   "Settings": "Settings",
   "Shared Folder Location (optional)": "Shared Folder Location (optional)",
   "Shared Workspace": "Shared Workspace",

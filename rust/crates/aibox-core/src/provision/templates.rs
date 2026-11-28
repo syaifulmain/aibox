@@ -88,7 +88,9 @@ else
 fi
 
 echo "@@STAGE:72:Step 3/4 — Launching isolated OS container & applying quotas..."
-script -q -e -c "incus launch \"$SOURCE_IMAGE\" \"$NAME\" ${PROFILE_ARGS[*]} ${QUOTA_ARGS[*]}" /dev/null
+# `-s` makes Incus add an instance-level root disk when no profile defines one,
+# otherwise `-d root,...` fails with "Device not found in profile devices".
+script -q -e -c "incus launch \"$SOURCE_IMAGE\" \"$NAME\" -s {{STORAGE_POOL}} ${PROFILE_ARGS[*]} ${QUOTA_ARGS[*]}" /dev/null
 ROLLBACK_INSTANCE=1
 
 echo "@@STAGE:86:Step 4/4 — Mounting $WS_PATH & waiting for network IP..."

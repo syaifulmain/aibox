@@ -64,6 +64,13 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### Non-Root Default User and Resilient Instance Creation (`src/qml/`, `rust/crates/aibox-core/src/provision/`, `bin/setup-system`, `README.md`)
+
+- **Non-root user is now the default choice**: The Create dialog selects **Create non-root user** by default and places it on the left, with **Root only** on the right (`UserSection.qml`, `AppState.qml`).
+- **Fixed `incus launch` on hosts without a profile root disk**: The create script now passes `-s default` so Incus synthesizes an instance-level root disk before applying `-d root,...` quotas. Previously a `default` profile with no devices made creation fail with `Cannot override config for device "root": Device not found in profile devices`.
+- **Idempotent host setup**: `bin/setup-system` now ensures the `incusbr0` bridge and the `default` profile `root`/`eth0` devices even when the `default` storage pool already exists, instead of skipping the whole preseed block.
+- **Test hardening**: `backend_qobject` retries the fake file-access listener spawn on transient `ETXTBSY`, which could happen when another thread's fork briefly inherited the just-written script handle.
+
 ### Host Shutdown and Boot Behaviour (`bin/setup-system`, `README.md`)
 
 - **Stop everything on shutdown, start only Start-on-Boot environments**: `bin/setup-system` now sets `boot.autostart=false`, `boot.host_shutdown_action=stop`, and `boot.host_shutdown_timeout=60` on the `ai-gui` profile, so Incus no longer restores previously running environments after a reboot. Environments with `boot.autostart=true` still start automatically.

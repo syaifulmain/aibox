@@ -63,6 +63,10 @@ pub struct CreateEnvironmentRequest<'a> {
     pub new_user: Option<&'a NewUserSpec>,
 }
 
+/// AIBox keeps every environment root disk on the default Incus storage pool,
+/// which is also the pool used for capacity and quota accounting.
+const STORAGE_POOL: &str = "default";
+
 const LEGACY_X11_BLOCK: &str = "if [[ \"$X11\" == \"1\" ]] && [[ -d /tmp/.X11-unix ]]; then\n    if command -v xhost >/dev/null 2>&1 && [[ -n \"${DISPLAY:-}\" ]]; then\n        xhost +local: >/dev/null 2>&1 || true\n    fi\n    incus config device add \"$NAME\" x11 disk source=/tmp/.X11-unix path=/tmp/.X11-unix >/dev/null 2>&1 || true\nfi";
 
 fn build_create_quota_args(quotas: &ResourceQuotasSpec<'_>, is_vm: bool) -> String {
@@ -117,6 +121,7 @@ pub fn build_create_environment_script(spec: &CreateScriptSpec<'_>) -> String {
             ("NAME", &shell_quote(spec.environment_name)),
             ("LOCAL_ALIAS", &shell_quote(spec.local_alias)),
             ("REMOTE_IMAGE", &shell_quote(spec.remote_image)),
+            ("STORAGE_POOL", STORAGE_POOL),
             ("WORKSPACE", &shell_quote(spec.host_workspace_path)),
             ("WS_PATH", &shell_quote(CONTAINER_WORKSPACE_PATH)),
             ("CACHE", &shell_quote(spec.cache_base_path)),
@@ -399,7 +404,7 @@ mod tests {
         let log = fs::read_to_string(&log_path).unwrap();
         assert!(
             log.contains(
-                "launch aibox-archlinux mobile-porting -p default -p ai-gui -c limits.cpu=4 -c limits.memory=6GiB -d root,size=60GiB"
+                "launch aibox-archlinux mobile-porting -s default -p default -p ai-gui -c limits.cpu=4 -c limits.memory=6GiB -d root,size=60GiB"
             ),
             "unexpected log: {log}"
         );

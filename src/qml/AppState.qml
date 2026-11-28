@@ -108,7 +108,7 @@ ApplicationWindow {
     property string newEnvProcessLimit: backend.defaultProcessLimit
     property string newEnvIoLimit: backend.defaultIoLimit
     property string newEnvSwap: "Off"
-    property bool newEnvCreateUser: false
+    property bool newEnvCreateUser: true
     property string newEnvUserName: backend.suggestedLoginUser
     property bool newEnvUserSudo: true
     property bool historyVisible: false
@@ -321,7 +321,7 @@ ApplicationWindow {
         win.newEnvProcessLimit = backend.defaultProcessLimit
         win.newEnvIoLimit = backend.defaultIoLimit
         win.newEnvSwap = "Off"
-        win.newEnvCreateUser = false
+        win.newEnvCreateUser = true
         win.newEnvUserName = backend.suggestedLoginUser
         win.newEnvUserSudo = true
         if (templateName && templateName.length > 0) {

@@ -25,20 +25,20 @@ ColumnLayout {
 
         SelectCard {
             Layout.fillWidth: true
-            selected: !root.app.newEnvCreateUser
-            title: qsTr("Root only")
-            subtitle: qsTr("Sessions run as root (current behaviour).")
-            mediumWhenSelected: true
-            onClicked: root.app.newEnvCreateUser = false
-        }
-
-        SelectCard {
-            Layout.fillWidth: true
             selected: root.app.newEnvCreateUser
             title: qsTr("Create non-root user")
             subtitle: qsTr("Sessions log in as a regular user.")
             mediumWhenSelected: true
             onClicked: root.app.newEnvCreateUser = true
+        }
+
+        SelectCard {
+            Layout.fillWidth: true
+            selected: !root.app.newEnvCreateUser
+            title: qsTr("Root only")
+            subtitle: qsTr("Sessions run as root (legacy behaviour).")
+            mediumWhenSelected: true
+            onClicked: root.app.newEnvCreateUser = false
         }
     }
 
