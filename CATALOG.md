@@ -64,6 +64,10 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### Refresh `screenshot.png` with Current UI (`screenshot.png`, `CATALOG.md`)
+
+- **Updated `screenshot.png`**: Re-rendered the `1080x720` offscreen demo screenshot using the `flexoki-light` light theme to reflect the current UI (including the Swap Memory card, Start on Boot, Desktop Integration, and the updated Shared Workspace card).
+
 ### Stage 9 Code Standardization — QML (`src/qml/`)
 
 - **Added named timing, modal height, and settings section tokens in `src/qml/components/Style.qml`**: Added `animationFastMs`, `animationNormalMs`, `configNoticeDurationMs`, `modalHeightBackups`/`Compact`/`Stale`/`Settings`/`Diff`, and `settingsSection*` constants, replacing magic numbers across `AppState.qml`, `ShortcutMap.qml`, `AppHeader.qml`, `EnvironmentList.qml`, `SettingsPanel.qml`, `BackupsDialog.qml`, `ChangeReviewDialog.qml`, `HelpOverlay.qml`, `HistoryDialog.qml`, and `StaleReportDialog.qml`.
