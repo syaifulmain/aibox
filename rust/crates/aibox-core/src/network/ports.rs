@@ -85,55 +85,76 @@ pub fn validate_add_port_forward(
     Ok(())
 }
 
+const MIN_HOST_PORT: i32 = 1024;
+const MIN_GUEST_PORT: i32 = 1;
+const MAX_PORT: i32 = 65535;
+
+#[derive(Debug, Clone, Copy)]
+pub struct AddPortForwardRequest<'a> {
+    pub environment_name: &'a str,
+    pub is_busy: bool,
+    pub host_port: i32,
+    pub guest_port: i32,
+    pub should_bind_lan: bool,
+    pub has_confirmed_lan: bool,
+    pub has_existing_environment: bool,
+    pub existing_host_ports: &'a [i32],
+}
+
 fn is_host_port_available_on(bind_addr: &str, port: i32) -> bool {
-    if !(1024..=65535).contains(&port) {
+    if !(MIN_HOST_PORT..=MAX_PORT).contains(&port) {
         return false;
     }
     std::net::TcpListener::bind((bind_addr, port as u16)).is_ok()
 }
 
 /// Validates parameters, LAN confirmation, and host port availability for adding a port forward.
-#[allow(clippy::too_many_arguments)]
 pub fn validate_add_port_forward_with_bind(
-    name: &str,
-    busy: bool,
-    host_port: i32,
-    guest_port: i32,
-    bind_lan: bool,
-    confirm_lan: bool,
-    env_found: bool,
-    existing_host_ports: &[i32],
+    request: &AddPortForwardRequest<'_>,
 ) -> Result<(), String> {
-    if name.is_empty() {
+    if request.environment_name.is_empty() {
         return Err("Select an environment first.".to_string());
     }
-    if busy {
+    if request.is_busy {
         return Err("Another operation is currently in progress.".to_string());
     }
-    if !(1024..=65535).contains(&host_port) {
-        let scope = if bind_lan { "0.0.0.0" } else { "127.0.0.1" };
+    if !(MIN_HOST_PORT..=MAX_PORT).contains(&request.host_port) {
+        let scope = if request.should_bind_lan {
+            "0.0.0.0"
+        } else {
+            "127.0.0.1"
+        };
         return Err(format!(
             "Host port must be between 1024 and 65535 ({scope} bind)."
         ));
     }
-    if !(1..=65535).contains(&guest_port) {
+    if !(MIN_GUEST_PORT..=MAX_PORT).contains(&request.guest_port) {
         return Err("Container port must be between 1 and 65535.".to_string());
     }
-    if !env_found {
-        return Err(format!("Environment '{name}' was not found."));
-    }
-    if existing_host_ports.contains(&host_port) {
+    if !request.has_existing_environment {
         return Err(format!(
-            "Host port {host_port} is already forwarded on '{name}'."
+            "Environment '{}' was not found.",
+            request.environment_name
         ));
     }
-    if bind_lan && !confirm_lan {
+    if request.existing_host_ports.contains(&request.host_port) {
+        return Err(format!(
+            "Host port {} is already forwarded on '{}'.",
+            request.host_port, request.environment_name
+        ));
+    }
+    if request.should_bind_lan && !request.has_confirmed_lan {
         return Err("Confirm LAN exposure (0.0.0.0) before forwarding this port.".to_string());
     }
-    let bind_addr = if bind_lan { "0.0.0.0" } else { "127.0.0.1" };
-    if !is_host_port_available_on(bind_addr, host_port) {
+    let bind_addr = if request.should_bind_lan {
+        "0.0.0.0"
+    } else {
+        "127.0.0.1"
+    };
+    if !is_host_port_available_on(bind_addr, request.host_port) {
         return Err(format!(
-            "Host port {bind_addr}:{host_port} is already in use on this machine."
+            "Host port {bind_addr}:{} is already in use on this machine.",
+            request.host_port
         ));
     }
     Ok(())
@@ -194,27 +215,27 @@ mod tests {
         let lan_script = add_port_forward_script_with_bind("web-box", 3000, 8080, true);
         assert!(lan_script
             .contains("'fwd-3000' proxy listen='tcp:0.0.0.0:3000' connect='tcp:127.0.0.1:8080'"));
-        assert!(validate_add_port_forward_with_bind(
-            "web-box",
-            false,
-            3000,
-            80,
-            true,
-            false,
-            true,
-            &[]
-        )
+        assert!(validate_add_port_forward_with_bind(&AddPortForwardRequest {
+            environment_name: "web-box",
+            is_busy: false,
+            host_port: 3000,
+            guest_port: 80,
+            should_bind_lan: true,
+            has_confirmed_lan: false,
+            has_existing_environment: true,
+            existing_host_ports: &[],
+        })
         .is_err());
-        assert!(validate_add_port_forward_with_bind(
-            "web-box",
-            false,
-            3000,
-            80,
-            true,
-            true,
-            true,
-            &[]
-        )
+        assert!(validate_add_port_forward_with_bind(&AddPortForwardRequest {
+            environment_name: "web-box",
+            is_busy: false,
+            host_port: 3000,
+            guest_port: 80,
+            should_bind_lan: true,
+            has_confirmed_lan: true,
+            has_existing_environment: true,
+            existing_host_ports: &[],
+        })
         .is_ok());
         assert_eq!(local_domain_for("web-box"), "web-box.aibox.test");
         assert_eq!(local_domain_for("  "), "");

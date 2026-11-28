@@ -63,6 +63,11 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### Stage 5 Code Standardization — `incus`, `health`, & `network` (`aibox-core`, `aibox-app`)
+
+- **Removed `#[allow(clippy::too_many_arguments)]` in `health` & `network`**: Introduced `HealthCheckRunRequest` for `HealthCheckCache::run_with_cadence` (`health/checks/mod.rs`) and `AddPortForwardRequest` + port range constants (`MIN_HOST_PORT`, `MIN_GUEST_PORT`, `MAX_PORT`) for `validate_add_port_forward_with_bind` (`network/ports.rs`).
+- **Standardized `health/idle.rs` & moved `journalctl` query to `aibox-core`**: Renamed `IdleInstanceStats` to `IdleEnvironmentStats` and moved host `journalctl -k` egress querying out of `qt_backend_network.rs` into `network::egress::query_kernel_egress_logs` with `DEFAULT_EGRESS_LOG_LIMIT` and `DEFAULT_JOURNALCTL_LINES`.
+
 ### Stage 4 Code Standardization — `display` & `services` (`aibox-core`, `aibox-app`)
 
 - **Unified session bridge planning (`display/plan.rs`, `display/mod.rs`, `cli/commands/env.rs`, `qt_backend_task.rs`)**: Consolidated the duplicated `SessionPlans` (CLI) and `EnvBridgeFlags` (Qt) bridge builders into a single `SessionBridgeSpec` and `SessionBridgePlans` in `aibox-core::display`.

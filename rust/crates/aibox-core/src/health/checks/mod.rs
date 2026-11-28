@@ -79,6 +79,16 @@ pub struct HealthCheckCache {
     pub last_dynamic_run_ms: Option<i64>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct HealthCheckRunRequest<'a> {
+    pub mode: CheckRunMode,
+    pub should_fix: bool,
+    pub now_ms: i64,
+    pub target_user: &'a str,
+    pub ufw_rules_content: &'a str,
+    pub workspace_base: &'a str,
+}
+
 impl HealthCheckCache {
     pub fn new() -> Self {
         Self::default()
@@ -96,24 +106,18 @@ impl HealthCheckCache {
         self.last_dynamic_run_ms = None;
     }
 
-    /// Runs health checks according to `mode`, caching each result with `now_ms`.
+    /// Runs health checks according to `request.mode`, caching each result with `request.now_ms`.
     ///
-    /// In [`CheckRunMode::Poll`] (when `fix` is false), static checks already in the cache
+    /// In [`CheckRunMode::Poll`] (when `should_fix` is false), static checks already in the cache
     /// are reused with their original `checked_at_ms`, while dynamic checks are always re-run.
-    #[allow(clippy::too_many_arguments)]
     pub fn run_with_cadence(
         &mut self,
-        mode: CheckRunMode,
-        fix: bool,
-        now_ms: i64,
+        request: &HealthCheckRunRequest<'_>,
         runner: &dyn CommandRunner,
-        target_user: &str,
-        ufw_rules_content: &str,
-        workspace_base: &str,
     ) -> Vec<HealthCheckResult> {
-        let user = resolve_target_user(target_user);
-        let run_static = mode == CheckRunMode::StartupOrManual
-            || fix
+        let user = resolve_target_user(request.target_user);
+        let run_static = request.mode == CheckRunMode::StartupOrManual
+            || request.should_fix
             || CANONICAL_CHECK_ORDER
                 .iter()
                 .filter(|id| check_cadence(id) == CheckCadence::Static)
@@ -125,7 +129,7 @@ impl HealthCheckCache {
             daemon_res.id.clone(),
             CachedHealthCheck {
                 result: daemon_res,
-                checked_at_ms: now_ms,
+                checked_at_ms: request.now_ms,
             },
         );
 
@@ -133,22 +137,22 @@ impl HealthCheckCache {
             let static_results = [
                 check_user_groups(runner, &user),
                 check_socket_acl(runner, &user),
-                check_bridge_incusbr0(fix, daemon_reachable, runner),
-                check_ai_gui_profile(fix, daemon_reachable, runner),
+                check_bridge_incusbr0(request.should_fix, daemon_reachable, runner),
+                check_ai_gui_profile(request.should_fix, daemon_reachable, runner),
                 check_gpu_devices(),
-                check_ufw_rules(runner, ufw_rules_content),
-                check_workspace_subvol_rm(runner, workspace_base),
+                check_ufw_rules(runner, request.ufw_rules_content),
+                check_workspace_subvol_rm(runner, request.workspace_base),
             ];
             for res in static_results {
                 self.entries.insert(
                     res.id.clone(),
                     CachedHealthCheck {
                         result: res,
-                        checked_at_ms: now_ms,
+                        checked_at_ms: request.now_ms,
                     },
                 );
             }
-            self.last_static_run_ms = Some(now_ms);
+            self.last_static_run_ms = Some(request.now_ms);
         }
 
         // Dynamic: Storage pool capacity & overcommit check.
@@ -157,10 +161,10 @@ impl HealthCheckCache {
             pool_res.id.clone(),
             CachedHealthCheck {
                 result: pool_res,
-                checked_at_ms: now_ms,
+                checked_at_ms: request.now_ms,
             },
         );
-        self.last_dynamic_run_ms = Some(now_ms);
+        self.last_dynamic_run_ms = Some(request.now_ms);
 
         CANONICAL_CHECK_ORDER
             .iter()
@@ -806,13 +810,15 @@ mod tests {
 
         let mut cache = HealthCheckCache::new();
         let initial = cache.run_with_cadence(
-            CheckRunMode::StartupOrManual,
-            false,
-            1_000,
+            &HealthCheckRunRequest {
+                mode: CheckRunMode::StartupOrManual,
+                should_fix: false,
+                now_ms: 1_000,
+                target_user: "testuser",
+                ufw_rules_content: "",
+                workspace_base: "/tmp",
+            },
             &runner,
-            "testuser",
-            "",
-            "/tmp",
         );
         assert_eq!(initial.len(), 9);
         assert_eq!(cache.last_static_run_ms, Some(1_000));
@@ -826,13 +832,15 @@ mod tests {
         calls.borrow_mut().clear();
         *pool_used_pct.borrow_mut() = "90";
         let polled = cache.run_with_cadence(
-            CheckRunMode::Poll,
-            false,
-            5_000,
+            &HealthCheckRunRequest {
+                mode: CheckRunMode::Poll,
+                should_fix: false,
+                now_ms: 5_000,
+                target_user: "testuser",
+                ufw_rules_content: "",
+                workspace_base: "/tmp",
+            },
             &runner,
-            "testuser",
-            "",
-            "/tmp",
         );
         assert_eq!(polled.len(), 9);
         assert!(polled[8].warning);

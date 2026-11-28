@@ -352,6 +352,31 @@ pub fn parse_kernel_egress_logs(
     state.snapshot_rows(max_entries)
 }
 
+pub const DEFAULT_EGRESS_LOG_LIMIT: i32 = 100;
+const DEFAULT_JOURNALCTL_LINES: &str = "4000";
+
+/// Queries `journalctl -k` on the host and parses `eth0-egress` rows for the environment.
+pub fn query_kernel_egress_logs(container_ip: &str, host_iface: &str) -> Vec<EgressLogRow> {
+    let output = std::process::Command::new("journalctl")
+        .args([
+            "-k",
+            "-n",
+            DEFAULT_JOURNALCTL_LINES,
+            "--no-pager",
+            "--output=short-iso",
+        ])
+        .output();
+    let journal_text = output
+        .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+        .unwrap_or_default();
+    parse_kernel_egress_logs(
+        &journal_text,
+        container_ip,
+        host_iface,
+        DEFAULT_EGRESS_LOG_LIMIT,
+    )
+}
+
 /// Serializes `parse_kernel_egress_logs` output to a compact JSON array for FFI.
 pub fn parse_kernel_egress_logs_json(
     journal_output: &str,

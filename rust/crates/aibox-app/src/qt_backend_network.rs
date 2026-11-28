@@ -1,5 +1,4 @@
 use std::pin::Pin;
-use std::process::Command;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
@@ -13,10 +12,10 @@ use aibox_core::network::acl::{
 use aibox_core::network::allowlist::{
     extract_allowlist_hostnames, parse_allowlist_entries, SystemResolver,
 };
-use aibox_core::network::egress::parse_kernel_egress_logs;
+use aibox_core::network::egress::query_kernel_egress_logs;
 use aibox_core::network::ports::{
     add_port_forward_script_with_bind, local_domain_setup_hint, open_forwarded_port_url,
-    remove_port_forward_script, validate_add_port_forward_with_bind,
+    remove_port_forward_script, validate_add_port_forward_with_bind, AddPortForwardRequest,
 };
 
 use crate::qt_backend::{qobject, spawn_detached};
@@ -231,13 +230,7 @@ impl qobject::Backend {
 
         let qt_thread = self.qt_thread();
         std::thread::spawn(move || {
-            let out = Command::new("journalctl")
-                .args(["-k", "-n", "4000", "--no-pager", "--output=short-iso"])
-                .output();
-            let stdout_s = out
-                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-                .unwrap_or_default();
-            let entries = parse_kernel_egress_logs(&stdout_s, &container_ip, &host_iface, 100);
+            let entries = query_kernel_egress_logs(&container_ip, &host_iface);
             let _ = qt_thread.queue(move |mut qobject| {
                 if gen_ref.load(Ordering::SeqCst) != gen
                     || qobject.egress_logs_env_name.to_string() != name_s
@@ -292,37 +285,43 @@ impl qobject::Backend {
         bind_lan: bool,
         confirm_lan: bool,
     ) -> QString {
-        let name_s = name.to_string();
-        let env = if name_s.is_empty() {
+        let environment_name = name.to_string();
+        let environment = if environment_name.is_empty() {
             None
         } else {
-            environment_by_name(&self.engine.environments, &name_s)
+            environment_by_name(&self.engine.environments, &environment_name)
         };
-        let existing_ports: Vec<i32> = env
+        let existing_ports: Vec<i32> = environment
             .as_ref()
-            .map(|e| e.port_forwards.iter().map(|p| p.host_port).collect())
+            .map(|item| {
+                item.port_forwards
+                    .iter()
+                    .map(|port| port.host_port)
+                    .collect()
+            })
             .unwrap_or_default();
 
-        if let Err(err) = validate_add_port_forward_with_bind(
-            &name_s,
-            *self.busy(),
+        if let Err(err) = validate_add_port_forward_with_bind(&AddPortForwardRequest {
+            environment_name: &environment_name,
+            is_busy: *self.busy(),
             host_port,
             guest_port,
-            bind_lan,
-            confirm_lan,
-            env.is_some(),
-            &existing_ports,
-        ) {
+            should_bind_lan: bind_lan,
+            has_confirmed_lan: confirm_lan,
+            has_existing_environment: environment.is_some(),
+            existing_host_ports: &existing_ports,
+        }) {
             return QString::from(err.as_str());
         }
 
         let bind_addr = if bind_lan { "0.0.0.0" } else { "127.0.0.1" };
-        let script = add_port_forward_script_with_bind(&name_s, host_port, guest_port, bind_lan);
+        let script =
+            add_port_forward_script_with_bind(&environment_name, host_port, guest_port, bind_lan);
         self.as_mut().run_shell_task(
-            &format!("Forwarding {bind_addr}:{host_port} -> {name_s}:{guest_port}"),
+            &format!("Forwarding {bind_addr}:{host_port} -> {environment_name}:{guest_port}"),
             &script,
             "",
-            &name_s,
+            &environment_name,
         );
         QString::default()
     }
