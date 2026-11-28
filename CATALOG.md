@@ -64,6 +64,10 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### Shared Workspace Inspector Cleanup (`src/qml`, `src/i18n`, `README.md`)
+
+- **Removed the Downloads row from the Shared Workspace card**: `EnvironmentInspector.qml` now shows only the `Host ↔ Guest` mapping, since the extra `Downloads` line duplicated information already documented elsewhere and cluttered the card. The unused `Downloads` translation key was dropped from `en.json` and `da.json`, and the README explains that `/home/workspace/download` still exists without a dedicated row.
+
 ### Stage 8 Code Standardization — `theme`, `i18n`, `aibox-app`, & QML (`aibox-app`, `aibox-core`, `CATALOG.md`)
 
 - **Split `qt_backend.rs` below 1500 lines**: Extracted `impl cxx_qt::Initialize for qobject::Backend` and `Backend` runtime/lifecycle/UI helpers into `rust/crates/aibox-app/src/qt_backend_runtime.rs` (bringing `qt_backend.rs` under 1300 lines), cleaned up local abbreviations (`idx`, `msg`, `tmpl`, `name_s`) and `STATUS_CLEAR_DELAY_MS`, and removed the `LEGACY_ALLOWLIST` entry from `rust/crates/aibox-core/tests/file_size_lint.rs`.
