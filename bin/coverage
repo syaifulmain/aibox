@@ -2,17 +2,178 @@
 set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+MANIFEST="$ROOT/rust/Cargo.toml"
+BASELINE="$ROOT/rust/coverage-baseline.txt"
+DEFAULT_LCOV="$ROOT/lcov.info"
+ALLOWED_DROP=0.5
 
-if ! cargo llvm-cov --version >/dev/null 2>&1; then
-    echo "cargo-llvm-cov not found. Install with: cargo install cargo-llvm-cov" >&2
+PACKAGE="aibox-core"
+MODE="summary"
+LCOV_PATH=""
+
+usage() {
+    cat >&2 <<'EOF'
+Usage: ./bin/coverage [-p PACKAGE] [--lcov [FILE] | --check [FILE]]
+
+  (no mode)        print the line/function/region summary
+  -p PACKAGE       aibox-core (default) or aibox-app (Rust code only, no QML)
+  --lcov [FILE]    write an lcov report (default: lcov.info in the repo root)
+  --check [FILE]   compare line coverage with rust/coverage-baseline.txt and
+                   fail when it drops more than 0.5 points below the baseline;
+                   reads FILE when given, otherwise measures coverage again
+
+Install the tool with: cargo install cargo-llvm-cov --locked
+EOF
+}
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -p | --package)
+            if [ "$#" -lt 2 ]; then
+                echo "$1 requires a value: aibox-core or aibox-app" >&2
+                exit 2
+            fi
+            PACKAGE="$2"
+            shift 2
+            ;;
+        --lcov | --check)
+            MODE="${1#--}"
+            if [ "$#" -ge 2 ] && [ "${2#-}" = "$2" ]; then
+                LCOV_PATH="$2"
+                shift 2
+            else
+                shift
+            fi
+            ;;
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: $1" >&2
+            usage
+            exit 2
+            ;;
+    esac
+done
+
+case "$PACKAGE" in
+    aibox-core | aibox-app) ;;
+    *)
+        echo "Unknown package: $PACKAGE (supported: aibox-core, aibox-app)" >&2
+        exit 2
+        ;;
+esac
+
+find_cargo() {
+    if cargo --version >/dev/null 2>&1; then
+        command -v cargo
+        return 0
+    fi
+    for candidate in /usr/bin/cargo "$HOME/.cargo/bin/cargo"; do
+        if [ -x "$candidate" ] && "$candidate" --version >/dev/null 2>&1; then
+            echo "$candidate"
+            return 0
+        fi
+    done
+    echo "cargo not found (install rust or rustup)" >&2
+    return 1
+}
+
+CARGO="$(find_cargo)"
+export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-offscreen}"
+
+run_llvm_cov() {
+    "$CARGO" llvm-cov \
+        -p "$PACKAGE" \
+        --release \
+        --locked \
+        --manifest-path "$MANIFEST" \
+        "$@"
+}
+
+coverage_from_lcov() {
+    awk -F: '
+        /^LF:/ { lf += $2 }
+        /^LH:/ { lh += $2 }
+        END {
+            if (lf == 0) {
+                exit 1
+            }
+            printf "%.2f", 100 * lh / lf
+        }
+    ' "$1"
+}
+
+if [ "$MODE" = "check" ]; then
+    [ -n "$LCOV_PATH" ] || LCOV_PATH=""
+else
+    [ -n "$LCOV_PATH" ] || LCOV_PATH="$DEFAULT_LCOV"
+fi
+
+needs_llvm_cov=1
+if [ "$MODE" = "check" ] && [ -n "$LCOV_PATH" ]; then
+    if [ ! -f "$LCOV_PATH" ]; then
+        echo "lcov report not found: $LCOV_PATH" >&2
+        exit 1
+    fi
+    needs_llvm_cov=0
+fi
+
+if [ "$needs_llvm_cov" -eq 1 ] && ! "$CARGO" llvm-cov --version >/dev/null 2>&1; then
+    echo "cargo-llvm-cov not found. Install with:" >&2
+    echo "  cargo install cargo-llvm-cov --locked" >&2
     exit 1
 fi
 
-export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-offscreen}"
+case "$MODE" in
+    summary)
+        run_llvm_cov --summary-only
+        ;;
+    lcov)
+        run_llvm_cov --lcov --output-path "$LCOV_PATH"
+        echo "lcov report written to $LCOV_PATH"
+        ;;
+    check)
+        if [ -z "$LCOV_PATH" ]; then
+            summary_file="$(mktemp "${TMPDIR:-/tmp}/aibox-coverage-summary.XXXXXX")"
+            trap 'rm -f "$summary_file"' EXIT INT TERM
+            run_llvm_cov --summary-only >"$summary_file"
+            cat "$summary_file"
+            current="$(awk '$1 == "TOTAL" { gsub(/%/, "", $10); print $10; exit }' "$summary_file")"
+        else
+            current="$(coverage_from_lcov "$LCOV_PATH")" || current=""
+        fi
 
-exec cargo llvm-cov \
-    -p aibox-core \
-    --locked \
-    --manifest-path "$ROOT/rust/Cargo.toml" \
-    --summary-only \
-    "$@"
+        if [ -z "$current" ]; then
+            echo "could not determine line coverage" >&2
+            exit 1
+        fi
+
+        if [ ! -f "$BASELINE" ]; then
+            echo "coverage baseline not found: $BASELINE" >&2
+            exit 1
+        fi
+        baseline="$(awk 'NF && $1 !~ /^#/ { print $1; exit }' "$BASELINE")"
+
+        # Only a regression below the baseline earns a failure; small noise
+        # (and improvements) pass so the gate does not flap.
+        awk -v current="$current" -v baseline="$baseline" -v allowed="$ALLOWED_DROP" '
+            BEGIN {
+                if (current == "" || baseline == "") {
+                    print "coverage gate: missing coverage or baseline value" > "/dev/stderr"
+                    exit 2
+                }
+                if (current + 0 < baseline - allowed) {
+                    printf "coverage gate failed: %.2f%% line coverage is more than %.1f points below the %.2f%% baseline\n", current, allowed, baseline > "/dev/stderr"
+                    printf "raise rust/coverage-baseline.txt only after an intentional, reviewed improvement\n" > "/dev/stderr"
+                    exit 1
+                }
+                printf "coverage gate passed: %.2f%% line coverage (baseline %.2f%%)\n", current, baseline
+                if (current + 0 > baseline + 0) {
+                    printf "coverage improved; consider raising rust/coverage-baseline.txt to %.2f\n", current
+                }
+            }
+        '
+        ;;
+esac

@@ -56,7 +56,11 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 | [pkgbuild/aibox.svg](pkgbuild/aibox.svg) | Asset | Scalable SVG application icon. |
 | [bin/setup-system](bin/setup-system) | Script | Automated host setup script for Incus, Btrfs storage pool, UFW rules, and GPU/KVM profile. |
 | [bin/build](bin/build) | Script | Compiles the `aibox-app` binary into `rust/target/release/aibox` via `cargo build --release --locked -p aibox-app`. |
-| [bin/test](bin/test) | Script | Runs `cargo fmt --all --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test --workspace --release --locked` with `QT_QPA_PLATFORM=offscreen`. |
+| [bin/test](bin/test) | Script | Runs `cargo fmt --all --check`, `cargo clippy --all-targets -- -D warnings`, then `cargo test --workspace --release --locked` (default), `--lib --tests` (`--fast`), or `cargo nextest run` plus doctests (`--nextest`, falling back to `cargo test` when nextest is absent), with `QT_QPA_PLATFORM=offscreen`. |
+| [bin/coverage](bin/coverage) | Script | Wraps `cargo llvm-cov` for `aibox-core` (default) or `aibox-app` (Rust only): summary, `--lcov [FILE]`, and `--check [FILE]` against `rust/coverage-baseline.txt`, failing on a drop above 0.5 points. |
+| [rust/.config/nextest.toml](rust/.config/nextest.toml) | Test Config | nextest profile: `fail-fast = false`, `retries = 0` (no retries that hide flaky tests), and a 240 s hard timeout (`slow-timeout` 120 s, `terminate-after = 2`). |
+| [rust/coverage-baseline.txt](rust/coverage-baseline.txt) | Test Baseline | Stored `aibox-core` line-coverage percentage used by the CI ratchet. |
+| [.github/workflows/ci.yml](.github/workflows/ci.yml) | CI | Pull-request Arch Linux container: `./bin/test`, cached cargo tools and `rust/target`, `cargo llvm-cov nextest` lcov report, the `coverage-lcov` artifact, and the coverage ratchet. |
 | [bin/fuzz](bin/fuzz) | Script | Runs the nightly `rust/fuzz` targets with a fixed libFuzzer seed from the committed seeds (`--seconds=N`, `--build`, optional target names); never used by `./bin/test`. |
 | [rust/fuzz/](rust/fuzz) | Fuzz Harness | Standalone Cargo workspace with `cargo-fuzz` targets `incus_list_parse`, `cli_parse_args`, `backup_manifest`, and `i18n_catalog`, plus a committed seed corpus under `fuzz/seeds/` (< 120 KB) and a small `Cargo.lock`. |
 | [.github/workflows/fuzz.yml](.github/workflows/fuzz.yml) | CI | Weekly and manual `Fuzz` workflow: nightly toolchain, `cargo-fuzz`, 60 seconds per target, artifact upload on failure. |
@@ -67,6 +71,16 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 ---
 
 ## 3. Changelog
+
+### Nextest, LLVM Coverage, and Coverage Ratchet (`rust/.config/nextest.toml`, `bin/coverage`, `.github/workflows/ci.yml`)
+
+- **nextest profile**: `rust/.config/nextest.toml` sets `fail-fast = false`, `retries = 0` (a retry would hide a flaky test), and `slow-timeout` 120 s with `terminate-after = 2` for a 240 s hard timeout. nextest runs every test in its own process, so the tests that mutate `HOME`, `XDG_CONFIG_HOME`, and `AIBOX_LOCATION_FILE` no longer need a shared in-process lock.
+- **Custom harness protocol**: the four `harness = false` binaries (`aibox-core::task_lock_concurrency`, `aibox-app::backend_qobject`, `qml_interactions`, `qml_smoke`) now answer nextest's `--list --format terse` and `--ignored` discovery with one `<name>: test` line, so `./bin/test --nextest` discovers and runs them as single-unit tests instead of failing at the list phase.
+- **Coverage script**: `bin/coverage` gained `-p aibox-core|aibox-app` (QML is not instrumented), `--lcov [FILE]` (default gitignored `lcov.info`), and `--check [FILE]`, which compares line coverage with `rust/coverage-baseline.txt` and fails when it drops more than 0.5 points. `--check` reuses an existing lcov report, so CI does not instrument twice.
+- **Baseline**: `rust/coverage-baseline.txt` stores `86.67` as the starting `aibox-core` line coverage measured with `cargo llvm-cov -p aibox-core --release --summary-only` (function 82.56 %, region 87.18 %).
+- **CI**: `.github/workflows/ci.yml` installs `cargo-nextest`, `cargo-llvm-cov`, and the Arch `llvm` package, caches `~/.cargo/bin`, `~/.cargo/registry`, and `rust/target`, produces `lcov.info` with `cargo llvm-cov nextest`, uploads it as the `coverage-lcov` artifact, and enforces `./bin/coverage --check lcov.info`. The default `./bin/test` still needs neither tool and falls back to `cargo test`.
+- **Flake fixes exposed by per-test isolation**: the QML smoke harness sends Escape through the QPA shortcut path (a raw `QKeyEvent` to an inactive offscreen window was dropped under parallel load), and `backend_qobject` now reaps the fake listener's `sleep` child and `exec`s the monitor stub so nextest's leak detector stays green.
+- **Docs**: README Development documents tool installation, `./bin/test --nextest`, the coverage commands, and how to read or raise the baseline.
 
 ### Deterministic Fuzz Targets for External Parsers (`rust/fuzz/`, `bin/fuzz`, `.github/workflows/fuzz.yml`)
 

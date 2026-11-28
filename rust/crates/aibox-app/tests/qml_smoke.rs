@@ -1,3 +1,5 @@
+mod support;
+
 use std::ffi::CString;
 use std::fs;
 use std::os::raw::{c_char, c_int};
@@ -67,6 +69,10 @@ fn run_smoke_with_fixture(fixture_name: &str) {
 }
 
 fn main() {
+    if support::nextest_list_only("qml_smoke") {
+        return;
+    }
+
     let _ = aibox_app::ensure_cxx_qt_linked();
     unsafe { aibox_test_init_gui_app() };
     run_smoke_with_fixture("tokyo-night");

@@ -134,7 +134,7 @@ For headless scripting and terminal workflows, use `aibox [--project <dir>] <com
 ```bash
 ./bin/build     # compile into rust/target/release/aibox (fast loop)
 ./bin/test      # run fmt, clippy, and the Rust/Qt/QML test suite (--fast / --nextest)
-./bin/coverage  # run aibox-core coverage summary via cargo-llvm-cov
+./bin/coverage  # measure aibox-core line coverage (summary, --lcov, --check)
 ./bin/fuzz      # run the nightly fuzz targets (--seconds=N, --build, target names)
 ./bin/install   # build and install into ~/.local/ (or --system for makepkg)
 ```
@@ -159,6 +159,41 @@ rebuilds the corpus from the seeds and passes `-seed=20261128`, so each run is
 bounded by `-max_total_time` and reproducible. A weekly `Fuzz` workflow
 (`.github/workflows/fuzz.yml`) runs every target for 60 seconds and uploads
 `rust/fuzz/artifacts/` on failure; fuzzing is never a pull-request gate.
+
+`./bin/test` runs fmt and clippy, then either `cargo test` (default) or
+`cargo nextest run` plus `cargo test --doc` (`--nextest`). nextest is optional:
+when `cargo-nextest` is missing the script falls back to `cargo test`. It runs
+every test in its own process, which isolates the tests that mutate `HOME`,
+`XDG_CONFIG_HOME`, and `AIBOX_LOCATION_FILE`, and `rust/.config/nextest.toml`
+disables fail-fast, sets `retries = 0` (a retry would hide a flaky test), and
+adds a 240-second hard timeout (`slow-timeout` 120s, `terminate-after = 2`):
+
+```bash
+cargo install cargo-nextest --locked
+./bin/test --nextest
+```
+
+Coverage uses `cargo-llvm-cov`, which needs `llvm-cov` and `llvm-profdata` from
+the `llvm` package on `PATH`. `./bin/coverage` measures `aibox-core` by default;
+`-p aibox-app` measures only the Rust side of the app crate because QML is not
+instrumented. `--lcov` writes `lcov.info` (gitignored), and `--check` compares
+line coverage with `rust/coverage-baseline.txt`, failing when it drops more than
+0.5 points below the stored value:
+
+```bash
+cargo install cargo-llvm-cov --locked
+./bin/coverage                     # summary
+./bin/coverage -p aibox-app        # Rust-only app coverage
+./bin/coverage --lcov              # write ./lcov.info
+./bin/coverage --check             # measure, then compare with the baseline
+./bin/coverage --check lcov.info   # compare an existing report (CI)
+```
+
+Raise `rust/coverage-baseline.txt` manually only after reviewing an intentional
+improvement. CI (`.github/workflows/ci.yml`) installs both tools, produces
+`lcov.info` with `cargo llvm-cov nextest`, uploads it as the `coverage-lcov`
+artifact, and runs the ratchet check; the default `./bin/test` never needs
+either tool.
 
 `rust/crates/aibox-core/tests/properties.rs` covers pure parsers and normalizers with seeded xorshift generators, so every property test is reproducible from its printed seed and runs under the normal `--release` profile. To debug a failure with unwinding panics, use the `test-release` profile (it inherits release speed but keeps `panic = "unwind"`; the release profile stays `panic = "abort"`):
 

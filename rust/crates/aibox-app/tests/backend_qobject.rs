@@ -1,3 +1,5 @@
+mod support;
+
 use std::ffi::CString;
 use std::fs;
 use std::os::raw::{c_char, c_int, c_void};
@@ -806,8 +808,7 @@ if [ "$1" = "file" ]; then
     exec sleep 60
 fi
 if [ "$1" = "monitor" ]; then
-    sleep 30
-    exit 0
+    exec sleep 30
 fi
 exit 0
 "#,
@@ -869,6 +870,13 @@ exit 0
         "environment list must use the fileAccessActive key: {envs}"
     );
 
+    // `disable_file_access` kills the listener shell by its recorded PID, so
+    // capture the shell's `sleep` child first: killing only the shell would
+    // orphan that child (nextest reports it as a leak).
+    let listener_pid = listener.id();
+    let children_path = format!("/proc/{listener_pid}/task/{listener_pid}/children");
+    let child_pids = fs::read_to_string(&children_path).unwrap_or_default();
+
     backend.disable_file_access("probe-box");
     let selected_off: serde_json::Value =
         serde_json::from_str(&backend.selected_env_json()).expect("selected env json");
@@ -878,13 +886,25 @@ exit 0
     );
     assert!(!fa_dir.join("probe-box.json").exists());
 
+    // The listener shell is already gone; kill the child it left behind.
     let _ = listener.kill();
     let _ = listener.wait();
+    for pid in child_pids
+        .split_whitespace()
+        .filter_map(|pid| pid.parse::<i32>().ok())
+    {
+        // SAFETY: SIGKILL only targets the listener's own short-lived child.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
     drop(backend);
     std::env::set_var("PATH", old_path);
 }
 
 fn main() {
+    if support::nextest_list_only("backend_qobject") {
+        return;
+    }
+
     let _ = aibox_app::ensure_cxx_qt_linked();
     unsafe { aibox_test_init_gui_app() };
 

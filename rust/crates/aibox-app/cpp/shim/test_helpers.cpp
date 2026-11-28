@@ -814,15 +814,17 @@ int aibox_test_qml_smoke_with_theme(const char *theme_dir, char *err_buf, int er
 
                     win->setProperty(prop, true);
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-                    if (QGuiApplication::focusWindow() != win) {
-                        win->requestActivate();
-                        QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+                    // Escape needs the application shortcut path: a raw
+                    // QKeyEvent sent to an inactive offscreen window is
+                    // dropped by QShortcutMap, which made this flaky under
+                    // nextest's parallel load.
+                    QString esc_err;
+                    if (!send_platform_key(win, Qt::Key_Escape, Qt::NoModifier, QString(), esc_err)) {
+                        copy_to_buf(esc_err, err_buf, err_buf_len);
+                        rc = 1;
+                        win->setProperty(prop, false);
+                        break;
                     }
-                    QKeyEvent escPress(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
-                    QKeyEvent escRelease(QEvent::KeyRelease, Qt::Key_Escape, Qt::NoModifier);
-                    QCoreApplication::sendEvent(win, &escPress);
-                    QCoreApplication::sendEvent(win, &escRelease);
-                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
                     if (win->property(prop).toBool()) {
                         copy_to_buf(
                             QStringLiteral("Escape did not close modal: %1 (active=%2, firstRun=%3)")

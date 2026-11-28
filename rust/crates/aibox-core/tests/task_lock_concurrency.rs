@@ -43,6 +43,10 @@ const LIVE_SLEEP_SECONDS: &str = "30";
 type Scenario = (&'static str, fn() -> Result<(), String>);
 
 fn main() {
+    if common::nextest_list_only("task_lock_concurrency") {
+        return;
+    }
+
     if let Ok(lock_dir) = std::env::var(CHILD_DIR_ENV) {
         run_child_mode(Path::new(&lock_dir));
     }

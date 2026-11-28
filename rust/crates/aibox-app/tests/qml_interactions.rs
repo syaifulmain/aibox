@@ -1,3 +1,5 @@
+mod support;
+
 use std::ffi::CString;
 use std::fs;
 use std::os::raw::{c_char, c_int};
@@ -55,6 +57,10 @@ fn scenario_message(buf: &[u8]) -> String {
 }
 
 fn main() {
+    if support::nextest_list_only("qml_interactions") {
+        return;
+    }
+
     let _ = aibox_app::ensure_cxx_qt_linked();
     unsafe { aibox_test_init_gui_app() };
 

@@ -5,3 +5,4 @@
 /.aibox/
 /rust/target/
 /temp/
+/lcov.info
