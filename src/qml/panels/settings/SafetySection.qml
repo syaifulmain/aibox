@@ -37,6 +37,7 @@ ColumnLayout {
         }
 
         CheckRow {
+            objectName: "settingsAutoSnapshotToggle"
             Layout.fillWidth: true
             checked: app.isAutoSnapshotEnabledDraft
             text: qsTr("Enable auto-snapshots by default")
@@ -212,6 +213,7 @@ ColumnLayout {
         Item { Layout.fillWidth: true }
 
         ActionButton {
+            objectName: "settingsSaveSafetyButton"
             label: qsTr("Save Safety Settings")
             variant: "primary"
             onClicked: {

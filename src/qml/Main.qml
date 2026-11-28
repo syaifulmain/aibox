@@ -48,7 +48,9 @@ AppState {
 
     Item {
         anchors.fill: parent
-        focus: true
+        // The root only owns focus while no modal is open; an open dialog's
+        // focus scope then owns Tab navigation.
+        focus: !win.anyModalOpen
         Keys.onEscapePressed: shortcutMap.handleEscape()
         LayoutMirroring.enabled: Qt.application.layoutDirection === Qt.RightToLeft
         LayoutMirroring.childrenInherit: true
@@ -56,6 +58,9 @@ AppState {
         ColumnLayout {
             anchors.fill: parent
             spacing: 0
+            // While a modal is open the background is inert, which also keeps
+            // Tab focus inside the modal instead of reaching hidden controls.
+            enabled: !win.anyModalOpen
 
             AppHeader {
                 app: win

@@ -50,6 +50,7 @@ ColumnLayout {
 
         FlatInput {
             id: createNameField
+            objectName: "createNameField"
             Layout.fillWidth: true
             placeholder: qsTr("e.g. pos-desktop, flutter-mobile, web-api")
             text: root.app.newEnvName

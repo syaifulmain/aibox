@@ -45,11 +45,20 @@ Rectangle {
 
         MouseArea { anchors.fill: parent }
 
-        ColumnLayout {
-            id: body
+        // A focus scope keeps Tab navigation inside the open dialog instead of
+        // walking back into the (inert) main window behind the scrim.
+        FocusScope {
+            id: focusScope
+            objectName: "modalFocusScope"
             anchors.fill: parent
             anchors.margins: root.padding
-            spacing: root.contentSpacing
+            focus: root.open
+
+            ColumnLayout {
+                id: body
+                anchors.fill: parent
+                spacing: root.contentSpacing
+            }
         }
     }
 }

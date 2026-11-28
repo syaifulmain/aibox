@@ -711,6 +711,10 @@ pub mod qobject {
         fn save_secret(self: Pin<&mut Backend>, name: &QString, value: &QString) -> QString;
 
         #[qinvokable]
+        #[cxx_name = "isValidSecretName"]
+        fn is_valid_secret_name(&self, name: &QString) -> bool;
+
+        #[qinvokable]
         #[cxx_name = "deleteSecret"]
         fn delete_secret(self: Pin<&mut Backend>, name: &QString) -> QString;
 

@@ -278,6 +278,7 @@ ModalDialog {
             spacing: Style.gap
 
             FlatInput {
+                objectName: "secretNameField"
                 Layout.preferredWidth: 210
                 text: app.secretNameDraft
                 placeholder: "ANTHROPIC_API_KEY"
@@ -289,6 +290,7 @@ ModalDialog {
             }
 
             FlatInput {
+                objectName: "secretValueField"
                 Layout.fillWidth: true
                 text: app.secretValueDraft
                 echoMode: TextInput.Password
@@ -301,9 +303,12 @@ ModalDialog {
             }
 
             ActionButton {
+                objectName: "secretSaveButton"
                 label: qsTr("Save")
                 variant: "primary"
                 disabled: app.secretNameDraft.trim().length === 0
+                          || !backend.isValidSecretName(app.secretNameDraft.trim())
+                          || app.secretValueDraft.length === 0
                 onClicked: secretsDialogRoot.saveDraft()
             }
         }

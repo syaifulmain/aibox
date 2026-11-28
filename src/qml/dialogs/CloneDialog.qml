@@ -46,6 +46,7 @@ ModalDialog {
 
         FlatInput {
             id: cloneNameField
+            objectName: "cloneNameField"
             Layout.fillWidth: true
             placeholder: qsTr("e.g. agent-sandbox-2")
             text: app.cloneNewName
@@ -62,9 +63,11 @@ ModalDialog {
 
     DialogFooter {
         ActionButton {
+            objectName: "cloneSubmitButton"
             label: qsTr("Clone Environment")
             variant: "primary"
             disabled: backend.busy || app.cloneNewName.trim().length === 0
+                      || app.cloneNewName.trim() === app.cloneSourceName
             onClicked: {
                 backend.cloneEnvironment(app.cloneSourceName, app.cloneNewName)
                 if (backend.errorMessage.length === 0)

@@ -19,6 +19,11 @@ path = "tests/backend_qobject.rs"
 harness = false
 
 [[test]]
+name = "qml_interactions"
+path = "tests/qml_interactions.rs"
+harness = false
+
+[[test]]
 name = "qml_smoke"
 path = "tests/qml_smoke.rs"
 harness = false

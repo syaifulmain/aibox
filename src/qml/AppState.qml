@@ -308,6 +308,20 @@ ApplicationWindow {
         win.restoreDialogVisible = true
     }
 
+    // Duplicate names are rejected by the backend too, but the form should not
+    // offer a submit that is guaranteed to fail.
+    function isEnvironmentNameTaken(candidate) {
+        const name = (candidate || "").trim()
+        if (name.length === 0)
+            return false
+        const envs = backend.environments || []
+        for (let i = 0; i < envs.length; ++i) {
+            if (envs[i] && envs[i].name === name)
+                return true
+        }
+        return false
+    }
+
     function openCreateDialog(osId, templateName) {
         win.newEnvName = ""
         win.newEnvSharedPath = ""

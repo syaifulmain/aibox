@@ -6,6 +6,7 @@ import "create"
 
 ModalDialog {
     id: createDialogRoot
+    objectName: "createDialog"
     property QtObject app: null
     open: app.createVisible
     size: "md"
@@ -95,9 +96,11 @@ ModalDialog {
         visible: !backend.busy
 
         ActionButton {
+            objectName: "createSubmitButton"
             label: app.createFromTemplate ? qsTr("Create from Template") : qsTr("Create Environment")
             variant: "primary"
             disabled: backend.busy || app.newEnvName.trim().length === 0
+                      || app.isEnvironmentNameTaken(app.newEnvName)
                       || (app.createFromTemplate && app.newEnvTemplateName.length === 0)
                       || (!app.createFromTemplate && app.newEnvCreateUser && app.newEnvUserName.trim().length === 0)
             onClicked: {

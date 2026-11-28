@@ -264,7 +264,7 @@ ModalDialog {
                 model: backend.recordedSessions
 
                 delegate: Rectangle {
-                    id: historyItem
+                    id: sessionItem
                     required property var modelData
                     readonly property bool selected: app.selectedSessionId === (modelData.id || "")
                     width: sessionsListView.width

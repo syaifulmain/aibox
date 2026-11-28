@@ -56,6 +56,10 @@ impl qobject::Backend {
         self.as_mut().sync_secrets_properties();
     }
 
+    pub fn is_valid_secret_name(&self, name: &QString) -> bool {
+        aibox_core::secrets::is_valid_secret_name(name.to_string().trim())
+    }
+
     pub fn reload_environment_secrets(mut self: Pin<&mut Self>, env_name: &QString) {
         let env_s = env_name.to_string();
         let assigned = self.assigned_secrets_for(&env_s);

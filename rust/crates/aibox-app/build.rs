@@ -28,6 +28,40 @@ fn configure_linker() {
     env::set_var("CARGO_ENCODED_RUSTFLAGS", updated);
 }
 
+/// Qt installs `qpa/qwindowsysteminterface.h` and other implementation headers
+/// only under the versioned module directory. The offscreen interaction tests
+/// inject synthetic platform key events through it so QML `Shortcut` bindings
+/// see the same path as real input.
+fn qt_gui_qpa_include_dir() -> Option<PathBuf> {
+    for tool in ["qmake6", "qmake", "qtpaths6", "qtpaths"] {
+        let Ok(headers) = Command::new(tool)
+            .args(["-query", "QT_INSTALL_HEADERS"])
+            .output()
+        else {
+            continue;
+        };
+        if !headers.status.success() {
+            continue;
+        }
+        let Ok(version) = Command::new(tool).args(["-query", "QT_VERSION"]).output() else {
+            continue;
+        };
+        if !version.status.success() {
+            continue;
+        }
+        let headers = String::from_utf8_lossy(&headers.stdout).trim().to_string();
+        let version = String::from_utf8_lossy(&version.stdout).trim().to_string();
+        let dir = PathBuf::from(headers)
+            .join("QtGui")
+            .join(version)
+            .join("QtGui");
+        if dir.is_dir() {
+            return Some(dir);
+        }
+    }
+    None
+}
+
 fn main() {
     configure_linker();
 
@@ -79,11 +113,15 @@ fn main() {
     }
 
     let source_dir_define = format!("\"{}\"", root_dir.display());
+    let qpa_include_dir = qt_gui_qpa_include_dir();
     // SAFETY: We only configure C++17 and include paths for the Qt C++ shims.
     unsafe {
         builder = builder.cc_builder(move |cc| {
             cc.std("c++17");
             cc.include(&cpp_dir);
+            if let Some(dir) = qpa_include_dir.as_ref() {
+                cc.include(dir);
+            }
             cc.define("AIBOX_SOURCE_DIR", source_dir_define.as_str());
         });
     }

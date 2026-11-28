@@ -9,6 +9,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QKeyEvent>
+#include <QMetaObject>
 #include <QMouseEvent>
 #include <QMutex>
 #include <QQmlApplicationEngine>
@@ -18,6 +19,8 @@
 #include <QString>
 #include <QStringList>
 #include <QUrl>
+#include <QVariant>
+#include <qpa/qwindowsysteminterface.h>
 
 #include <algorithm>
 #include <cmath>
@@ -101,6 +104,386 @@ QQuickItem *find_visible_close_button(QQuickItem *item) {
             return found;
     }
     return nullptr;
+}
+
+void pump_events(int max_ms = 40) {
+    QCoreApplication::processEvents(QEventLoop::AllEvents, max_ms);
+}
+
+QQuickItem *find_visible_item(QQuickItem *item, const QString &object_name) {
+    if (!item || !item->isVisible())
+        return nullptr;
+    if (item->objectName() == object_name && item->width() > 0 && item->height() > 0)
+        return item;
+    const auto children = item->childItems();
+    for (QQuickItem *child : children) {
+        if (QQuickItem *found = find_visible_item(child, object_name))
+            return found;
+    }
+    return nullptr;
+}
+
+// Dialogs load through a Loader, so give the scene a bounded window to finish
+// instantiating instead of assuming a fixed number of event loop turns.
+QQuickItem *wait_for_visible_item(QQuickWindow *win, const QString &object_name, int timeout_ms = 2000) {
+    constexpr int slice_ms = 20;
+    for (int elapsed = 0; elapsed <= timeout_ms; elapsed += slice_ms) {
+        if (QQuickItem *found = find_visible_item(win->contentItem(), object_name))
+            return found;
+        pump_events(slice_ms);
+    }
+    return nullptr;
+}
+
+QQuickItem *find_visible_modal(QQuickItem *item) {
+    if (!item || !item->isVisible())
+        return nullptr;
+    const char *cls = item->metaObject()->className();
+    if (cls && std::strncmp(cls, "ModalDialog_QMLTYPE", 19) == 0 && item->width() > 0 && item->height() > 0)
+        return item;
+    const auto children = item->childItems();
+    for (QQuickItem *child : children) {
+        if (QQuickItem *found = find_visible_modal(child))
+            return found;
+    }
+    return nullptr;
+}
+
+bool control_disabled(QQuickItem *item) {
+    return item && item->property("disabled").toBool();
+}
+
+bool require_item(QQuickItem *item, const QString &name, QString &err) {
+    if (item)
+        return true;
+    err = QStringLiteral("Missing or invisible QML control '%1'").arg(name);
+    return false;
+}
+
+bool set_field_text(QQuickItem *field, const QString &name, const QString &text, QString &err) {
+    if (!require_item(field, name, err))
+        return false;
+    field->setProperty("text", text);
+    pump_events();
+    return true;
+}
+
+bool click_control(QQuickItem *control, const QString &name, QString &err) {
+    if (!require_item(control, name, err))
+        return false;
+    if (control_disabled(control)) {
+        err = QStringLiteral("Control '%1' is unexpectedly disabled").arg(name);
+        return false;
+    }
+    if (!QMetaObject::invokeMethod(control, "clicked", Qt::DirectConnection)) {
+        err = QStringLiteral("Control '%1' does not expose a clicked() signal").arg(name);
+        return false;
+    }
+    pump_events();
+    return true;
+}
+
+// ApplicationShortcut is matched by the platform event path, not by sending
+// QKeyEvent straight to the window, so shortcut scenarios go through QPA.
+bool send_platform_key(QQuickWindow *win, int key, Qt::KeyboardModifiers modifiers, const QString &text, QString &err) {
+    if (QGuiApplication::focusWindow() != win) {
+        win->requestActivate();
+        pump_events(80);
+    }
+    const bool press_ok =
+        QWindowSystemInterface::handleKeyEvent(win, QEvent::KeyPress, key, modifiers, text);
+    const bool release_ok =
+        QWindowSystemInterface::handleKeyEvent(win, QEvent::KeyRelease, key, modifiers, text);
+    QWindowSystemInterface::flushWindowSystemEvents();
+    pump_events(80);
+    if (!press_ok || !release_ok) {
+        err = QStringLiteral("Could not deliver synthetic key event %1").arg(key);
+        return false;
+    }
+    return true;
+}
+
+bool focus_inside(QQuickWindow *win, QQuickItem *root) {
+    QQuickItem *item = win->activeFocusItem();
+    for (; item != nullptr; item = item->parentItem()) {
+        if (item == root)
+            return true;
+    }
+    return false;
+}
+
+int scenario_create_validation(QQuickWindow *win, Backend &backend, QString &err) {
+    win->setProperty("createVisible", true);
+    pump_events(80);
+
+    QQuickItem *name_field = wait_for_visible_item(win, QStringLiteral("createNameField"));
+    QQuickItem *submit = wait_for_visible_item(win, QStringLiteral("createSubmitButton"));
+    if (!require_item(name_field, QStringLiteral("createNameField"), err)
+        || !require_item(submit, QStringLiteral("createSubmitButton"), err))
+        return 1;
+
+    if (!set_field_text(name_field, QStringLiteral("createNameField"), QString(), err))
+        return 1;
+    if (!control_disabled(submit)) {
+        err = QStringLiteral("Create submit is enabled with an empty environment name");
+        return 1;
+    }
+
+    if (!set_field_text(name_field, QStringLiteral("createNameField"), QStringLiteral("session-08-create"), err))
+        return 1;
+    if (control_disabled(submit)) {
+        err = QStringLiteral("Create submit stays disabled for a valid unique environment name");
+        return 1;
+    }
+
+    if (!set_field_text(name_field, QStringLiteral("createNameField"), QStringLiteral("flutter-pos"), err))
+        return 1;
+    if (!control_disabled(submit)) {
+        if (!click_control(submit, QStringLiteral("createSubmitButton"), err))
+            return 1;
+        pump_events(80);
+        if (backend.getErrorMessage().trimmed().isEmpty()) {
+            err = QStringLiteral("Duplicate environment name was accepted without a validation error");
+            return 1;
+        }
+        backend.clearError();
+    }
+
+    win->setProperty("createVisible", false);
+    pump_events();
+    return 0;
+}
+
+int scenario_clone_validation(QQuickWindow *win, Backend &backend, QString &err) {
+    Q_UNUSED(backend);
+    win->setProperty("cloneSourceName", QStringLiteral("flutter-pos"));
+    win->setProperty("cloneNewName", QStringLiteral("flutter-pos"));
+    win->setProperty("cloneVisible", true);
+    pump_events(80);
+
+    QQuickItem *name_field = wait_for_visible_item(win, QStringLiteral("cloneNameField"));
+    QQuickItem *submit = wait_for_visible_item(win, QStringLiteral("cloneSubmitButton"));
+    if (!require_item(name_field, QStringLiteral("cloneNameField"), err)
+        || !require_item(submit, QStringLiteral("cloneSubmitButton"), err))
+        return 1;
+
+    if (!set_field_text(name_field, QStringLiteral("cloneNameField"), QStringLiteral("flutter-pos"), err))
+        return 1;
+    if (!control_disabled(submit)) {
+        err = QStringLiteral("Clone submit is enabled when the new name equals the source name");
+        return 1;
+    }
+
+    if (!set_field_text(name_field, QStringLiteral("cloneNameField"), QString(), err))
+        return 1;
+    if (!control_disabled(submit)) {
+        err = QStringLiteral("Clone submit is enabled with an empty name");
+        return 1;
+    }
+
+    if (!set_field_text(name_field, QStringLiteral("cloneNameField"), QStringLiteral("flutter-pos-copy"), err))
+        return 1;
+    if (control_disabled(submit)) {
+        err = QStringLiteral("Clone submit stays disabled for a valid unique name");
+        return 1;
+    }
+
+    win->setProperty("cloneVisible", false);
+    pump_events();
+    return 0;
+}
+
+int scenario_settings_toggle(QQuickWindow *win, Backend &backend, QString &err) {
+    win->setProperty("settingsVisible", true);
+    win->setProperty("settingsSection", 4);
+    pump_events(120);
+
+    QQuickItem *toggle =
+        wait_for_visible_item(win, QStringLiteral("settingsAutoSnapshotToggle"));
+    QQuickItem *save =
+        wait_for_visible_item(win, QStringLiteral("settingsSaveSafetyButton"));
+    if (!require_item(toggle, QStringLiteral("settingsAutoSnapshotToggle"), err)
+        || !require_item(save, QStringLiteral("settingsSaveSafetyButton"), err))
+        return 1;
+
+    const bool before = backend.getAutoSnapshotEnabled();
+    if (!QMetaObject::invokeMethod(toggle, "toggled", Qt::DirectConnection)) {
+        err = QStringLiteral("settingsAutoSnapshotToggle does not expose toggled()");
+        return 1;
+    }
+    pump_events();
+    if (!click_control(save, QStringLiteral("settingsSaveSafetyButton"), err))
+        return 1;
+    pump_events(120);
+
+    if (backend.getAutoSnapshotEnabled() == before) {
+        err = QStringLiteral("Saving the auto-snapshot toggle did not change the backend property");
+        return 1;
+    }
+
+    win->setProperty("settingsVisible", false);
+    pump_events();
+    return 0;
+}
+
+int scenario_secrets_validation(QQuickWindow *win, Backend &backend, QString &err) {
+    Q_UNUSED(backend);
+    win->setProperty("secretsScope", QStringLiteral("global"));
+    win->setProperty("secretsEnvName", QString());
+    win->setProperty("secretNameDraft", QString());
+    win->setProperty("secretValueDraft", QString());
+    win->setProperty("secretsVisible", true);
+    pump_events(80);
+
+    QQuickItem *name_field = wait_for_visible_item(win, QStringLiteral("secretNameField"));
+    QQuickItem *value_field = wait_for_visible_item(win, QStringLiteral("secretValueField"));
+    QQuickItem *save = wait_for_visible_item(win, QStringLiteral("secretSaveButton"));
+    if (!require_item(name_field, QStringLiteral("secretNameField"), err)
+        || !require_item(value_field, QStringLiteral("secretValueField"), err)
+        || !require_item(save, QStringLiteral("secretSaveButton"), err))
+        return 1;
+
+    if (!set_field_text(name_field, QStringLiteral("secretNameField"), QStringLiteral("not-a-valid-name"), err))
+        return 1;
+    if (!set_field_text(value_field, QStringLiteral("secretValueField"), QStringLiteral("placeholder-value"), err))
+        return 1;
+    if (!control_disabled(save)) {
+        err = QStringLiteral("Secret save is enabled for an invalid secret name");
+        return 1;
+    }
+
+    if (!set_field_text(name_field, QStringLiteral("secretNameField"), QStringLiteral("AIBOX_TEST_SECRET"), err))
+        return 1;
+    if (!set_field_text(value_field, QStringLiteral("secretValueField"), QString(), err))
+        return 1;
+    if (!control_disabled(save)) {
+        err = QStringLiteral("Secret save is enabled with an empty value");
+        return 1;
+    }
+
+    if (!set_field_text(value_field, QStringLiteral("secretValueField"), QStringLiteral("placeholder-value"), err))
+        return 1;
+    if (control_disabled(save)) {
+        err = QStringLiteral("Secret save stays disabled for a valid name and value");
+        return 1;
+    }
+
+    win->setProperty("secretNameDraft", QString());
+    win->setProperty("secretValueDraft", QString());
+    win->setProperty("secretsVisible", false);
+    pump_events();
+    return 0;
+}
+
+int scenario_shortcut_n(QQuickWindow *win, Backend &backend, QString &err) {
+    Q_UNUSED(backend);
+    if (win->property("createVisible").toBool()) {
+        err = QStringLiteral("Create dialog was already open before pressing N");
+        return 1;
+    }
+    if (!send_platform_key(win, Qt::Key_N, Qt::NoModifier, QStringLiteral("n"), err))
+        return 1;
+    if (!win->property("createVisible").toBool()) {
+        err = QStringLiteral("Pressing N did not open the create dialog");
+        return 1;
+    }
+    win->setProperty("createVisible", false);
+    pump_events();
+    return 0;
+}
+
+int scenario_shortcut_help(QQuickWindow *win, Backend &backend, QString &err) {
+    Q_UNUSED(backend);
+    if (!send_platform_key(win, Qt::Key_Question, Qt::NoModifier, QStringLiteral("?"), err))
+        return 1;
+    if (!win->property("helpVisible").toBool()) {
+        err = QStringLiteral("Pressing ? did not open the shortcuts overlay");
+        return 1;
+    }
+    if (!send_platform_key(win, Qt::Key_Question, Qt::NoModifier, QStringLiteral("?"), err))
+        return 1;
+    if (win->property("helpVisible").toBool()) {
+        err = QStringLiteral("Pressing ? twice did not close the shortcuts overlay");
+        return 1;
+    }
+    return 0;
+}
+
+int scenario_escape_order(QQuickWindow *win, Backend &backend, QString &err) {
+    Q_UNUSED(backend);
+    win->setProperty("settingsVisible", true);
+    win->setProperty("settingsSection", 2);
+    pump_events(120);
+    win->setProperty("osEditorVisible", true);
+    pump_events(60);
+    if (!win->property("osEditorVisible").toBool()) {
+        err = QStringLiteral("OS editor did not open inside the settings dialog");
+        return 1;
+    }
+
+    if (!send_platform_key(win, Qt::Key_Escape, Qt::NoModifier, QString(), err))
+        return 1;
+    if (win->property("osEditorVisible").toBool()) {
+        err = QStringLiteral("First Escape did not close the inline OS editor");
+        return 1;
+    }
+    if (!win->property("settingsVisible").toBool()) {
+        err = QStringLiteral("First Escape closed the whole settings dialog instead of the editor");
+        return 1;
+    }
+
+    if (!send_platform_key(win, Qt::Key_Escape, Qt::NoModifier, QString(), err))
+        return 1;
+    if (win->property("settingsVisible").toBool()) {
+        err = QStringLiteral("Second Escape did not close the settings dialog");
+        return 1;
+    }
+    return 0;
+}
+
+int scenario_focus_trap(QQuickWindow *win, Backend &backend, QString &err) {
+    Q_UNUSED(backend);
+    win->setProperty("createVisible", true);
+    pump_events(120);
+
+    QQuickItem *modal = find_visible_modal(win->contentItem());
+    if (!modal)
+        modal = wait_for_visible_item(win, QStringLiteral("createDialog"));
+    if (!modal) {
+        err = QStringLiteral("No visible modal dialog while the create dialog is open");
+        return 1;
+    }
+
+    QQuickItem *focus_scope = find_visible_item(modal, QStringLiteral("modalFocusScope"));
+    if (!focus_scope) {
+        err = QStringLiteral("Modal dialog has no focus scope");
+        return 1;
+    }
+    // Offscreen windows may never become active, so seed focus explicitly
+    // before exercising the Tab chain.
+    if (!QMetaObject::invokeMethod(focus_scope, "forceActiveFocus", Qt::DirectConnection)) {
+        err = QStringLiteral("Could not focus the modal focus scope");
+        return 1;
+    }
+    pump_events();
+
+    for (int step = 1; step <= 8; ++step) {
+        if (!send_platform_key(win, Qt::Key_Tab, Qt::NoModifier, QStringLiteral("\t"), err))
+            return 1;
+        QQuickItem *focused = win->activeFocusItem();
+        if (!focused || !focus_inside(win, modal)) {
+            err = QStringLiteral("Tab %1 moved focus outside the modal dialog (class=%2, name=%3)")
+                      .arg(step)
+                      .arg(focused ? QString::fromLatin1(focused->metaObject()->className())
+                                   : QStringLiteral("<none>"))
+                      .arg(focused ? focused->objectName() : QString());
+            return 1;
+        }
+    }
+
+    win->setProperty("createVisible", false);
+    pump_events();
+    return 0;
 }
 
 QUrl gallery_qml_url() {
@@ -469,6 +852,103 @@ int aibox_test_qml_smoke_with_theme(const char *theme_dir, char *err_buf, int er
                     }
                 }
             }
+        }
+
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    if (prev_demo.isNull())
+        qunsetenv("AIBOX_DEMO_MODE");
+    else
+        qputenv("AIBOX_DEMO_MODE", prev_demo);
+
+    qInstallMessageHandler(nullptr);
+
+    if (rc == 0) {
+        QMutexLocker locker(&g_msg_mutex);
+        if (!g_collected_warnings.isEmpty()) {
+            copy_to_buf(g_collected_warnings.join(QStringLiteral("\n")), err_buf, err_buf_len);
+            rc = static_cast<int>(g_collected_warnings.size());
+        }
+    }
+    return rc;
+}
+
+int aibox_test_qml_scenario(const char *theme_dir, const char *scenario, char *err_buf, int err_buf_len) {
+    aibox_test_init_gui_app();
+
+    {
+        QMutexLocker locker(&g_msg_mutex);
+        g_collected_warnings.clear();
+    }
+    qInstallMessageHandler(test_message_handler);
+
+    const QByteArray prev_demo = qgetenv("AIBOX_DEMO_MODE");
+    qputenv("AIBOX_DEMO_MODE", "1");
+
+    int rc = 0;
+    {
+        const QString scenario_name = QString::fromUtf8(scenario ? scenario : "");
+        TranslatorState translatorState;
+        TranslatorShim translator(&translatorState);
+        QCoreApplication::installTranslator(&translator);
+
+        Theme theme;
+        if (theme_dir && theme_dir[0] != '\0')
+            theme.configure(QString::fromUtf8(theme_dir), QString());
+
+        const QString base_dir = (theme_dir && theme_dir[0] != '\0')
+                                     ? QString::fromUtf8(theme_dir)
+                                     : QDir::tempPath() + QStringLiteral("/aibox-qml-scenario");
+        // Each scenario gets its own project root so settings saves never touch
+        // the repository and scenarios cannot see each other's config changes.
+        const QString project_dir = base_dir + QStringLiteral("/project-") + scenario_name;
+        QDir().mkpath(project_dir);
+
+        Backend backend;
+        backend.configure(project_dir, true);
+
+        QQmlApplicationEngine engine;
+        QObject::connect(&translatorState, &TranslatorState::changed, &engine, &QQmlEngine::retranslate);
+        aibox_set_context_property(&engine, QStringLiteral("translator"), &translatorState);
+        aibox_set_context_property(&engine, QStringLiteral("theme"), &theme);
+        aibox_set_context_property(&engine, QStringLiteral("backend"), &backend);
+        engine.load(QUrl(QStringLiteral("qrc:/Main.qml")));
+
+        if (engine.rootObjects().isEmpty()) {
+            copy_to_buf(QStringLiteral("Failed to load qrc:/Main.qml"), err_buf, err_buf_len);
+            rc = 1;
+        } else if (auto *win = qobject_cast<QQuickWindow *>(engine.rootObjects().first())) {
+            win->show();
+            win->requestActivate();
+            pump_events(80);
+
+            QString scenario_err;
+            if (scenario_name == QStringLiteral("create_validation")) {
+                rc = scenario_create_validation(win, backend, scenario_err);
+            } else if (scenario_name == QStringLiteral("clone_validation")) {
+                rc = scenario_clone_validation(win, backend, scenario_err);
+            } else if (scenario_name == QStringLiteral("settings_toggle")) {
+                rc = scenario_settings_toggle(win, backend, scenario_err);
+            } else if (scenario_name == QStringLiteral("secrets_validation")) {
+                rc = scenario_secrets_validation(win, backend, scenario_err);
+            } else if (scenario_name == QStringLiteral("shortcut_n")) {
+                rc = scenario_shortcut_n(win, backend, scenario_err);
+            } else if (scenario_name == QStringLiteral("shortcut_help")) {
+                rc = scenario_shortcut_help(win, backend, scenario_err);
+            } else if (scenario_name == QStringLiteral("escape_order")) {
+                rc = scenario_escape_order(win, backend, scenario_err);
+            } else if (scenario_name == QStringLiteral("focus_trap")) {
+                rc = scenario_focus_trap(win, backend, scenario_err);
+            } else {
+                scenario_err = QStringLiteral("Unknown QML scenario '%1'").arg(scenario_name);
+                rc = 1;
+            }
+            if (rc != 0)
+                copy_to_buf(scenario_err, err_buf, err_buf_len);
+        } else {
+            copy_to_buf(QStringLiteral("Root object is not a QQuickWindow"), err_buf, err_buf_len);
+            rc = 1;
         }
 
         QCoreApplication::removeTranslator(&translator);
