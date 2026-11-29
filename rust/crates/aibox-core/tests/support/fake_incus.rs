@@ -120,6 +120,7 @@ json_escape() {
 }
 
 print_config_json() {
+    local file key value first
     file="$(instance_dir "$1")/config"
     first=1
     if [ -f "$file" ]; then
@@ -134,6 +135,7 @@ print_config_json() {
 }
 
 print_devices_json() {
+    local dir file key value first inner
     dir="$(instance_dir "$1")/devices"
     first=1
     if [ -d "$dir" ]; then
@@ -155,6 +157,7 @@ print_devices_json() {
 }
 
 print_snapshots_json() {
+    local dir file first
     dir="$(instance_dir "$1")/snapshots"
     first=1
     printf '['
@@ -180,8 +183,10 @@ case "$cmd" in
         filter=""
         while [ $# -gt 0 ]; do
             case "$1" in
-                -f) format="${2:-}"; shift 2 ;;
-                -c) column="${2:-}"; shift 2 ;;
+                --format=json) format="json"; shift ;;
+                --format) format="${2:-}"; shift 2 ;;
+                -f|--format) format="${2:-}"; shift 2 ;;
+                -c|--columns) column="${2:-}"; shift 2 ;;
                 *) filter="$1"; shift ;;
             esac
         done
@@ -302,10 +307,20 @@ case "$cmd" in
         require_instance "$name"
         printf 'STOPPED\n' > "$(instance_dir "$name")/status"
         ;;
-    delete)
+    restart)
         name="${1:-}"
         require_instance "$name"
-        shift || true
+        printf 'RUNNING\n' > "$(instance_dir "$name")/status"
+        ;;
+    delete)
+        name=""
+        for arg in "$@"; do
+            case "$arg" in
+                -*) ;;
+                *) name="$arg"; break ;;
+            esac
+        done
+        require_instance "$name"
         rm -rf "$(instance_dir "$name")"
         ;;
     exec)
@@ -314,6 +329,15 @@ case "$cmd" in
         if [ "$(instance_status "$name")" != "RUNNING" ]; then
             echo "Error: Instance is not running" >&2
             exit 1
+        fi
+        if [ -f "$state/exec_stdout" ]; then
+            cat "$state/exec_stdout"
+        fi
+        if [ -f "$state/exec_stderr" ]; then
+            cat "$state/exec_stderr" >&2
+        fi
+        if [ -f "$state/exec_exit" ]; then
+            exit "$(cat "$state/exec_exit")"
         fi
         exit 0
         ;;
@@ -392,6 +416,17 @@ case "$cmd" in
                         [ -n "$line" ] || continue
                         printf '  %s: %s\n' "${line%%=*}" "${line#*=}"
                     done < "$(instance_dir "$name")/config"
+                fi
+                ;;
+            get)
+                name="${1:-}"
+                key="${2:-}"
+                require_instance "$name"
+                file="$(instance_dir "$name")/config"
+                if [ -f "$file" ]; then
+                    awk -v target="$key=" \
+                        'index($0, target) == 1 { print substr($0, length(target) + 1); exit }' \
+                        "$file"
                 fi
                 ;;
             device)
@@ -769,6 +804,36 @@ impl FakeIncus {
         fs::read_to_string(self.log_path()).unwrap_or_default()
     }
 
+    /// Canned `incus exec` output for service/health tests that do not run the
+    /// command inside the container themselves.
+    pub fn set_exec_output(&self, stdout: &str, stderr: &str, exit_code: i32) {
+        fs::write(self.state_dir().join("exec_stdout"), stdout).expect("write exec_stdout");
+        fs::write(self.state_dir().join("exec_stderr"), stderr).expect("write exec_stderr");
+        fs::write(self.state_dir().join("exec_exit"), exit_code.to_string())
+            .expect("write exec_exit");
+    }
+
+    pub fn clear_exec_output(&self) {
+        for name in ["exec_stdout", "exec_stderr", "exec_exit"] {
+            let _ = fs::remove_file(self.state_dir().join(name));
+        }
+    }
+
+    /// Names of every instance currently present in the fake daemon.
+    pub fn instance_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(self.state_dir().join("instances"))
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .filter(|entry| entry.path().is_dir())
+                    .filter_map(|entry| entry.file_name().into_string().ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    }
+
     pub fn btrfs_log(&self) -> String {
         fs::read_to_string(self.btrfs_log_path()).unwrap_or_default()
     }
@@ -857,7 +922,7 @@ impl FakeIncus {
         self.root.path().join("bin")
     }
 
-    fn home_dir(&self) -> PathBuf {
+    pub fn home_dir(&self) -> PathBuf {
         self.root.path().join("home")
     }
 
@@ -865,7 +930,7 @@ impl FakeIncus {
         self.root.path().join("tmp")
     }
 
-    fn config_dir(&self) -> PathBuf {
+    pub fn config_dir(&self) -> PathBuf {
         self.root.path().join("config")
     }
 
@@ -873,7 +938,7 @@ impl FakeIncus {
         self.root.path().join("runtime")
     }
 
-    fn project_dir(&self) -> PathBuf {
+    pub fn project_dir(&self) -> PathBuf {
         self.root.path().join("project")
     }
 

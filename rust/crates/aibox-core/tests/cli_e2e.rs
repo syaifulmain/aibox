@@ -1,0 +1,1315 @@
+//! End-to-end CLI tests: manifest `up`, ephemeral `run`, `exec`/`enter`
+//! forwarding, `svc`, `snapshot`, `healthcheck`, and completions/help.
+//!
+//! Every external command resolves through the stateful fake `incus` support
+//! module or a canned override, so the tests never touch a real Incus daemon,
+//! btrfs, network, or desktop session. Process-wide environment variables are
+//! serialized with a mutex because `Engine` reads `HOME`/`XDG_CONFIG_HOME` and
+//! the secrets store path from the test process.
+
+mod common;
+mod support;
+
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::rc::Rc;
+
+use aibox_core::cli::{execute_with, parse_args, CliIo};
+use aibox_core::process::{CommandOutput, CommandRunner};
+use aibox_core::snapshot::delete_snapshot_script;
+use aibox_core::util::shell::shell_quote;
+
+use support::cli_harness::EnvGuard;
+use support::fake_incus::FakeIncus;
+
+// ---------------------------------------------------------------------------
+// Captured CLI I/O
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct CaptureIo {
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    stdin: VecDeque<String>,
+    forwarded: Vec<(String, Vec<String>)>,
+    forwarded_exit: i32,
+    exec_calls: Vec<(String, Vec<String>)>,
+}
+
+impl CaptureIo {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn stdout_str(&self) -> String {
+        String::from_utf8_lossy(&self.stdout).to_string()
+    }
+
+    fn stderr_str(&self) -> String {
+        String::from_utf8_lossy(&self.stderr).to_string()
+    }
+
+    fn with_stdin(mut self, line: &str) -> Self {
+        self.stdin.push_back(line.to_string());
+        self
+    }
+}
+
+impl CliIo for CaptureIo {
+    fn write_stdout(&mut self, data: &[u8]) {
+        self.stdout.extend_from_slice(data);
+    }
+
+    fn write_stderr(&mut self, data: &[u8]) {
+        self.stderr.extend_from_slice(data);
+    }
+
+    fn read_line(&mut self) -> Option<String> {
+        self.stdin.pop_front()
+    }
+
+    fn run_forwarded(&mut self, program: &str, args: &[String]) -> i32 {
+        self.forwarded.push((program.to_string(), args.to_vec()));
+        self.forwarded_exit
+    }
+
+    fn exec_replace(&mut self, program: &str, args: &[String]) -> i32 {
+        self.exec_calls.push((program.to_string(), args.to_vec()));
+        0
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Command runner backed by the fake incus host
+// ---------------------------------------------------------------------------
+
+type BashHook = Box<dyn Fn(&str) -> Option<CommandOutput>>;
+
+/// Runs every command inside the fake host environment, with optional canned
+/// program outputs (`id`, `systemctl`, `findmnt`) and a hook for probe scripts.
+struct FakeRunner<'a> {
+    fake: &'a FakeIncus,
+    overrides: Vec<(String, CommandOutput)>,
+    bash_hook: Option<BashHook>,
+    calls: RefCell<Vec<(String, Vec<String>)>>,
+    socket_writable: bool,
+}
+
+impl<'a> FakeRunner<'a> {
+    fn new(fake: &'a FakeIncus) -> Self {
+        Self {
+            fake,
+            overrides: Vec::new(),
+            bash_hook: None,
+            calls: RefCell::new(Vec::new()),
+            socket_writable: false,
+        }
+    }
+
+    fn with_program(mut self, program: &str, output: CommandOutput) -> Self {
+        self.overrides.push((program.to_string(), output));
+        self
+    }
+
+    fn with_bash_hook(mut self, hook: impl Fn(&str) -> Option<CommandOutput> + 'static) -> Self {
+        self.bash_hook = Some(Box::new(hook));
+        self
+    }
+
+    fn calls(&self) -> Vec<(String, Vec<String>)> {
+        self.calls.borrow().clone()
+    }
+
+    fn bash_script_count(&self) -> usize {
+        self.calls
+            .borrow()
+            .iter()
+            .filter(|(program, args)| program == "/bin/bash" && !args.is_empty())
+            .count()
+    }
+}
+
+impl CommandRunner for FakeRunner<'_> {
+    fn run(&self, program: &str, args: &[&str]) -> CommandOutput {
+        self.calls.borrow_mut().push((
+            program.to_string(),
+            args.iter().map(|a| (*a).to_string()).collect(),
+        ));
+
+        if let Some(hook) = &self.bash_hook {
+            if program == "/bin/bash" && args.first() == Some(&"-c") {
+                if let Some(result) = hook(args.get(1).copied().unwrap_or("")) {
+                    return result;
+                }
+            }
+        }
+
+        if let Some((_, output)) = self.overrides.iter().find(|(name, _)| name == program) {
+            return output.clone();
+        }
+
+        run_in_fake_host(self.fake, program, args)
+    }
+
+    fn socket_writable(&self, _path: &str) -> bool {
+        self.socket_writable
+    }
+}
+
+fn run_in_fake_host(fake: &FakeIncus, program: &str, args: &[&str]) -> CommandOutput {
+    // `fake.command()` already carries PATH/HOME/XDG/FAKE_INCUS_* and the fake
+    // project working directory; `exec "$@"` keeps the caller's argv intact.
+    let mut command = fake.command();
+    command
+        .arg("-c")
+        .arg("exec \"$@\"")
+        .arg("sh")
+        .arg(program)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    match command.output() {
+        Ok(output) => CommandOutput {
+            exit_code: output.status.code().unwrap_or(-1),
+            std_out: String::from_utf8_lossy(&output.stdout).into_owned(),
+            std_err: String::from_utf8_lossy(&output.stderr).into_owned(),
+        },
+        Err(err) => CommandOutput {
+            exit_code: -1,
+            std_out: String::new(),
+            std_err: err.to_string(),
+        },
+    }
+}
+
+fn ok_output(stdout: &str) -> CommandOutput {
+    CommandOutput {
+        exit_code: 0,
+        std_out: stdout.to_string(),
+        std_err: String::new(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fake project helpers
+// ---------------------------------------------------------------------------
+
+fn svec(items: &[&str]) -> Vec<String> {
+    items.iter().map(|s| (*s).to_string()).collect()
+}
+
+fn cwd(fake: &FakeIncus) -> String {
+    fake.project_dir().to_string_lossy().to_string()
+}
+
+/// Creates `<project>/aibox/config.json` pointing at the fake workspace tree.
+fn project_config(fake: &FakeIncus) -> PathBuf {
+    let system = fake.project_dir().join("aibox");
+    fs::create_dir_all(system.join("state")).expect("create project state");
+    fs::create_dir_all(fake.workspace_base()).expect("create workspace base");
+    let config = serde_json::json!({
+        "version": 1,
+        "schemaVersion": 2,
+        "firstRunCompleted": true,
+        "workspaceBase": fake.workspace_base().to_string_lossy(),
+        "osStoragePath": fake.root().join("os-images").to_string_lossy(),
+        "autoSnapshotEnabled": false,
+        "autoSnapshotKeep": 3,
+        "diffExcludes": [".git/"],
+    });
+    fs::write(
+        system.join("config.json"),
+        serde_json::to_string_pretty(&config).expect("serialize config"),
+    )
+    .expect("write project config");
+    system
+}
+
+fn seed_environment(
+    fake: &FakeIncus,
+    name: &str,
+    running: bool,
+    workspace: &Path,
+    configs: &[(&str, &str)],
+) {
+    fs::create_dir_all(workspace).expect("create workspace");
+    let quoted_workspace = shell_quote(&workspace.to_string_lossy());
+    let mut script = format!(
+        "incus launch images:archlinux {name} -s default -p default -d root,size=20GiB \
+         && incus config device add {name} workspace disk source={quoted_workspace} path=/home/workspace shift=true"
+    );
+    for (key, value) in configs {
+        script.push_str(&format!(" && incus config set {name} {key}={value}"));
+    }
+    if !running {
+        script.push_str(&format!(" && incus stop {name}"));
+    }
+    let output = fake.run_script(&script);
+    assert!(
+        output.status.success(),
+        "seed {name} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn seed_default_environment(fake: &FakeIncus, name: &str, running: bool) {
+    seed_environment(fake, name, running, &fake.workspace_base().join(name), &[]);
+}
+
+fn seed_template(fake: &FakeIncus, name: &str) {
+    seed_environment(
+        fake,
+        name,
+        false,
+        &fake.workspace_base().join(name),
+        &[("user.aibox.template", "true")],
+    );
+}
+
+fn write_manifest(path: &Path, name: &str, autostart: bool, extra_network: &str) {
+    let body = format!(
+        "[environment]\n\
+         name = \"{name}\"\n\
+         os = \"archlinux\"\n\
+         preset = \"headless\"\n\
+         \n\
+         [resources]\n\
+         cpu = 2\n\
+         memory = \"2GiB\"\n\
+         disk = \"10GiB\"\n\
+         swap = \"Off\"\n\
+         \n\
+         [boot]\n\
+         autostart = {autostart}\n\
+         \n\
+         [integration]\n\
+         desktop = false\n\
+         audio = \"off\"\n\
+         dbus = false\n\
+         camera = false\n\
+         usb = false\n\
+         printer = false\n\
+         \n\
+         [network]\n\
+         mode = \"online\"\n\
+         {extra_network}"
+    );
+    fs::write(path, body).expect("write manifest");
+}
+
+fn run_cli(fake: &FakeIncus, runner: &FakeRunner<'_>, io: &mut CaptureIo, argv: &[&str]) -> i32 {
+    execute_with(&parse_args(&svec(argv)), io, runner, &cwd(fake))
+}
+
+// ---------------------------------------------------------------------------
+// `aibox up`
+// ---------------------------------------------------------------------------
+
+#[test]
+fn up_creates_reconciles_and_leaves_unrelated_environments_alone() {
+    let fake = FakeIncus::new();
+    let _env = EnvGuard::isolate(&fake);
+    let _system = project_config(&fake);
+    let manifest = fake.project_dir().join("aibox.toml");
+    write_manifest(&manifest, "web", false, "");
+    seed_default_environment(&fake, "other", false);
+    let runner = FakeRunner::new(&fake);
+
+    let mut create_io = CaptureIo::new();
+    assert_eq!(run_cli(&fake, &runner, &mut create_io, &["up"]), 0);
+    assert!(
+        fake.instance_exists("web"),
+        "stderr: {}",
+        create_io.stderr_str()
+    );
+    assert_eq!(fake.instance_status("web").as_deref(), Some("RUNNING"));
+    let config = fake.instance_config("web");
+    assert!(config.contains("limits.cpu=2"), "{config}");
+    assert!(config.contains("limits.memory=2GiB"), "{config}");
+    assert!(config.contains("boot.autostart=false"), "{config}");
+    assert!(fake.workspace_base().join("web").is_dir());
+    assert!(create_io.stdout_str().contains("[100%] Environment ready!"));
+
+    // The manifest only names `web`; `other` must survive untouched.
+    assert!(fake.instance_exists("other"));
+    let other_marker = fake.state_dir().join("instances/other/keep-me");
+    fs::write(&other_marker, b"marker").expect("write marker");
+    assert!(fake.workspace_base().join("other").is_dir());
+
+    // A second `up` reconciles in place instead of recreating the instance.
+    let instance_marker = fake.state_dir().join("instances/web/keep-me");
+    fs::write(&instance_marker, b"marker").expect("write marker");
+    let workspace_marker = fake.workspace_base().join("web/sentinel");
+    fs::write(&workspace_marker, b"sentinel").expect("write sentinel");
+
+    write_manifest(&manifest, "web", true, "");
+    let mut update_io = CaptureIo::new();
+    assert_eq!(run_cli(&fake, &runner, &mut update_io, &["up"]), 0);
+    let updated = fake.instance_config("web");
+    assert!(updated.contains("boot.autostart=true"), "{updated}");
+    assert!(instance_marker.exists(), "instance was recreated");
+    assert!(workspace_marker.exists(), "workspace was recreated");
+    assert!(update_io.stdout_str().contains("[100%]"));
+    assert!(fake.instance_exists("other"));
+}
+
+#[test]
+fn up_dry_run_prints_the_script_without_changing_state() {
+    let fake = FakeIncus::new();
+    let _env = EnvGuard::isolate(&fake);
+    let _system = project_config(&fake);
+    let manifest = fake.project_dir().join("aibox.toml");
+    write_manifest(&manifest, "web", false, "");
+    let runner = FakeRunner::new(&fake);
+
+    let mut io = CaptureIo::new();
+    assert_eq!(run_cli(&fake, &runner, &mut io, &["up", "--dry-run"]), 0);
+    let stdout = io.stdout_str();
+    assert!(stdout.contains("# dry-run: provision 'web'"), "{stdout}");
+    assert!(stdout.contains("incus launch"), "{stdout}");
+    assert!(!fake.instance_exists("web"));
+    assert!(!fake.workspace_base().join("web").exists());
+    assert!(!fake
+        .state_dir()
+        .join("instances")
+        .read_dir()
+        .map(|mut d| d.next().is_some())
+        .unwrap_or(false));
+
+    // Reconcile dry-run for an existing environment also leaves state alone.
+    assert_eq!(run_cli(&fake, &runner, &mut CaptureIo::new(), &["up"]), 0);
+    let before = fake.instance_config("web");
+    write_manifest(&manifest, "web", true, "");
+    let mut update_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(&fake, &runner, &mut update_io, &["up", "--dry-run"]),
+        0
+    );
+    assert!(update_io
+        .stdout_str()
+        .contains("# dry-run: reconcile 'web'"));
+    assert_eq!(fake.instance_config("web"), before);
+}
+
+#[test]
+fn up_rejects_invalid_or_duplicate_manifest_keys() {
+    let fake = FakeIncus::new();
+    let _env = EnvGuard::isolate(&fake);
+    let _system = project_config(&fake);
+    let manifest = fake.project_dir().join("aibox.toml");
+    let runner = FakeRunner::new(&fake);
+
+    let cases: [(&str, i32, &str); 7] = [
+        (
+            "[environment]\nname = \"web\"\nbogus = 1\n",
+            2,
+            "unknown key 'bogus'",
+        ),
+        (
+            "[environment]\nname = \"web\"\n[boot]\nautostart = \"yes\"\n",
+            2,
+            "Expected boolean",
+        ),
+        (
+            "[environment]\nname = \"web\"\n[resources]\ncpu = \"four\"\n",
+            2,
+            "Invalid cpu integer",
+        ),
+        (
+            "[environment]\nname = \"web\"\nname = \"other\"\n",
+            2,
+            "duplicate key 'name'",
+        ),
+        ("[environment]\nname = \"\"\n", 2, "name cannot be empty"),
+        ("[environment]\nname = \"-bad\"\n", 2, "alphanumeric/hyphen"),
+        (
+            "[environment]\nname = \"web\"\n[network]\nports = [\"80\"]\n",
+            2,
+            "Host port 80",
+        ),
+    ];
+
+    for (body, expected_rc, needle) in cases {
+        fs::write(&manifest, body).expect("write manifest");
+        let mut io = CaptureIo::new();
+        let rc = run_cli(
+            &fake,
+            &runner,
+            &mut io,
+            &["up", &manifest.to_string_lossy()],
+        );
+        assert_eq!(rc, expected_rc, "body {body:?} stderr {}", io.stderr_str());
+        assert!(
+            io.stderr_str().contains(needle),
+            "body {body:?} missing {needle:?}: {}",
+            io.stderr_str()
+        );
+        assert!(!fake.instance_exists("web"));
+    }
+
+    // A missing manifest is an operational failure, not a usage error.
+    let mut missing_io = CaptureIo::new();
+    let missing = fake.project_dir().join("missing.toml");
+    assert_eq!(
+        run_cli(
+            &fake,
+            &runner,
+            &mut missing_io,
+            &["up", &missing.to_string_lossy()]
+        ),
+        1
+    );
+    assert!(missing_io.stderr_str().contains("Failed to read"));
+}
+
+#[test]
+fn up_rolls_back_a_partially_created_environment() {
+    let fake = FakeIncus::new();
+    let _env = EnvGuard::isolate(&fake);
+    let _system = project_config(&fake);
+    let manifest = fake.project_dir().join("aibox.toml");
+    write_manifest(&manifest, "web", false, "");
+    let runner = FakeRunner::new(&fake);
+
+    // The launch succeeds and records rollback state, then the workspace
+    // device add fails, which must remove both the instance and workspace.
+    fake.set_fail_on("config.device.add");
+    let mut io = CaptureIo::new();
+    assert_eq!(run_cli(&fake, &runner, &mut io, &["up"]), 1);
+    assert!(!fake.instance_exists("web"));
+    assert!(
+        !fake.workspace_base().join("web").exists(),
+        "workspace rollback left files behind"
+    );
+    assert!(
+        io.stdout_str().contains("[rollback]"),
+        "missing rollback output: {}",
+        io.stdout_str()
+    );
+}
+
+// ---------------------------------------------------------------------------
+// `aibox run --ephemeral --from`
+// ---------------------------------------------------------------------------
+
+fn ephemeral_instances(fake: &FakeIncus) -> Vec<String> {
+    fake.instance_names()
+        .into_iter()
+        .filter(|name| name.starts_with("eph-"))
+        .collect()
+}
+
+#[test]
+fn run_ephemeral_cleans_up_on_success_and_signal_like_exit() {
+    let fake = FakeIncus::new();
+    let _env = EnvGuard::isolate(&fake);
+    let _system = project_config(&fake);
+    seed_template(&fake, "base-tpl");
+    let template_marker = fake.state_dir().join("instances/base-tpl/keep-me");
+    fs::write(&template_marker, b"marker").expect("write marker");
+    let runner = FakeRunner::new(&fake);
+
+    let mut success_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(
+            &fake,
+            &runner,
+            &mut success_io,
+            &["run", "--ephemeral", "--from", "base-tpl", "--", "true"]
+        ),
+        0
+    );
+    assert!(
+        ephemeral_instances(&fake).is_empty(),
+        "left behind: {:?}\nincus log:\n{}",
+        fake.instance_names(),
+        fake.log()
+    );
+    assert!(fake.instance_exists("base-tpl"));
+    assert!(template_marker.exists());
+
+    // Exit 130 is the shell convention for Ctrl-C; cleanup must still run.
+    let mut interrupted_io = CaptureIo::new();
+    interrupted_io.forwarded_exit = 130;
+    assert_eq!(
+        run_cli(
+            &fake,
+            &runner,
+            &mut interrupted_io,
+            &[
+                "run",
+                "--ephemeral",
+                "--from",
+                "base-tpl",
+                "--",
+                "sleep",
+                "999"
+            ]
+        ),
+        130
+    );
+    assert!(ephemeral_instances(&fake).is_empty());
+    assert!(fake.instance_exists("base-tpl"));
+}
+
+#[test]
+fn run_ephemeral_keeps_the_clone_only_on_failure_with_keep_on_fail() {
+    let fake = FakeIncus::new();
+    let _env = EnvGuard::isolate(&fake);
+    let _system = project_config(&fake);
+    seed_template(&fake, "base-tpl");
+    let runner = FakeRunner::new(&fake);
+
+    let mut keep_io = CaptureIo::new();
+    keep_io.forwarded_exit = 2;
+    assert_eq!(
+        run_cli(
+            &fake,
+            &runner,
+            &mut keep_io,
+            &[
+                "run",
+                "--ephemeral",
+                "--from",
+                "base-tpl",
+                "--keep-on-fail",
+                "--",
+                "false"
+            ]
+        ),
+        2
+    );
+    assert_eq!(ephemeral_instances(&fake).len(), 1);
+    assert!(keep_io
+        .stderr_str()
+        .contains("Kept failed ephemeral environment"));
+    assert!(fake.instance_exists("base-tpl"));
+}
+
+#[test]
+fn run_ephemeral_reports_clone_failure_and_missing_template() {
+    let fake = FakeIncus::new();
+    let _env = EnvGuard::isolate(&fake);
+    let _system = project_config(&fake);
+    seed_template(&fake, "base-tpl");
+    let runner = FakeRunner::new(&fake);
+
+    fake.set_fail_on("copy");
+    let mut clone_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(
+            &fake,
+            &runner,
+            &mut clone_io,
+            &["run", "--ephemeral", "--from", "base-tpl", "--", "true"]
+        ),
+        1
+    );
+    assert!(ephemeral_instances(&fake).is_empty());
+    assert!(fake.instance_exists("base-tpl"));
+
+    fake.clear_fail_on();
+    let mut missing_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(
+            &fake,
+            &runner,
+            &mut missing_io,
+            &["run", "--ephemeral", "--from", "missing", "--", "true"]
+        ),
+        4
+    );
+    assert!(missing_io.stderr_str().contains("was not found"));
+}
+
+// ---------------------------------------------------------------------------
+// `aibox exec` / `aibox enter`
+// ---------------------------------------------------------------------------
+
+#[test]
+fn exec_forwards_argv_exit_codes_and_space_workspaces() {
+    let fake = FakeIncus::new();
+    let _env = EnvGuard::isolate(&fake);
+    let _system = project_config(&fake);
+    let spaced_workspace = fake.project_dir().join("workspace with spaces/dev");
+    seed_environment(&fake, "dev", true, &spaced_workspace, &[]);
+    seed_environment(
+        &fake,
+        "tpl",
+        false,
+        &fake.workspace_base().join("tpl"),
+        &[("user.aibox.template", "true")],
+    );
+    let runner = FakeRunner::new(&fake);
+
+    let command = ["echo", "a b", "$(id)", "x'y", "--lines=9"];
+    let mut argv = vec!["exec", "dev", "--"];
+    argv.extend(command);
+    let mut io = CaptureIo::new();
+    let rc = run_cli(&fake, &runner, &mut io, &argv);
+    assert_eq!(
+        rc,
+        0,
+        "stdout:\n{}\nstderr:\n{}\nlist:\n{}",
+        io.stdout_str(),
+        io.stderr_str(),
+        String::from_utf8_lossy(&fake.run_script("incus list --format=json").stdout)
+    );
+    assert_eq!(io.forwarded.len(), 1);
+    let (program, args) = &io.forwarded[0];
+    assert_eq!(program, "incus");
+    assert_eq!(args[args.len() - command.len()..].to_vec(), svec(&command));
+    assert!(args.contains(&"/home/workspace".to_string()));
+
+    let mut fail_io = CaptureIo::new();
+    fail_io.forwarded_exit = 42;
+    assert_eq!(
+        run_cli(
+            &fake,
+            &runner,
+            &mut fail_io,
+            &["exec", "dev", "--", "false"]
+        ),
+        42
+    );
+
+    let mut missing_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(
+            &fake,
+            &runner,
+            &mut missing_io,
+            &["exec", "missing", "--", "true"]
+        ),
+        4
+    );
+    assert!(missing_io.stderr_str().contains("was not found"));
+
+    let mut template_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(
+            &fake,
+            &runner,
+            &mut template_io,
+            &["exec", "tpl", "--", "true"]
+        ),
+        4
+    );
+    assert!(template_io.stderr_str().contains("is a template"));
+}
+
+#[test]
+fn enter_replaces_the_process_with_incus_exec() {
+    let fake = FakeIncus::new();
+    let _env = EnvGuard::isolate(&fake);
+    let _system = project_config(&fake);
+    seed_default_environment(&fake, "dev", true);
+    let runner = FakeRunner::new(&fake);
+
+    let mut io = CaptureIo::new();
+    assert_eq!(run_cli(&fake, &runner, &mut io, &["enter", "dev"]), 0);
+    assert_eq!(io.exec_calls.len(), 1);
+    let (program, args) = &io.exec_calls[0];
+    assert_eq!(program, "incus");
+    assert_eq!(args.first().map(String::as_str), Some("exec"));
+    assert_eq!(args.get(1).map(String::as_str), Some("dev"));
+    assert!(args.iter().any(|arg| arg == "--cwd"));
+    assert!(args.iter().any(|arg| arg == "/home/workspace"));
+    assert!(io.forwarded.is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// `aibox svc`
+// ---------------------------------------------------------------------------
+
+#[test]
+fn svc_lists_systemd_and_openrc_units_and_tails_logs() {
+    let fake = FakeIncus::new();
+    let _env = EnvGuard::isolate(&fake);
+    let _system = project_config(&fake);
+    seed_default_environment(&fake, "web", true);
+    let runner = FakeRunner::new(&fake);
+
+    fake.set_exec_output(
+        "__MGR:systemd\nnginx.service loaded active running A high performance web server\nssh.service loaded active running OpenBSD Secure Shell server\n",
+        "",
+        0,
+    );
+    let mut text_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(&fake, &runner, &mut text_io, &["svc", "web", "list"]),
+        0
+    );
+    let text = text_io.stdout_str();
+    assert!(text.contains("nginx.service"), "{text}");
+    assert!(text.contains("OpenBSD Secure Shell server"), "{text}");
+
+    let mut json_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(
+            &fake,
+            &runner,
+            &mut json_io,
+            &["svc", "web", "list", "--json"]
+        ),
+        0
+    );
+    let rows: serde_json::Value =
+        serde_json::from_str(&json_io.stdout_str()).expect("valid svc json");
+    assert_eq!(rows[0]["unit"], "nginx.service");
+    assert_eq!(rows[0]["manager"], "systemd");
+
+    fake.set_exec_output(
+        "__MGR:openrc\nRunlevel: default\nnginx                                 [started]\n",
+        "",
+        0,
+    );
+    let mut openrc_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(
+            &fake,
+            &runner,
+            &mut openrc_io,
+            &["svc", "web", "list", "--json"]
+        ),
+        0
+    );
+    let openrc: serde_json::Value =
+        serde_json::from_str(&openrc_io.stdout_str()).expect("valid openrc json");
+    assert_eq!(openrc[0]["unit"], "nginx");
+    assert_eq!(openrc[0]["manager"], "openrc");
+    assert_eq!(openrc[0]["active"], "active");
+
+    fake.set_exec_output("unit log line\n", "", 0);
+    let mut logs_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(
+            &fake,
+            &runner,
+            &mut logs_io,
+            &["svc", "web", "logs", "nginx", "--lines", "20"]
+        ),
+        0
+    );
+    assert_eq!(logs_io.stdout_str(), "unit log line\n");
+
+    fake.set_exec_output("", "", 0);
+    let mut empty_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(&fake, &runner, &mut empty_io, &["svc", "web", "list"]),
+        0
+    );
+    assert!(empty_io.stdout_str().contains("No services found."));
+}
+
+#[test]
+fn svc_rejects_unsafe_units_and_unknown_actions_without_running_scripts() {
+    let fake = FakeIncus::new();
+    let _env = EnvGuard::isolate(&fake);
+    let _system = project_config(&fake);
+    seed_default_environment(&fake, "web", true);
+    seed_default_environment(&fake, "idle", false);
+    let runner = FakeRunner::new(&fake);
+
+    for argv in [
+        vec!["svc", "web", "start", "nginx; rm -rf /"],
+        vec!["svc", "web", "start", "../../etc/passwd"],
+        vec!["svc", "web", "logs", "--", "--boot"],
+        vec!["svc", "web", "restart", "$(id)"],
+    ] {
+        let scripts_before = runner.bash_script_count();
+        let mut io = CaptureIo::new();
+        assert_eq!(run_cli(&fake, &runner, &mut io, &argv), 2, "{argv:?}");
+        assert!(
+            io.stderr_str().contains("Invalid unit name"),
+            "{argv:?}: {}",
+            io.stderr_str()
+        );
+        assert_eq!(
+            runner.bash_script_count(),
+            scripts_before,
+            "{argv:?} executed a shell script"
+        );
+    }
+
+    let mut unknown_action_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(
+            &fake,
+            &runner,
+            &mut unknown_action_io,
+            &["svc", "web", "bounce", "nginx"]
+        ),
+        2
+    );
+    assert!(unknown_action_io
+        .stderr_str()
+        .contains("Unknown svc action"));
+
+    let mut missing_unit_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(
+            &fake,
+            &runner,
+            &mut missing_unit_io,
+            &["svc", "web", "restart"]
+        ),
+        2
+    );
+
+    let mut stopped_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(&fake, &runner, &mut stopped_io, &["svc", "idle", "list"]),
+        1
+    );
+    assert!(stopped_io.stderr_str().contains("is not running"));
+}
+
+// ---------------------------------------------------------------------------
+// `aibox snapshot` / `snapshots` / `restore`
+// ---------------------------------------------------------------------------
+
+#[test]
+fn snapshot_create_list_restore_and_delete_round_trip() {
+    let fake = FakeIncus::new();
+    let _env = EnvGuard::isolate(&fake);
+    let _system = project_config(&fake);
+    seed_environment(
+        &fake,
+        "dev",
+        false,
+        &fake.workspace_base().join("dev"),
+        &[("user.aibox.wssnap", "false")],
+    );
+    let runner = FakeRunner::new(&fake);
+
+    let mut create_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(
+            &fake,
+            &runner,
+            &mut create_io,
+            &["snapshot", "dev", "Pre Edit!"]
+        ),
+        0
+    );
+    assert!(fake.snapshot_exists("dev", "pre-edit"));
+    assert!(create_io.stdout_str().contains("[100%] Saved."));
+
+    let mut list_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(&fake, &runner, &mut list_io, &["snapshots", "dev"]),
+        0
+    );
+    let list_text = list_io.stdout_str();
+    assert!(list_text.contains("pre-edit"), "{list_text}");
+    assert!(list_text.contains("system"), "{list_text}");
+
+    let mut json_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(
+            &fake,
+            &runner,
+            &mut json_io,
+            &["snapshots", "dev", "--json"]
+        ),
+        0
+    );
+    let rows: serde_json::Value =
+        serde_json::from_str(&json_io.stdout_str()).expect("valid snapshots json");
+    assert_eq!(rows[0]["name"], "pre-edit");
+    assert_eq!(rows[0]["hasSystem"], true);
+    assert_eq!(rows[0]["isAuto"], false);
+
+    let mut missing_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(
+            &fake,
+            &runner,
+            &mut missing_io,
+            &["restore", "dev", "nope", "--system-only"]
+        ),
+        1
+    );
+    assert!(missing_io
+        .stderr_str()
+        .contains("System snapshot 'nope' was not found"));
+
+    let mut abort_io = CaptureIo::new().with_stdin("n\n");
+    assert_eq!(
+        run_cli(
+            &fake,
+            &runner,
+            &mut abort_io,
+            &["restore", "dev", "pre-edit"]
+        ),
+        1
+    );
+    assert!(abort_io.stderr_str().contains("Aborted."));
+
+    let mut restore_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(
+            &fake,
+            &runner,
+            &mut restore_io,
+            &["restore", "dev", "pre-edit", "--yes"]
+        ),
+        0
+    );
+    assert!(restore_io.stdout_str().contains("[100%] Restored."));
+
+    let mut invalid_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(&fake, &runner, &mut invalid_io, &["snapshot", "dev", "!!!"]),
+        2
+    );
+    assert!(!invalid_io.stderr_str().is_empty());
+
+    let mut not_found_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(
+            &fake,
+            &runner,
+            &mut not_found_io,
+            &["snapshot", "missing", "snap"]
+        ),
+        4
+    );
+
+    // The CLI has no delete subcommand; the shared script used by the GUI must
+    // still remove the Incus snapshot against the fake daemon.
+    let workspace = fake.workspace_base().join("dev");
+    let script =
+        delete_snapshot_script("dev", "pre-edit", &workspace.to_string_lossy(), true, false);
+    let output = fake.run_script(&script);
+    assert!(
+        output.status.success(),
+        "delete failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!fake.snapshot_exists("dev", "pre-edit"));
+}
+
+#[test]
+fn snapshot_refuses_to_run_while_a_background_task_holds_the_lock() {
+    let fake = FakeIncus::new();
+    let _env = EnvGuard::isolate(&fake);
+    let system = project_config(&fake);
+    seed_environment(
+        &fake,
+        "dev",
+        false,
+        &fake.workspace_base().join("dev"),
+        &[("user.aibox.wssnap", "false")],
+    );
+    let runner = FakeRunner::new(&fake);
+
+    fs::write(
+        system.join("state/task.pid"),
+        format!("{}\n", std::process::id()),
+    )
+    .expect("write task lock");
+    let mut io = CaptureIo::new();
+    assert_eq!(
+        run_cli(&fake, &runner, &mut io, &["snapshot", "dev", "blocked"]),
+        3
+    );
+    assert!(io.stderr_str().contains("background task"));
+    assert!(!fake.snapshot_exists("dev", "blocked"));
+}
+
+// ---------------------------------------------------------------------------
+// `aibox healthcheck`
+// ---------------------------------------------------------------------------
+
+#[test]
+fn healthcheck_probes_json_text_set_and_off() {
+    let fake = FakeIncus::new();
+    let _env = EnvGuard::isolate(&fake);
+    let _system = project_config(&fake);
+    seed_default_environment(&fake, "web", true);
+    let healthy = Rc::new(Cell::new(true));
+    let hook_flag = Rc::clone(&healthy);
+    let runner = FakeRunner::new(&fake).with_bash_hook(move |script| {
+        if script.contains("curl") || script.contains("nc -z") {
+            return Some(if hook_flag.get() {
+                ok_output("")
+            } else {
+                CommandOutput {
+                    exit_code: 1,
+                    std_out: String::new(),
+                    std_err: "connection refused".to_string(),
+                }
+            });
+        }
+        None
+    });
+
+    let mut set_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(
+            &fake,
+            &runner,
+            &mut set_io,
+            &["healthcheck", "web", "--set", "8080"]
+        ),
+        0
+    );
+    assert!(set_io
+        .stdout_str()
+        .contains("Configured health check for 'web' -> 127.0.0.1:8080"));
+    let config = fake.instance_config("web");
+    assert!(
+        config.contains("user.aibox.healthcheck=127.0.0.1:8080"),
+        "{config}"
+    );
+
+    let mut text_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(&fake, &runner, &mut text_io, &["healthcheck", "web"]),
+        0
+    );
+    assert!(text_io
+        .stdout_str()
+        .contains("[OK] web (127.0.0.1:8080): OK"));
+
+    let mut json_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(
+            &fake,
+            &runner,
+            &mut json_io,
+            &["healthcheck", "web", "--json"]
+        ),
+        0
+    );
+    let healthy_json: serde_json::Value =
+        serde_json::from_str(&json_io.stdout_str()).expect("valid health json");
+    assert_eq!(healthy_json["healthy"], true);
+    assert_eq!(healthy_json["restarted"], false);
+
+    healthy.set(false);
+    let mut down_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(
+            &fake,
+            &runner,
+            &mut down_io,
+            &[
+                "healthcheck",
+                "web",
+                "--url",
+                "8080",
+                "--auto-restart",
+                "--json"
+            ]
+        ),
+        1
+    );
+    let down_json: serde_json::Value =
+        serde_json::from_str(&down_io.stdout_str()).expect("valid down json");
+    assert_eq!(down_json["healthy"], false);
+    assert_eq!(down_json["restarted"], true);
+    assert_eq!(down_json["detail"], "connection refused");
+    assert_eq!(fake.instance_status("web").as_deref(), Some("RUNNING"));
+
+    let mut off_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(
+            &fake,
+            &runner,
+            &mut off_io,
+            &["healthcheck", "web", "--off"]
+        ),
+        0
+    );
+    assert!(!fake
+        .instance_config("web")
+        .contains("user.aibox.healthcheck="));
+
+    let mut invalid_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(
+            &fake,
+            &runner,
+            &mut invalid_io,
+            &["healthcheck", "web", "--set", "bad target"]
+        ),
+        2
+    );
+    assert!(invalid_io.stderr_str().contains("whitespace"));
+
+    seed_default_environment(&fake, "empty", true);
+    let mut unset_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(&fake, &runner, &mut unset_io, &["healthcheck", "empty"]),
+        2
+    );
+    assert!(unset_io
+        .stderr_str()
+        .contains("No health check target configured"));
+}
+
+#[test]
+fn check_fix_runs_only_safe_repairs_and_keeps_json_shape() {
+    let fake = FakeIncus::new();
+    let _env = EnvGuard::isolate(&fake);
+    let _system = project_config(&fake);
+    let runner = FakeRunner::new(&fake)
+        .with_program("id", ok_output("aibox-test incus-admin kvm render video\n"))
+        .with_program("systemctl", ok_output("inactive\n"))
+        .with_program(
+            "findmnt",
+            CommandOutput {
+                exit_code: 1,
+                std_out: String::new(),
+                std_err: "not mounted".to_string(),
+            },
+        );
+
+    let mut dry_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(&fake, &runner, &mut dry_io, &["check", "--json"]),
+        1
+    );
+    let dry_json: serde_json::Value =
+        serde_json::from_str(&dry_io.stdout_str()).expect("valid check json");
+    assert_eq!(dry_json["allOk"], false);
+    assert_eq!(dry_json["checks"].as_array().map(Vec::len), Some(9));
+    assert!(
+        !fake.log().contains("network create incusbr0"),
+        "dry check mutated the bridge"
+    );
+
+    let mut fix_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(&fake, &runner, &mut fix_io, &["check", "--fix", "--json"]),
+        1
+    );
+    let fix_json: serde_json::Value =
+        serde_json::from_str(&fix_io.stdout_str()).expect("valid fix json");
+    assert!(fix_json["checks"].is_array());
+    let log = fake.log();
+    assert!(log.contains("network create incusbr0"), "{log}");
+    assert!(log.contains("profile create ai-gui"), "{log}");
+
+    // Group and firewall repairs stay advisory: only bridge/profile repairs run.
+    let mut executed_programs: Vec<String> = Vec::new();
+    let mut executed_scripts: Vec<String> = Vec::new();
+    for (program, args) in runner.calls() {
+        executed_programs.push(program.clone());
+        if program == "/bin/bash" {
+            executed_scripts.push(args.join(" "));
+        }
+    }
+    for forbidden in ["usermod", "ufw", "setfacl", "mount"] {
+        assert!(
+            !executed_programs.iter().any(|program| program == forbidden),
+            "check --fix executed {forbidden}"
+        );
+        assert!(
+            !executed_scripts
+                .iter()
+                .any(|script| script.contains(forbidden)),
+            "check --fix ran a script containing {forbidden}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// `aibox completions` and `--help`
+// ---------------------------------------------------------------------------
+
+#[test]
+fn completions_and_help_cover_every_documented_option() {
+    let fake = FakeIncus::new();
+    let _env = EnvGuard::isolate(&fake);
+    let _system = project_config(&fake);
+    let runner = FakeRunner::new(&fake);
+
+    for (shell, marker) in [
+        ("bash", "_aibox_completions()"),
+        ("zsh", "#compdef aibox"),
+        ("fish", "complete -c aibox"),
+    ] {
+        let mut io = CaptureIo::new();
+        assert_eq!(run_cli(&fake, &runner, &mut io, &["completions", shell]), 0);
+        let stdout = io.stdout_str();
+        assert!(!stdout.trim().is_empty(), "{shell} produced no output");
+        assert!(stdout.contains(marker), "{shell} missing {marker}");
+        assert!(stdout.contains("dry-run"), "{shell} missing dry-run");
+    }
+
+    let mut unknown_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(
+            &fake,
+            &runner,
+            &mut unknown_io,
+            &["completions", "powershell"]
+        ),
+        2
+    );
+    assert!(unknown_io.stdout_str().is_empty());
+    assert!(unknown_io.stderr_str().contains("Error:"));
+
+    let topics = [
+        "list",
+        "check",
+        "enter",
+        "exec",
+        "start",
+        "stop",
+        "snapshot",
+        "snapshots",
+        "restore",
+        "diff",
+        "export-config",
+        "up",
+        "healthcheck",
+        "backup-schedule",
+        "run",
+        "ssh-config",
+        "svc",
+        "theme",
+        "completions",
+        "help",
+    ];
+    for topic in topics {
+        let mut io = CaptureIo::new();
+        assert_eq!(
+            run_cli(&fake, &runner, &mut io, &["help", topic]),
+            0,
+            "{topic}"
+        );
+        let stdout = io.stdout_str();
+        assert!(stdout.starts_with("Usage: aibox"), "{topic}: {stdout}");
+        assert!(!stdout.trim().is_empty());
+    }
+
+    let mut up_help_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(&fake, &runner, &mut up_help_io, &["up", "--help"]),
+        0
+    );
+    assert!(up_help_io.stdout_str().contains("--dry-run"));
+
+    let mut bad_topic_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(&fake, &runner, &mut bad_topic_io, &["help", "bogus"]),
+        2
+    );
+
+    let mut bad_flag_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(&fake, &runner, &mut bad_flag_io, &["list", "--dry-run"]),
+        2
+    );
+    assert!(bad_flag_io
+        .stderr_str()
+        .contains("--dry-run is only supported for 'up'"));
+}
