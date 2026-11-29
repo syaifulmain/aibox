@@ -18,26 +18,24 @@ Options:
                       Must be inside the committed examine_globs of
                       rust/.cargo/mutants.toml (the scope can only be narrowed).
       --shard k/n     Run only shard k of n for the selected files.
-  -j, --jobs N        Parallel cargo build/test jobs (default: 1).
   -t, --timeout N     Maximum cargo command time in seconds (default: 120).
-      --copy          Mutate copies in the scratch dir instead of the source
-                      tree (slower, but the working tree is never written).
       --list          List selected mutants without running them.
       --check         Only cargo-check the generated mutants.
   -h, --help          Show this help.
 
 Examples:
   bin/mutants -f 'crates/aibox-core/src/backup/mod.rs' --list
-  bin/mutants -f 'crates/aibox-core/src/backup/space.rs' -j 4
-  bin/mutants -f 'crates/aibox-core/src/provision/*.rs' --shard 1/4
+  bin/mutants -f 'crates/aibox-core/src/backup/space.rs' --shard 1/4
+  bin/mutants -f 'crates/aibox-core/src/provision/*.rs' --shard 1/8
 EOF
 }
 
+# Copy mode is deliberately unavailable: aibox-core includes
+# pkgbuild/aibox.svg.tpl from outside the Cargo workspace, which cargo-mutants
+# does not copy into its scratch tree, so an unmutated build fails there.
 FILES=()
 SHARD=()
-JOBS=1
 TIMEOUT=120
-MODE="--in-place"
 EXTRA=( )
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -49,15 +47,10 @@ while [ "$#" -gt 0 ]; do
             if [ "$#" -lt 2 ]; then echo "--shard requires k/n" >&2; exit 2; fi
             SHARD=(--shard "$2"); shift 2
             ;;
-        -j|--jobs)
-            if [ "$#" -lt 2 ]; then echo "--jobs requires a number" >&2; exit 2; fi
-            JOBS="$2"; shift 2
-            ;;
         -t|--timeout)
             if [ "$#" -lt 2 ]; then echo "--timeout requires seconds" >&2; exit 2; fi
             TIMEOUT="$2"; shift 2
             ;;
-        --copy) MODE=""; shift ;;
         --list) EXTRA+=(--list); shift ;;
         --check) EXTRA+=(--check); shift ;;
         -h|--help) usage; exit 0 ;;
@@ -70,11 +63,6 @@ if [ "${#FILES[@]}" -eq 0 ]; then
     echo "Select at least one file with --file (see --help)." >&2
     exit 2
 fi
-if [ -n "$MODE" ] && [ "$JOBS" -ne 1 ]; then
-    echo "--jobs is only available with --copy: cargo-mutants serializes --in-place runs." >&2
-    exit 2
-fi
-case "$JOBS" in ''|*[!0-9]*) echo "--jobs must be a positive integer" >&2; exit 2 ;; esac
 case "$TIMEOUT" in ''|*[!0-9]*) echo "--timeout must be a positive integer" >&2; exit 2 ;; esac
 
 # Refuse to start on a dirty tree: every later change is then attributable to
@@ -150,13 +138,7 @@ pathlib.Path(out_path).write_text(text[: match.start()] + replacement + text[mat
 PY
 
 cd "$ROOT/rust"
-echo "==> mutants: ${FILES[*]} (${MODE:-copy})" >&2
-if [ -n "$MODE" ]; then
-    cargo mutants -p aibox-core --config "$SCRATCH/config.toml" \
-        --output "$SCRATCH" --timeout "$TIMEOUT" "$MODE" \
-        "${SHARD[@]}" "${EXTRA[@]}"
-else
-    cargo mutants -p aibox-core --config "$SCRATCH/config.toml" \
-        --output "$SCRATCH" --timeout "$TIMEOUT" -j "$JOBS" \
-        "${SHARD[@]}" "${EXTRA[@]}"
-fi
+echo "==> mutants: ${FILES[*]} (--in-place)" >&2
+cargo mutants -p aibox-core --config "$SCRATCH/config.toml" \
+    --output "$SCRATCH" --timeout "$TIMEOUT" --in-place \
+    "${SHARD[@]}" "${EXTRA[@]}"
