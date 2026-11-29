@@ -459,9 +459,64 @@ fn send_with_credentials(mut stream: &UnixStream, data: &[u8]) -> io::Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
+    use std::time::Duration;
 
     fn text(bytes: &[u8]) -> String {
         String::from_utf8_lossy(bytes).to_string()
+    }
+
+    struct ScratchDir(PathBuf);
+
+    impl ScratchDir {
+        fn new(prefix: &str) -> Self {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "aibox-proxy-{prefix}-{}-{nanos}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&path).expect("create scratch dir");
+            Self(path)
+        }
+    }
+
+    impl Drop for ScratchDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Binds a fake filtered proxy socket and collects everything the proxy
+    /// sends upstream. The real D-Bus socket is never touched.
+    fn spawn_bus_capture(path: PathBuf) -> (thread::JoinHandle<Vec<u8>>, String) {
+        let listener = UnixListener::bind(&path).expect("bind fake bus");
+        let address = path.to_string_lossy().into_owned();
+        let handle = thread::spawn(move || {
+            let (mut bus, _) = listener.accept().expect("accept proxy connection");
+            bus.set_read_timeout(Some(Duration::from_secs(5))).ok();
+            let mut received = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                match bus.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(read) => received.extend_from_slice(&chunk[..read]),
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                        ) =>
+                    {
+                        break;
+                    }
+                    Err(_) => break,
+                }
+            }
+            received
+        });
+        (handle, address)
     }
 
     #[test]
@@ -469,6 +524,11 @@ mod tests {
         assert_eq!(uid_auth_hex(1000), "31303030");
         assert_eq!(uid_auth_hex(0), "30");
         assert_eq!(uid_auth_hex(4242), "34323432");
+        assert_eq!(uid_auth_hex(u32::MAX), "34323934393637323935");
+        assert!(!uid_auth_hex(65534).is_empty());
+        assert!(uid_auth_hex(65534)
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
     }
 
     #[test]
@@ -545,6 +605,65 @@ mod tests {
     }
 
     #[test]
+    fn non_utf8_and_unterminated_input_never_panics() {
+        let input = b"\0AUTH EXTERNAL 30\r\nHELLO \xff\xfe\r\nBEGIN\r\n\x80\x81AUTH EXTERNAL 30\r\nDATA 30\r\n";
+        let (out, consumed, begin) = rewrite_auth_lines(input, "30");
+        assert!(begin);
+        assert_eq!(
+            out,
+            b"\0AUTH EXTERNAL 30\r\nHELLO \xff\xfe\r\nBEGIN\r\n".to_vec()
+        );
+        // Everything after BEGIN is handed back byte-for-byte, including bytes
+        // that look like auth lines but are not UTF-8.
+        assert_eq!(
+            &input[consumed..],
+            b"\x80\x81AUTH EXTERNAL 30\r\nDATA 30\r\n"
+        );
+
+        // An oversized unterminated auth line is not consumed at all; the
+        // connection handler turns it into a hard error.
+        let oversized = vec![b'A'; MAX_AUTH_PENDING_BYTES + 1];
+        let (out, consumed, begin) = rewrite_auth_lines(&oversized, "31303030");
+        assert!(out.is_empty());
+        assert_eq!(consumed, 0);
+        assert!(!begin);
+    }
+
+    #[test]
+    fn parse_bus_path_rejects_nul_and_malformed_addresses() {
+        for address in [
+            "unix:path=",
+            "unix:path=%00",
+            "unix:path=/tmp/%00/socket",
+            "unix:path=/tmp/%zz",
+            "unix:path=/tmp/%FF",
+            "unix:path=/tmp/%2",
+            "unix:",
+            "",
+            ";",
+            "tcp:host=127.0.0.1,port=4444",
+            "unix:abstract=/tmp/dbus-test",
+        ] {
+            assert!(
+                parse_bus_path(address).is_err(),
+                "address should be rejected: {address:?}"
+            );
+        }
+        assert_eq!(
+            parse_bus_path("unix:path=/run/user/1000/bus").unwrap(),
+            "/run/user/1000/bus"
+        );
+        assert_eq!(
+            parse_bus_path("unix:guid=abc,path=/tmp/bus").unwrap(),
+            "/tmp/bus"
+        );
+        assert_eq!(
+            parse_bus_path("unix:path=/tmp/a%2Db;p2p:path=/ignored").unwrap(),
+            "/tmp/a-b"
+        );
+    }
+
+    #[test]
     fn parses_path_addresses_and_percent_escapes() {
         assert_eq!(
             parse_bus_path("unix:path=/run/user/1000/bus").unwrap(),
@@ -587,5 +706,69 @@ mod tests {
             "/run/user/1000/bus"
         );
         assert!(resolve_bus_path("tcp:host=127.0.0.1,port=4444").is_err());
+    }
+
+    #[test]
+    fn run_rejects_bad_addresses_before_touching_the_socket() {
+        let scratch = ScratchDir::new("run-bad");
+        let listen = scratch.0.join("never.sock");
+        let listen = listen.to_string_lossy().into_owned();
+        assert_eq!(
+            run(&listen, "tcp:host=127.0.0.1,port=4444"),
+            2,
+            "TCP addresses must be refused"
+        );
+        assert_eq!(run(&listen, ""), 2);
+        assert!(!Path::new(&listen).exists());
+    }
+
+    #[test]
+    fn proxy_rewrites_auth_and_forwards_the_raw_tail_over_a_stream_pair() {
+        let scratch = ScratchDir::new("auth-ok");
+        let (bus, bus_path) = spawn_bus_capture(scratch.0.join("filter.sock"));
+
+        let (mut client, server) = UnixStream::pair().expect("stream pair");
+        let worker = thread::spawn(move || handle_client(server, &bus_path, "31303030"));
+
+        let raw_tail: &[u8] = b"\0\xff AUTH EXTERNAL 30\r\nDATA 30\r\n";
+        let mut payload = Vec::new();
+        payload.extend_from_slice(b"AUTH EXTERNAL 30\r\nHELLO\r\nBEGIN\r\n");
+        payload.extend_from_slice(raw_tail);
+        client.write_all(&payload).expect("write auth payload");
+        client
+            .shutdown(std::net::Shutdown::Write)
+            .expect("finish client write");
+
+        assert!(worker.join().expect("proxy thread").is_ok());
+        let received = bus.join().expect("bus thread");
+        let mut expected = b"AUTH EXTERNAL 31303030\r\nHELLO\r\nBEGIN\r\n".to_vec();
+        expected.extend_from_slice(raw_tail);
+        assert_eq!(received, expected);
+    }
+
+    #[test]
+    fn proxy_rejects_an_unterminated_auth_stream_over_the_limit() {
+        let scratch = ScratchDir::new("auth-limit");
+        let (bus, bus_path) = spawn_bus_capture(scratch.0.join("filter.sock"));
+
+        let (mut client, server) = UnixStream::pair().expect("stream pair");
+        let worker = thread::spawn(move || handle_client(server, &bus_path, "31303030"));
+
+        let mut payload = b"AUTH EXTERNAL 31303030".to_vec();
+        payload.extend(std::iter::repeat_n(b'A', MAX_AUTH_PENDING_BYTES + 1));
+        client.write_all(&payload).expect("write oversized auth");
+        client
+            .shutdown(std::net::Shutdown::Write)
+            .expect("finish client write");
+
+        let error = worker
+            .join()
+            .expect("proxy thread")
+            .expect_err("oversized auth buffer must fail");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(
+            bus.join().expect("bus thread").is_empty(),
+            "nothing may be forwarded before BEGIN"
+        );
     }
 }

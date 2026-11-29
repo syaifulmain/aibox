@@ -129,6 +129,25 @@ impl Drop for TempDir {
     }
 }
 
+/// Sets the modification time of an existing file without external tools.
+pub fn set_mtime(path: &Path, modified: SystemTime) {
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .unwrap_or_else(|e| panic!("open {} to set mtime: {e}", path.display()));
+    file.set_times(fs::FileTimes::new().set_modified(modified))
+        .unwrap_or_else(|e| panic!("set mtime on {}: {e}", path.display()));
+}
+
+/// Decodes a NUL-separated byte blob, as written by the fake `incus` stubs.
+pub fn nul_separated_argv(bytes: &[u8]) -> Vec<String> {
+    bytes
+        .split(|&b| b == 0)
+        .filter(|part| !part.is_empty())
+        .map(|part| String::from_utf8_lossy(part).into_owned())
+        .collect()
+}
+
 /// Answers nextest's custom-harness discovery protocol for a binary that runs
 /// as a single unit.
 ///
