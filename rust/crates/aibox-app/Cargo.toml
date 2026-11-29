@@ -24,6 +24,11 @@ path = "tests/backend_invokables.rs"
 harness = false
 
 [[test]]
+name = "backend_domains"
+path = "tests/backend_domains.rs"
+harness = false
+
+[[test]]
 name = "qml_interactions"
 path = "tests/qml_interactions.rs"
 harness = false

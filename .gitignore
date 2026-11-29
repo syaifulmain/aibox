@@ -6,5 +6,6 @@
 /rust/target/
 /temp/
 /lcov.info
+/lcov-app.info
 /rust/mutants.out/
 /rust/mutants.out.old/

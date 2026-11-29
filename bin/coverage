@@ -3,8 +3,6 @@ set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 MANIFEST="$ROOT/rust/Cargo.toml"
-BASELINE="$ROOT/rust/coverage-baseline.txt"
-DEFAULT_LCOV="$ROOT/lcov.info"
 ALLOWED_DROP=0.5
 
 PACKAGE="aibox-core"
@@ -17,10 +15,13 @@ Usage: ./bin/coverage [-p PACKAGE] [--lcov [FILE] | --check [FILE]]
 
   (no mode)        print the line/function/region summary
   -p PACKAGE       aibox-core (default) or aibox-app (Rust code only, no QML)
-  --lcov [FILE]    write an lcov report (default: lcov.info in the repo root)
-  --check [FILE]   compare line coverage with rust/coverage-baseline.txt and
-                   fail when it drops more than 0.5 points below the baseline;
-                   reads FILE when given, otherwise measures coverage again
+  --lcov [FILE]    write an lcov report (default: lcov.info for aibox-core,
+                   lcov-app.info for aibox-app, in the repo root)
+  --check [FILE]   compare line coverage with the package baseline
+                   (rust/coverage-baseline.txt for aibox-core,
+                   rust/coverage-app-baseline.txt for aibox-app) and fail when
+                   it drops more than 0.5 points below it; reads FILE when
+                   given, otherwise measures coverage again
 
 Install the tool with: cargo install cargo-llvm-cov --locked
 EOF
@@ -58,7 +59,14 @@ while [ "$#" -gt 0 ]; do
 done
 
 case "$PACKAGE" in
-    aibox-core | aibox-app) ;;
+    aibox-core)
+        BASELINE="$ROOT/rust/coverage-baseline.txt"
+        DEFAULT_LCOV="$ROOT/lcov.info"
+        ;;
+    aibox-app)
+        BASELINE="$ROOT/rust/coverage-app-baseline.txt"
+        DEFAULT_LCOV="$ROOT/lcov-app.info"
+        ;;
     *)
         echo "Unknown package: $PACKAGE (supported: aibox-core, aibox-app)" >&2
         exit 2
@@ -158,7 +166,8 @@ case "$MODE" in
 
         # Only a regression below the baseline earns a failure; small noise
         # (and improvements) pass so the gate does not flap.
-        awk -v current="$current" -v baseline="$baseline" -v allowed="$ALLOWED_DROP" '
+        awk -v current="$current" -v baseline="$baseline" -v allowed="$ALLOWED_DROP" \
+            -v baseline_label="rust/$(basename "$BASELINE")" '
             BEGIN {
                 if (current == "" || baseline == "") {
                     print "coverage gate: missing coverage or baseline value" > "/dev/stderr"
@@ -166,12 +175,12 @@ case "$MODE" in
                 }
                 if (current + 0 < baseline - allowed) {
                     printf "coverage gate failed: %.2f%% line coverage is more than %.1f points below the %.2f%% baseline\n", current, allowed, baseline > "/dev/stderr"
-                    printf "raise rust/coverage-baseline.txt only after an intentional, reviewed improvement\n" > "/dev/stderr"
+                    printf "raise %s only after an intentional, reviewed improvement\n", baseline_label > "/dev/stderr"
                     exit 1
                 }
                 printf "coverage gate passed: %.2f%% line coverage (baseline %.2f%%)\n", current, baseline
                 if (current + 0 > baseline + 0) {
-                    printf "coverage improved; consider raising rust/coverage-baseline.txt to %.2f\n", current
+                    printf "coverage improved; consider raising %s to %.2f\n", baseline_label, current
                 }
             }
         '

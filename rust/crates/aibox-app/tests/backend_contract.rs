@@ -21,213 +21,7 @@ use std::path::{Path, PathBuf};
 /// has rows. `None` means the body only mutates QML state or orchestrates Qt, so
 /// there is no pure function to replay. Keep this list honest: an entry is
 /// rejected when the invokable already has another trace.
-const ALLOWLIST: &[(&str, &str, Option<&str>)] = &[
-    (
-        "environmentSecretsStorePath",
-        "Builds the per-environment secret store path from the replayed default path.",
-        Some("Backend::defaultSecretsStorePath"),
-    ),
-    (
-        "restoreSingleFile",
-        "Restores one file inside the workspace; the path guard is replayed by golden.",
-        Some("Backend::isSafeRelativePath"),
-    ),
-    (
-        "checkExportSpace",
-        "Measures free space before an export; the check is replayed by golden.",
-        Some("Backend::hasSufficientDiskSpace"),
-    ),
-    (
-        "readOperationLog",
-        "Reads and redacts an operation log file.",
-        Some("Backend::redactSessionLogFile"),
-    ),
-    (
-        "deleteSecret",
-        "Deletes a secret and rewrites the host store replayed by golden.",
-        Some("Backend::saveSecretsStore"),
-    ),
-    (
-        "poolWarningForCreate",
-        "Overcommit warning for the create form; the evaluator is replayed by golden.",
-        Some("Backend::evaluatePoolOvercommitWarning"),
-    ),
-    (
-        "poolWarningForQuotaEdit",
-        "Overcommit warning for the quota editor; the evaluator is replayed by golden.",
-        Some("Backend::evaluatePoolOvercommitWarning"),
-    ),
-    (
-        "validateStoragePoolResize",
-        "Validates a pool size spec; the parser is replayed by golden.",
-        Some("Backend::parsePoolSizeSpec"),
-    ),
-    (
-        "saveAppearanceSettings",
-        "Persists appearance overrides through the config writer replayed by golden.",
-        Some("Backend::saveConfig"),
-    ),
-    (
-        "readRecordedSessionLog",
-        "Reads and redacts a recorded session log.",
-        Some("Backend::redactSessionLogFile"),
-    ),
-    (
-        "openWorkspaceFolder",
-        "Spawns xdg-open for the workspace path; no backend state or return value to assert.",
-        None,
-    ),
-    (
-        "setEnvironmentWorkspaceSnapshot",
-        "Persists a per-environment flag; the snapshot snippet is replayed by golden.",
-        Some("Backend::workspaceSnapshotSnippet"),
-    ),
-    (
-        "loadWorkspaceDiff",
-        "Runs rsync in a background task; the argument builder is replayed by golden.",
-        Some("Backend::buildWorkspaceDiffArgs"),
-    ),
-    (
-        "loadFileDiff",
-        "Reads file bytes into the diff pane; the line cap is replayed by golden.",
-        Some("Backend::capDiffLines"),
-    ),
-    (
-        "setEnvironmentAutoStop",
-        "Persists a flag; the idle decision it feeds is replayed by golden.",
-        Some("Backend::evaluateIdleDecision"),
-    ),
-    (
-        "setEnvironmentDesktop",
-        "Persists an integration flag; the session wrapper it feeds is replayed by golden.",
-        Some("Backend::buildSessionWrapCommand"),
-    ),
-    (
-        "setEnvironmentAudio",
-        "Persists an integration flag; the session wrapper it feeds is replayed by golden.",
-        Some("Backend::buildSessionWrapCommand"),
-    ),
-    (
-        "setEnvironmentDbus",
-        "Persists an integration flag; the session wrapper it feeds is replayed by golden.",
-        Some("Backend::buildSessionWrapCommand"),
-    ),
-    (
-        "setEnvironmentIdleStop",
-        "Persists an idle threshold; the effective value is replayed by golden.",
-        Some("Backend::effectiveIdleStopMinutes"),
-    ),
-    (
-        "setNetworkMode",
-        "Spawns a detached task; the generated script is replayed by golden.",
-        Some("Backend::networkControlScript"),
-    ),
-    (
-        "refreshNetworkAllowlist",
-        "Resolves and renders an allowlist; CIDR resolution is replayed by golden.",
-        Some("Backend::resolveAllowlistCidrs"),
-    ),
-    (
-        "setEgressRecording",
-        "Toggles the egress ACL snippet replayed by golden.",
-        Some("aclApplyShellSnippet"),
-    ),
-    (
-        "addEgressDestinationToAllowlist",
-        "Parses the destination into an allowlist entry replayed by golden.",
-        Some("Backend::parseAllowlistEntries"),
-    ),
-    (
-        "addPortForwardWithBind",
-        "Spawns a detached task; the generated script is replayed by golden.",
-        Some("Backend::addPortForwardScript"),
-    ),
-    (
-        "removePortForward",
-        "Removes an Incus proxy device; device naming is replayed by golden.",
-        Some("Backend::proxyDeviceName"),
-    ),
-    (
-        "openForwardedPort",
-        "Spawns xdg-open for the localhost URL; no backend state or return value to assert.",
-        None,
-    ),
-    (
-        "removeExtraMount",
-        "Removes an Incus disk device; device naming is replayed by golden.",
-        Some("Backend::extraMountDeviceName"),
-    ),
-    (
-        "validateExtraMountCandidate",
-        "Validates a host path; the path check is replayed by golden.",
-        Some("Backend::validateExtraMountPath"),
-    ),
-    (
-        "updateEnvironmentResources",
-        "Spawns a detached task; the generated script is replayed by golden.",
-        Some("Backend::updateResourcesScript"),
-    ),
-    (
-        "refreshBackups",
-        "Scans archive metadata; the scanner is replayed by golden.",
-        Some("Backend::scanBackupArchives"),
-    ),
-    (
-        "refreshExportSpace",
-        "Measures free space; the disk-space check is replayed by golden.",
-        Some("Backend::hasSufficientDiskSpace"),
-    ),
-    (
-        "copyAiCommand",
-        "Renders the enter command for the clipboard; the command is replayed by golden.",
-        Some("Backend::buildEnterCommand"),
-    ),
-    (
-        "setEnvironmentSecrets",
-        "Persists the selected secret names; parsing is replayed by golden.",
-        Some("Backend::parseEnvSecretNames"),
-    ),
-    (
-        "resizeStoragePool",
-        "Spawns a detached task; the generated script is replayed by golden.",
-        Some("Backend::resizeStoragePoolScript"),
-    ),
-    (
-        "refreshStaleReport",
-        "Builds the stale report replayed by golden.",
-        Some("Backend::buildStaleReport"),
-    ),
-    (
-        "exportAndWipeEnvironment",
-        "Spawns a detached task; the generated script is replayed by golden.",
-        Some("Backend::exportAndWipeEnvironmentScript"),
-    ),
-    (
-        "openOrphanFolder",
-        "Spawns xdg-open for the orphan path; no backend state or return value to assert.",
-        None,
-    ),
-    (
-        "deleteOrphanAsAdmin",
-        "Renders an admin delete command replayed by golden.",
-        Some("Backend::adminDeleteScriptText"),
-    ),
-    (
-        "setEnvironmentRecordSessions",
-        "Persists a recording mode; the effective mode is replayed by golden.",
-        Some("Backend::effectiveRecordSessions"),
-    ),
-    (
-        "refreshRecordedSessions",
-        "Scans and prunes recordings; the scan is replayed by golden.",
-        Some("Backend::pruneAndScanRecordedSessions"),
-    ),
-    (
-        "replayRecordedSession",
-        "Feeds a recording to the terminal; its formatter is replayed by golden.",
-        Some("Backend::formatRecordedSessionText"),
-    ),
-];
+const ALLOWLIST: &[(&str, &str, Option<&str>)] = &[];
 
 struct Invokable {
     rust_name: String,
@@ -565,10 +359,16 @@ fn mentions(corpus: &str, name: &str) -> bool {
 }
 
 /// The invokable harness names each method it drives as a JSON string argument.
-/// Restricting the string match to that file keeps the trace honest without
-/// letting unrelated literals in the core or QML sources count.
+/// Restricting the string match to the harness binaries keeps the trace honest
+/// without letting unrelated literals in the core or QML sources count.
 fn invokable_harness_corpus() -> String {
-    read_file(&repo_root().join("rust/crates/aibox-app/tests/backend_invokables.rs"))
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut corpus = String::new();
+    for file in ["backend_invokables.rs", "backend_domains.rs"] {
+        corpus.push_str(&read_file(&tests.join(file)));
+        corpus.push('\n');
+    }
+    corpus
 }
 
 fn harness_mentions(corpus: &str, name: &str) -> bool {
@@ -752,13 +552,13 @@ fn allowlist_entries_are_real_and_not_stale() {
 }
 
 /// The allowlist is a debt ledger: entries must be removed when the invokable
-/// gains a real trace, and this ceiling stops new entries from slipping in.
+/// gains a real trace. The invokable harness now drives every method, so the
+/// ledger is empty and must stay empty instead of growing back.
 #[test]
 fn allowlist_does_not_grow() {
-    const MAX_ALLOWLIST_ENTRIES: usize = 42;
     assert!(
-        ALLOWLIST.len() <= MAX_ALLOWLIST_ENTRIES,
-        "allowlist grew to {} entries (max {MAX_ALLOWLIST_ENTRIES}); test the invokable instead",
+        ALLOWLIST.is_empty(),
+        "allowlist grew to {} entries; test the invokable instead",
         ALLOWLIST.len()
     );
 }

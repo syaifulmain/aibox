@@ -200,9 +200,10 @@ cargo install cargo-nextest --locked
 Coverage uses `cargo-llvm-cov`, which needs `llvm-cov` and `llvm-profdata` from
 the `llvm` package on `PATH`. `./bin/coverage` measures `aibox-core` by default;
 `-p aibox-app` measures only the Rust side of the app crate because QML is not
-instrumented. `--lcov` writes `lcov.info` (gitignored), and `--check` compares
-line coverage with `rust/coverage-baseline.txt`, failing when it drops more than
-0.5 points below the stored value:
+instrumented. `--lcov` writes `lcov.info` (or `lcov-app.info` for the app,
+gitignored), and `--check` compares line coverage with the package baseline
+(`rust/coverage-baseline.txt` for the core, `rust/coverage-app-baseline.txt` for
+the app), failing when it drops more than 0.5 points below the stored value:
 
 ```bash
 cargo install cargo-llvm-cov --locked
@@ -211,13 +212,14 @@ cargo install cargo-llvm-cov --locked
 ./bin/coverage --lcov              # write ./lcov.info
 ./bin/coverage --check             # measure, then compare with the baseline
 ./bin/coverage --check lcov.info   # compare an existing report (CI)
+./bin/coverage -p aibox-app --check lcov-app.info
 ```
 
-Raise `rust/coverage-baseline.txt` manually only after reviewing an intentional
-improvement. CI (`.github/workflows/ci.yml`) installs both tools, produces
-`lcov.info` with `cargo llvm-cov nextest`, uploads it as the `coverage-lcov`
-artifact, and runs the ratchet check; the default `./bin/test` never needs
-either tool.
+Raise a baseline file manually only after reviewing an intentional improvement.
+CI (`.github/workflows/ci.yml`) installs both tools, produces `lcov.info` and
+`lcov-app.info` with `cargo llvm-cov nextest`, uploads them as the
+`coverage-lcov` / `coverage-app-lcov` artifacts, and runs both ratchet checks;
+the default `./bin/test` never needs either tool.
 
 `rust/crates/aibox-app/tests/backend_contract.rs` keeps the QObject surface and
 the golden fixtures in sync without Qt: it parses every `#[qinvokable]` in
@@ -227,9 +229,10 @@ dispatcher, no reference from an integration test, C++ shim, or the invokable
 harness, and no allowlist entry with a reason; when a dispatcher has no row; when
 a row has no dispatcher; or when an allowlist entry is stale or points at a
 missing dispatcher. References must be call-shaped (`.<name>(` / `-><name>(`),
-so an unrelated string literal cannot mask an untested method, and the allowlist
-count has a hard ceiling that may only shrink. The report lists every
-uncovered name instead of stopping at the first one:
+so an unrelated string literal cannot mask an untested method. The allowlist is
+now empty: every invokable has a harness trace, and the test fails if an entry
+is added back. The report lists every uncovered name instead of stopping at the
+first one:
 
 ```bash
 QT_QPA_PLATFORM=offscreen cargo test --manifest-path rust/Cargo.toml \
@@ -242,11 +245,20 @@ stateful fake `incus` in `PATH`, then calls methods through the generic
 `aibox_test_backend_invoke` C++ shim with JSON arguments and asserts the
 resulting properties, JSON, or error message. It covers invalid input, unknown
 environments, duplicate names (including demo mode), history, recordings,
-backups, sealed OS images, clipboard helpers, and detached task effects:
+backups, sealed OS images, clipboard helpers, and detached task effects.
+`backend_domains.rs` runs the same harness for the backup, workspace/network,
+secrets, sessions, snapshot/health, config, and provisioning domains, including
+their demo and error paths. Both binaries share
+`tests/support/backend_harness.rs`, which stubs the desktop helpers
+(`xdg-open`, `xdg-terminal-exec`, `journalctl`, `sudo`) and points
+`AIBOX_SECRETS_PATH` at the temporary project, so no test touches the
+developer's store or session:
 
 ```bash
 QT_QPA_PLATFORM=offscreen cargo test --manifest-path rust/Cargo.toml \
   -p aibox-app --release --locked --test backend_invokables -- --nocapture
+QT_QPA_PLATFORM=offscreen cargo test --manifest-path rust/Cargo.toml \
+  -p aibox-app --release --locked --test backend_domains -- --nocapture
 ```
 
 Mutation testing is an opt-in check that proves the tests react to logic

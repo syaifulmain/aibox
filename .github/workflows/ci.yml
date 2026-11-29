@@ -74,3 +74,21 @@ jobs:
 
       - name: Coverage ratchet
         run: ./bin/coverage --check lcov.info
+
+      # The app crate is measured separately: QML is not instrumented, so only
+      # the Rust Backend surface is gated, against its own baseline file.
+      - name: Coverage (app)
+        run: |
+          cargo llvm-cov nextest \
+            --manifest-path rust/Cargo.toml \
+            -p aibox-app --release --locked \
+            --lcov --output-path lcov-app.info
+
+      - name: Upload app coverage
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-app-lcov
+          path: lcov-app.info
+
+      - name: Coverage ratchet (app)
+        run: ./bin/coverage -p aibox-app --check lcov-app.info
