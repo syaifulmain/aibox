@@ -963,6 +963,66 @@ mod tests {
     }
 
     #[test]
+    fn repeated_refresh_failures_never_record_or_duplicate_history() {
+        let (dir, mut engine) = make_test_engine("refresh-failure-flood");
+
+        // Seed three entries (two failed, one success) through the public API.
+        for (description, status) in [
+            ("Failing op", "failed"),
+            ("Successful op", "success"),
+            ("Another failure", "failed"),
+        ] {
+            record_operation_history(&RecordOperationParams {
+                state_dir: &engine.paths.state_dir,
+                max_entries: 50,
+                description,
+                env_name: "dev",
+                status,
+                exit_code: if status == "failed" { 1 } else { 0 },
+                started_at_iso: "",
+                log_bytes: b"entry\n",
+                reason: "",
+                secret_values: &[],
+            })
+            .expect("seed history");
+        }
+        engine.reload_history();
+        assert_eq!(engine.cached_operation_history().len(), 3);
+        assert_eq!(engine.recent_failed_history_count(), 2);
+
+        // Product policy: refresh errors go back to the caller and are never
+        // written to operation history, so a dead daemon cannot flood 50 slots.
+        let outputs = (0..60)
+            .map(|_| SequenceRunner::list_ok("{not valid json"))
+            .collect::<Vec<_>>();
+        let runner = SequenceRunner::new(outputs);
+        for _ in 0..60 {
+            assert!(engine.refresh(&runner).is_err());
+        }
+        engine.reload_history();
+        assert_eq!(
+            engine.cached_operation_history().len(),
+            3,
+            "refresh failures must not append history"
+        );
+        assert_eq!(
+            load_operation_history(&engine.paths.state_dir).len(),
+            3,
+            "refresh failures must not touch the on-disk history file"
+        );
+        assert_eq!(engine.recent_failed_history_count(), 2);
+
+        // A real operation still records exactly one new entry.
+        let code = engine.run_script_blocking(&MockRunner::new("[]"), "Real op", "dev", "true");
+        assert_eq!(code, 0);
+        engine.reload_history();
+        assert_eq!(engine.cached_operation_history().len(), 4);
+        assert_eq!(engine.recent_failed_history_count(), 2);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn refresh_failure_preserves_environments_and_history_cache() {
         let (dir, mut engine) = make_test_engine("refresh-failure-invariants");
         let runner = SequenceRunner::new(vec![

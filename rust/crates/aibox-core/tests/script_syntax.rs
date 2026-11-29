@@ -11,15 +11,30 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+use aibox_core::provision::lifecycle::{
+    build_enter_shell_command, build_exec_incus_command_args, EnterCommandSpec, ExecCommandSpec,
+};
+use aibox_core::provision::user::LoginUser;
+use aibox_core::session::build_session_wrap_command;
+use aibox_core::task::files::admin_fix_command;
 use aibox_core::task::runner::{build_detached_launch_command, build_task_script_wrapper};
+use aibox_core::util::shell::shell_quote;
 use serde_json::Value;
 
 use common::TempDir;
 
 /// Golden `fn` suffixes whose `out` value is shell source.
 const SCRIPT_FN_MARKERS: &[&str] = &["Script", "Snippet", "ScriptText"];
+/// Golden functions whose `out` value is a shell command line or a list of argv.
+const COMMAND_FN_NAMES: &[&str] = &[
+    "Backend::buildSessionWrapCommand",
+    "Backend::buildEnterCommand",
+    "Backend::adminFixCommand",
+    "Backend::execIncusCommandArgs",
+];
 /// Guards against silently checking nothing if fixture collection breaks.
 const MIN_CHECKED_SCRIPTS: usize = 20;
+const MIN_CHECKED_COMMANDS: usize = 14;
 
 struct ScriptCase {
     fn_name: String,
@@ -48,7 +63,24 @@ fn is_script_fn(fn_name: &str) -> bool {
 }
 
 fn is_full_script(source: &str) -> bool {
-    source.contains("set -euo pipefail") || source.trim_start().starts_with("#!")
+    // A shebang makes the source a program on its own.
+    if source
+        .lines()
+        .next()
+        .is_some_and(|line| line.trim_start().starts_with("#!"))
+    {
+        return true;
+    }
+    // Otherwise only the first non-comment statement decides. Searching for the
+    // string anywhere misclassifies fragments such as `echo "set -euo pipefail"`.
+    for line in source.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        return trimmed == "set -euo pipefail";
+    }
+    false
 }
 
 /// Fragments are statement lists, not standalone programs. Wrapping them in a
@@ -143,6 +175,190 @@ fn collect_golden_script_cases() -> Vec<ScriptCase> {
         }
     }
     cases
+}
+
+fn collect_golden_command_rows() -> Vec<(String, String, Value)> {
+    let dir = common::golden_dir();
+    let mut paths: Vec<_> = fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
+        .map(|entry| entry.expect("golden dir entry").path())
+        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("jsonl"))
+        .collect();
+    paths.sort();
+
+    let mut rows = Vec::new();
+    for path in paths {
+        let contents =
+            fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        for (line_index, line) in contents.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let row: Value = serde_json::from_str(line).unwrap_or_else(|e| {
+                panic!("{}:{}: invalid JSON: {e}", path.display(), line_index + 1)
+            });
+            let Some(fn_name) = row["fn"].as_str() else {
+                continue;
+            };
+            if !COMMAND_FN_NAMES.contains(&fn_name) {
+                continue;
+            }
+            rows.push((
+                fn_name.to_string(),
+                format!(
+                    "{} (case '{}', {}:{})",
+                    fn_name,
+                    row["case"].as_str().unwrap_or(""),
+                    path.display(),
+                    line_index + 1
+                ),
+                row["out"].clone(),
+            ));
+        }
+    }
+    rows
+}
+
+fn check_golden_command(
+    temp: &TempDir,
+    index: usize,
+    fn_name: &str,
+    out: &Value,
+) -> Result<(), String> {
+    if fn_name == "Backend::execIncusCommandArgs" {
+        let argv: Vec<String> = serde_json::from_value(out.clone())
+            .map_err(|e| format!("execIncusCommandArgs is not a JSON string array: {e}"))?;
+        let line = argv
+            .iter()
+            .map(|arg| shell_quote(arg))
+            .collect::<Vec<_>>()
+            .join(" ");
+        return check_bash_command_line(&line);
+    }
+    let out = out
+        .as_str()
+        .ok_or_else(|| "golden out is not a string".to_string())?;
+    if out.trim().is_empty() {
+        return Ok(());
+    }
+    match fn_name {
+        "Backend::buildSessionWrapCommand" => {
+            check_bash_source(temp.path(), &format!("{index:03}-session.sh"), out)
+        }
+        _ => check_bash_command_line(out),
+    }
+}
+
+#[test]
+fn golden_command_lines_parse_under_bash() {
+    let temp = TempDir::new("script-syntax-command-rows");
+    let rows = collect_golden_command_rows();
+    let mut failures = Vec::new();
+
+    for (index, (fn_name, label, out)) in rows.iter().enumerate() {
+        if let Err(err) = check_golden_command(&temp, index, fn_name, out) {
+            failures.push(format!("{label}\n{err}"));
+        }
+    }
+
+    println!("checked {} command-line golden rows", rows.len());
+    assert!(
+        rows.len() >= MIN_CHECKED_COMMANDS,
+        "expected at least {MIN_CHECKED_COMMANDS} command-line rows, checked {}",
+        rows.len()
+    );
+    assert!(
+        failures.is_empty(),
+        "bash -n rejected {} command-line row(s):\n\n{}",
+        failures.len(),
+        failures.join("\n\n")
+    );
+}
+
+/// Fragments that merely print the pipefail line are not full scripts.
+#[test]
+fn fragment_with_literal_pipefail_is_not_a_full_script() {
+    let source = "echo \"set -euo pipefail\"\n";
+    assert!(!is_full_script(source));
+
+    let temp = TempDir::new("script-syntax-literal-pipefail");
+    check_bash_syntax(temp.path(), "literal.sh", source).expect("literal fragment must parse");
+
+    assert!(is_full_script("#!/usr/bin/env bash\nset -euo pipefail\n"));
+    assert!(is_full_script("\n# leading comment\nset -euo pipefail\n"));
+    assert!(!is_full_script("# only a comment\n"));
+}
+
+#[test]
+fn hostile_command_builder_values_parse_under_bash() {
+    let temp = TempDir::new("script-syntax-hostile-commands");
+    let login = LoginUser {
+        name: "de'v user".to_string(),
+        uid: 1000,
+        gid: 1001,
+    };
+    let extra_env = vec![
+        ("DISPLAY".to_string(), ":0".to_string()),
+        ("TOKEN".to_string(), "a b'c$d`e\"f\nline".to_string()),
+    ];
+    let command = vec![
+        "sh".to_string(),
+        "-c".to_string(),
+        "printf '%s\\n' \"$1\"".to_string(),
+        "aibox".to_string(),
+        "it's $HOME `x`".to_string(),
+    ];
+
+    let native = build_enter_shell_command(&EnterCommandSpec {
+        environment_name: "box 'one",
+        remote_env_path: "/run/aibox env'1",
+        extra_env: &extra_env,
+        login_user: Some(&login),
+        use_legacy_display_fallback: false,
+    });
+    check_bash_command_line(&native)
+        .unwrap_or_else(|e| panic!("native enter command:\n{native}\n{e}"));
+
+    let legacy = build_enter_shell_command(&EnterCommandSpec {
+        environment_name: "box 'one",
+        remote_env_path: "",
+        extra_env: &extra_env,
+        login_user: Some(&login),
+        use_legacy_display_fallback: true,
+    });
+    check_bash_command_line(&legacy)
+        .unwrap_or_else(|e| panic!("legacy enter command:\n{legacy}\n{e}"));
+
+    let argv = build_exec_incus_command_args(&ExecCommandSpec {
+        environment_name: "box 'one",
+        command: &command,
+        remote_env_path: "/run/aibox env'1",
+        container_workspace_path: "/home/workspace",
+        extra_env: &extra_env,
+        login_user: Some(&login),
+    });
+    let line = argv
+        .iter()
+        .map(|arg| shell_quote(arg))
+        .collect::<Vec<_>>()
+        .join(" ");
+    check_bash_command_line(&line)
+        .unwrap_or_else(|e| panic!("exec args command line:\n{line}\n{e}"));
+
+    let fix = admin_fix_command("Fix (admin): sudo incus network set 'incusbr0' ipv4.nat=true");
+    check_bash_command_line(&fix).unwrap_or_else(|e| panic!("admin fix:\n{fix}\n{e}"));
+
+    let wrapped = build_session_wrap_command(
+        "incus exec 'box one' -- bash -l",
+        "/tmp/aibox sess/box'1/1.log",
+        "/tmp/aibox sess/box'1/1.timing",
+        "/usr/bin/aibox",
+        "/tmp/aibox sess",
+        true,
+    );
+    check_bash_source(temp.path(), "wrapped-session.sh", &wrapped)
+        .unwrap_or_else(|e| panic!("session wrapper:\n{wrapped}\n{e}"));
 }
 
 #[test]

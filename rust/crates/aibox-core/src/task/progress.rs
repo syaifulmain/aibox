@@ -728,6 +728,54 @@ mod tests {
     }
 
     #[test]
+    fn corrupt_progress_markers_do_not_panic_or_hide_failure() {
+        let mut state = TaskProgressState::default();
+        let input = b"\x1b[31m@@STAGE:abc:broken\x1b[0m\r\n\
+                      @@STAGE::missing\n\
+                      @@STAGE:-5:Negative\n\
+                      @@STAGE:9999:Overflowing\n\
+                      50% without a known verb\n\
+                      @@EXIT:\n\
+                      @@EXIT:999999999999\n";
+        let delta = parse_process_output_chunk(&mut state, input, &[]);
+
+        assert!(delta.progress_changed);
+        assert_eq!(state.task_progress, 100, "stage percent must clamp to 100");
+        assert_eq!(state.task_stage, "Overflowing");
+        assert_eq!(state.task_log, "@@EXIT:");
+        assert!(state.has_exit_code);
+        // A malformed marker must never be interpreted as a success.
+        assert_eq!(state.last_exit_code, 1);
+    }
+
+    #[test]
+    fn corrupt_progress_markers_split_across_chunks_stay_harmless() {
+        let mut state = TaskProgressState {
+            task_progress: 25,
+            task_stage: "Stable".to_string(),
+            pending_env_name: "dev".to_string(),
+            ..Default::default()
+        };
+        let chunks: &[&[u8]] = &[
+            b"@@STA",
+            b"GE:40:Half",
+            b"way\r\n@@EXIT:",
+            b"not-a-number\n@@EXIT:0",
+            b"\n",
+        ];
+        for chunk in chunks {
+            feed_process_output_streaming(&mut state, chunk, &[]);
+        }
+        flush_process_output_streaming(&mut state, &[]);
+
+        assert_eq!(state.task_stage, "Halfway");
+        assert_eq!(state.task_progress, 40);
+        assert!(state.has_exit_code);
+        assert_eq!(state.last_exit_code, 0);
+        assert!(state.line_buffer.is_empty());
+    }
+
+    #[test]
     fn attach_existing_task_restores_completion_result() {
         let dir = temp_dir("attach_done");
         fs::write(

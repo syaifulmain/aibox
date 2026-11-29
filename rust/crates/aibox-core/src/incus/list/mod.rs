@@ -92,6 +92,66 @@ mod tests {
     }
 
     #[test]
+    fn unknown_statuses_and_malformed_wire_fields_never_panic() {
+        let json = r#"[
+            {"name":"frozen-box","status":"Frozen","type":"container",
+             "config":{"limits.cpu":null,"limits.memory":3.5},"devices":{},
+             "expanded_devices":null,"snapshots":null},
+            {"name":"unknown-box","status":null,"type":null,
+             "config":null,"devices":null},
+            {"name":"","status":"Running","type":"container","config":{},"devices":{}},
+            {"name":"migrating-box","status":"MIGRATING","type":"OVERRIDE",
+             "config":{},"devices":{},"state":{"started_at":null}}
+        ]"#;
+        let mut state = CounterState::new();
+        let envs = parse(
+            json.as_bytes(),
+            "",
+            &mut state,
+            0,
+            ParseDefaults::default(),
+            false,
+        );
+        assert_eq!(envs.len(), 3, "the empty name must be skipped");
+        assert!(envs.iter().all(|env| !env.running));
+        assert_eq!(envs[0].name, "frozen-box");
+        assert_eq!(envs[0].memory_limit, "3.5");
+        assert_eq!(envs[1].name, "unknown-box");
+        assert_eq!(envs[2].name, "migrating-box");
+
+        // Wrong top-level shape and invalid UTF-8 degrade to an empty list,
+        // while the checked variant reports a typed error.
+        assert!(parse(b"{}", "", &mut state, 0, ParseDefaults::default(), false).is_empty());
+        assert!(parse(
+            b"[{\"name\":\"\xff\"}]",
+            "",
+            &mut state,
+            0,
+            ParseDefaults::default(),
+            false
+        )
+        .is_empty());
+        assert!(parse(
+            b"[{\"name\":42}]",
+            "",
+            &mut state,
+            0,
+            ParseDefaults::default(),
+            false
+        )
+        .is_empty());
+        assert!(parse_checked(
+            b"{not json",
+            "",
+            &mut state,
+            0,
+            ParseDefaults::default(),
+            false
+        )
+        .is_err());
+    }
+
+    #[test]
     fn parse_incus_json_maps_container_swap_limits() {
         let sample = br#"[
             {

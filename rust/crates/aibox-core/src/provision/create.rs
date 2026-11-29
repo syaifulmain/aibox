@@ -560,6 +560,54 @@ mod tests {
             .unwrap_err(),
             ProvisionError::InvalidRamLimit
         );
+        // Zero, negative, wrong-unit, and overflowing specs are rejected before
+        // any script is built, instead of reaching an `incus launch` argument.
+        for spec in ["0GiB", "-1GiB", "35G", "35 GiB", "99999999999999999999GiB"] {
+            assert_eq!(
+                prepare_create_environment(&CreateEnvironmentRequest {
+                    quotas: ResourceQuotasSpec {
+                        disk_quota_spec: spec,
+                        ..base_request.quotas
+                    },
+                    ..base_request
+                })
+                .unwrap_err(),
+                ProvisionError::InvalidDiskQuota,
+                "disk quota {spec:?} must be rejected"
+            );
+            assert_eq!(
+                prepare_create_environment(&CreateEnvironmentRequest {
+                    quotas: ResourceQuotasSpec {
+                        ram_limit_spec: spec,
+                        ..base_request.quotas
+                    },
+                    ..base_request
+                })
+                .unwrap_err(),
+                ProvisionError::InvalidRamLimit,
+                "RAM limit {spec:?} must be rejected"
+            );
+        }
+        assert!(ProvisionError::InvalidDiskQuota
+            .to_string()
+            .contains("disk quota is invalid"));
+        assert!(ProvisionError::InvalidRamLimit
+            .to_string()
+            .contains("RAM limit is invalid"));
+        for cpu_cores in [-1, 1025] {
+            assert_eq!(
+                prepare_create_environment(&CreateEnvironmentRequest {
+                    quotas: ResourceQuotasSpec {
+                        cpu_cores,
+                        ..base_request.quotas
+                    },
+                    ..base_request
+                })
+                .unwrap_err(),
+                ProvisionError::InvalidCpuCores,
+                "{cpu_cores} CPU cores must be rejected"
+            );
+        }
         assert_eq!(
             prepare_create_environment(&CreateEnvironmentRequest {
                 quotas: ResourceQuotasSpec {

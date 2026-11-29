@@ -11,6 +11,7 @@ mod common;
 
 use std::fs;
 use std::io::{Read, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -20,10 +21,13 @@ use common::TempDir;
 
 use aibox_core::task::files::{
     read_process_start_time, read_task_lock, read_task_meta, task_log_path, task_meta_path,
-    task_pid_path, write_task_lock, write_task_meta, TaskMeta,
+    task_pid_path, task_script_path, write_task_lock, write_task_meta, TaskMeta,
 };
 use aibox_core::task::lock::{acquire_cli_task_lock, is_task_lock_active, release_cli_task_lock};
 use aibox_core::task::progress::{evaluate_attach_existing_task, AttachOutcome};
+use aibox_core::task::runner::{
+    build_detached_launch_command, prepare_shell_task, PrepareShellTaskParams,
+};
 
 const CHILD_DIR_ENV: &str = "AIBOX_LOCK_CHILD_DIR";
 const GO_FILE_NAME: &str = "go";
@@ -51,7 +55,7 @@ fn main() {
         run_child_mode(Path::new(&lock_dir));
     }
 
-    let scenarios: [Scenario; 7] = [
+    let scenarios: [Scenario; 9] = [
         ("race: eight processes, one winner", scenario_race),
         ("stale pid is reclaimed", scenario_stale_pid),
         (
@@ -63,7 +67,15 @@ fn main() {
             "reattach resumes a live task and reports its pid",
             scenario_reattach,
         ),
+        (
+            "detached launch records a reattachable pid",
+            scenario_detached_launch_reattach,
+        ),
         ("crash leaves a recoverable lock", scenario_crash),
+        (
+            "unreaped zombie pid is not an active task",
+            scenario_zombie_pid,
+        ),
         (
             "release clears pid/meta without an owner check",
             scenario_release,
@@ -451,6 +463,164 @@ fn scenario_reattach() -> Result<(), String> {
     if stale != (false, 0) {
         return Err(format!("reattach kept a dead pid: {stale:?}"));
     }
+    Ok(())
+}
+
+fn process_state(pid: i64) -> Option<char> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let after_comm = stat.rsplit_once(')')?.1;
+    after_comm.split_whitespace().next()?.chars().next()
+}
+
+fn scenario_detached_launch_reattach() -> Result<(), String> {
+    let lock_dir = TempDir::new("aibox-lock-detached");
+    let launch = prepare_shell_task(&PrepareShellTaskParams {
+        state_dir: lock_dir.path(),
+        description: "Creating 'dev'",
+        script: "echo '@@STAGE:40:Launching...'\nsleep 1.5\necho '@@STAGE:100:Ready!'",
+        created_env_name: "dev",
+        target_env_name: "dev",
+        downloading_os_id: "",
+        reason: "",
+    })?;
+    let expected =
+        build_detached_launch_command(&task_script_path(lock_dir.path()), lock_dir.path());
+    if launch != expected {
+        return Err(format!(
+            "prepare_shell_task launch command differs from build_detached_launch_command:\n{launch}\n{expected}"
+        ));
+    }
+
+    // Shadow notify-send so the wrapper cannot raise a real desktop notification
+    // while every other tool still resolves normally.
+    let stub_dir = lock_dir.path().join("stub-bin");
+    fs::create_dir_all(&stub_dir).map_err(|err| format!("create stub dir: {err}"))?;
+    let notify_stub = stub_dir.join("notify-send");
+    fs::write(&notify_stub, "#!/bin/sh\nexit 1\n").map_err(|err| format!("write stub: {err}"))?;
+    fs::set_permissions(&notify_stub, fs::Permissions::from_mode(0o755))
+        .map_err(|err| format!("chmod stub: {err}"))?;
+    let path_env = format!(
+        "{}:{}",
+        stub_dir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+
+    let output = Command::new("/bin/bash")
+        .arg("-c")
+        .arg(&launch)
+        .env("PATH", &path_env)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|err| format!("run detached launch: {err}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "detached launch command failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+
+    let deadline = Instant::now() + STATE_DEADLINE;
+    if !wait_until(deadline, || task_pid_path(lock_dir.path()).exists()) {
+        return Err("detached launch did not write task.pid".to_string());
+    }
+    let lock = read_task_lock(lock_dir.path());
+    if lock.pid <= 0 {
+        return Err("task.pid does not contain a pid".to_string());
+    }
+    let start_time = read_process_start_time(lock.pid);
+    if start_time.is_none() || lock.start_time != start_time {
+        return Err(format!(
+            "task.pid does not match /proc start time: {lock:?} vs {start_time:?}"
+        ));
+    }
+    if is_task_lock_active(lock_dir.path(), false) != (true, lock.pid) {
+        return Err("detached task was not reported active".to_string());
+    }
+
+    match evaluate_attach_existing_task(lock_dir.path(), &[], 50) {
+        AttachOutcome::StillRunning {
+            description,
+            env_name,
+            ..
+        } => {
+            if description != "Creating 'dev'" || env_name != "dev" {
+                return Err(format!(
+                    "detached reattach restored the wrong task: {description:?} / {env_name:?}"
+                ));
+            }
+        }
+        other => return Err(format!("detached task did not resume: {other:?}")),
+    }
+
+    if !wait_until(deadline, || {
+        fs::read_to_string(task_log_path(lock_dir.path()))
+            .map(|log| log.contains("@@EXIT:0"))
+            .unwrap_or(false)
+    }) {
+        return Err("detached task never wrote its exit marker".to_string());
+    }
+    if !wait_until(deadline, || !is_task_lock_active(lock_dir.path(), false).0) {
+        return Err("detached task stayed active after exiting".to_string());
+    }
+
+    match evaluate_attach_existing_task(lock_dir.path(), &[], 50) {
+        AttachOutcome::Finished {
+            env_name,
+            exit_code,
+            has_exit_code,
+            ..
+        } => {
+            if env_name != "dev" || exit_code != 0 || !has_exit_code {
+                return Err(format!(
+                    "finished reattach reported env {env_name:?}, exit {exit_code}, has_exit {has_exit_code}"
+                ));
+            }
+        }
+        other => return Err(format!("finished task did not attach: {other:?}")),
+    }
+    if task_pid_path(lock_dir.path()).exists() || task_meta_path(lock_dir.path()).exists() {
+        return Err("finished reattach kept task.pid/task.meta".to_string());
+    }
+    Ok(())
+}
+
+fn scenario_zombie_pid() -> Result<(), String> {
+    let lock_dir = TempDir::new("aibox-lock-zombie");
+    let mut crasher = HelperProcess::spawn_crashing_bash()?;
+    let crash_pid = crasher.pid()?;
+
+    // Poll /proc without wait()/try_wait(): the child must stay an unreaped
+    // zombie so the lock check sees exactly the crash window.
+    let deadline = Instant::now() + STATE_DEADLINE;
+    if !wait_until(deadline, || process_state(crash_pid) == Some('Z')) {
+        return Err(format!(
+            "child {crash_pid} never became a zombie (state {:?})",
+            process_state(crash_pid)
+        ));
+    }
+    write_lock(
+        lock_dir.path(),
+        crash_pid,
+        read_process_start_time(crash_pid),
+    )?;
+    let stale = is_task_lock_active(lock_dir.path(), false);
+    if stale != (false, 0) {
+        return Err(format!(
+            "unreaped zombie pid kept the task lock active: {stale:?}"
+        ));
+    }
+
+    let outcome = crasher.wait_for_exit(Instant::now() + CHILD_DEADLINE)?;
+    if outcome.status.signal() != Some(libc::SIGKILL) {
+        return Err(format!(
+            "expected the child to die from SIGKILL, got {}",
+            outcome.status
+        ));
+    }
+    if !acquire_cli_task_lock(lock_dir.path(), false, "Starting 'dev'", "dev") {
+        return Err("lock left by the zombie could not be recovered".to_string());
+    }
+    release_cli_task_lock(lock_dir.path());
     Ok(())
 }
 

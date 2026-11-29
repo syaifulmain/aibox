@@ -263,8 +263,10 @@ fn create_environment_rolls_back_workspace_when_launch_fails() {
     let stderr = stderr_text(&output);
     assert!(stderr.contains("[rollback]"), "stderr: {stderr}");
     assert!(stderr.contains("Removed workspace"), "stderr: {stderr}");
-    // The instance never launched, so there is nothing to delete and no ACL
-    // was created; rollback stays symmetric instead of touching more state.
+    // This stub fails before `incus launch` creates anything, so there is
+    // nothing to delete and no ACL was created; rollback stays symmetric
+    // instead of touching more state. The partial-launch case (create succeeds,
+    // start fails) is covered by the dedicated test below.
     assert!(!fake.log().contains("delete dev-box --force"));
     assert!(!fake.acl_exists("aibox-dev-box"));
 }
@@ -297,6 +299,75 @@ fn create_environment_rolls_back_instance_and_workspace_on_device_failure() {
         log.contains("network acl delete aibox-log-dev-box"),
         "log: {log}"
     );
+}
+
+#[test]
+fn create_environment_cleans_instance_and_acls_after_partial_launch() {
+    let fake = FakeIncus::new();
+    let workspace = fake.workspace_base().join("dev-box");
+    // Network allowlist setup creates these ACLs after a successful launch, so
+    // seed them to prove a partial launch rolls both of them back too.
+    assert_success(&fake, "incus network acl create aibox-dev-box");
+    assert_success(&fake, "incus network acl create aibox-log-dev-box");
+    // The stub creates the instance first and only then reports the failure,
+    // which is what a start-time error (KVM, storage, quota) looks like.
+    fake.set_fail_after("launch");
+    let script = build_create_script(&fake, "dev-box", &workspace);
+
+    let output = assert_failure(&fake, &script);
+    assert!(
+        !fake.instance_exists("dev-box"),
+        "partially launched instance must be rolled back"
+    );
+    assert!(
+        !fake.acl_exists("aibox-dev-box"),
+        "instance ACL must be rolled back"
+    );
+    assert!(
+        !fake.acl_exists("aibox-log-dev-box"),
+        "log ACL must be rolled back"
+    );
+    assert!(!workspace.exists(), "workspace must be rolled back");
+
+    let stderr = stderr_text(&output);
+    assert!(stderr.contains("[rollback]"), "stderr: {stderr}");
+    assert!(stderr.contains("Removed instance"), "stderr: {stderr}");
+    let log = fake.log();
+    assert!(log.contains("delete dev-box --force"), "log: {log}");
+    assert!(
+        log.contains("network acl delete aibox-dev-box"),
+        "log: {log}"
+    );
+    assert!(
+        log.contains("network acl delete aibox-log-dev-box"),
+        "log: {log}"
+    );
+}
+
+#[test]
+fn create_environment_preserves_an_instance_that_existed_before_launch() {
+    let fake = FakeIncus::new();
+    fake.seed_running_container("dev-box");
+    let workspace = fake.workspace_base().join("dev-box");
+    let script = build_create_script(&fake, "dev-box", &workspace);
+
+    // `incus launch` fails because the name is taken, but rollback must not
+    // delete a pre-existing instance that this run did not create.
+    let output = assert_failure(&fake, &script);
+    assert!(
+        fake.instance_exists("dev-box"),
+        "pre-existing instance must survive a failed create"
+    );
+    assert_eq!(fake.instance_status("dev-box").as_deref(), Some("RUNNING"));
+    assert!(
+        !workspace.exists(),
+        "new workspace must still be rolled back"
+    );
+
+    let stderr = stderr_text(&output);
+    assert!(stderr.contains("[rollback]"), "stderr: {stderr}");
+    assert!(!stderr.contains("Removed instance"), "stderr: {stderr}");
+    assert!(!fake.log().contains("delete dev-box --force"));
 }
 
 #[test]

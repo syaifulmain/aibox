@@ -385,6 +385,49 @@ mod tests {
             .unwrap_err(),
             ProvisionError::InvalidSwapLimit
         );
+
+        let update_base = UpdateResourcesRequest {
+            environment_name: "box1",
+            is_busy: false,
+            quotas: ResourceQuotasSpec {
+                cpu_cores: 2,
+                ram_limit_spec: "4GiB",
+                disk_quota_spec: "20GiB",
+                process_limit: "",
+                io_limit: "",
+                swap_limit: "",
+            },
+            has_existing_environment: true,
+            used_bytes: 0,
+            disk_usage_label: "1.0 GiB",
+            is_vm: false,
+        };
+        for spec in ["0GiB", "-1GiB", "20G", "99999999999999999999GiB"] {
+            assert_eq!(
+                prepare_update_resources(&UpdateResourcesRequest {
+                    quotas: ResourceQuotasSpec {
+                        disk_quota_spec: spec,
+                        ..update_base.quotas
+                    },
+                    ..update_base
+                })
+                .unwrap_err(),
+                ProvisionError::InvalidDiskQuota,
+                "disk quota {spec:?} must be rejected"
+            );
+            assert_eq!(
+                prepare_update_resources(&UpdateResourcesRequest {
+                    quotas: ResourceQuotasSpec {
+                        ram_limit_spec: spec,
+                        ..update_base.quotas
+                    },
+                    ..update_base
+                })
+                .unwrap_err(),
+                ProvisionError::InvalidRamLimit,
+                "RAM limit {spec:?} must be rejected"
+            );
+        }
     }
 
     #[test]

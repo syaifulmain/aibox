@@ -362,3 +362,130 @@ impl<'de> Deserialize<'de> for RawSnapshot {
         deserializer.deserialize_any(SnapVisitor)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse_instance(json: &str) -> RawIncusInstance {
+        serde_json::from_str(json).expect("wire struct must accept the payload")
+    }
+
+    #[test]
+    fn missing_and_null_fields_degrade_to_defaults() {
+        let instance = parse_instance(
+            r#"{"name":null,"status":null,"type":null,"profiles":null,"config":null,
+                "devices":null,"expanded_devices":null,"state":null,"snapshots":null}"#,
+        );
+        assert!(instance.name.is_empty());
+        assert!(instance.status.is_empty());
+        assert!(instance.env_type.is_empty());
+        assert!(instance.profiles.is_empty());
+        assert!(instance.config.is_empty());
+        assert!(instance.devices.is_empty());
+        assert!(instance.expanded_devices.is_empty());
+        assert!(instance.state.is_none());
+        assert!(instance.snapshots.is_empty());
+
+        let empty = parse_instance("{}");
+        assert!(empty.name.is_empty());
+        assert!(empty.state.is_none());
+    }
+
+    #[test]
+    fn scalar_and_null_values_are_coerced_without_panicking() {
+        let instance = parse_instance(
+            r#"{
+                "name": "box-42",
+                "status": "Running",
+                "type": "container",
+                "profiles": [1, null, "ai-gui", 2.5],
+                "config": {"a": 1, "b": null, "c": 2.5, "d": true},
+                "devices": {"root": null, "eth0": {"type": 5, "size": null}},
+                "expanded_devices": {"root": {"size": "35GiB"}},
+                "state": {
+                    "started_at": "2026-11-29T10:00:00Z",
+                    "memory": {"usage": "12", "total": null, "swap_usage": 1.9},
+                    "disk": {"root": {"usage": "bad", "total": -7}},
+                    "cpu": {"usage": null},
+                    "network": {
+                        "eth0": {
+                            "host_name": "eth0-host",
+                            "counters": {"bytes_received": "10", "bytes_sent": null},
+                            "addresses": [{"family": "inet", "scope": null, "address": "10.0.0.5"}]
+                        }
+                    }
+                },
+                "snapshots": ["legacy", null, {"name": 7, "size": "oops", "extra": [1, 2]}],
+                "unknown_field": {"nested": true}
+            }"#,
+        );
+
+        assert_eq!(instance.name, "box-42");
+        assert_eq!(instance.status, "Running");
+        assert_eq!(instance.env_type, "container");
+        assert_eq!(
+            instance
+                .profiles
+                .iter()
+                .map(|p| p.0.as_str())
+                .collect::<Vec<_>>(),
+            vec!["1", "", "ai-gui", "2.5"]
+        );
+        assert_eq!(instance.config["a"], "1");
+        assert_eq!(instance.config["b"], "");
+        assert_eq!(instance.config["c"], "2.5");
+        assert_eq!(instance.config["d"], "true");
+        assert!(instance.devices["root"].is_empty());
+        assert_eq!(instance.devices["eth0"]["type"], "5");
+        assert_eq!(instance.devices["eth0"]["size"], "");
+        assert_eq!(instance.expanded_devices["root"]["size"], "35GiB");
+
+        let state = instance.state.expect("state");
+        assert_eq!(state.started_at, "2026-11-29T10:00:00Z");
+        assert_eq!(state.memory.usage.0, 12);
+        assert_eq!(state.memory.total.0, 0);
+        assert_eq!(state.memory.swap_usage.0, 1);
+        assert_eq!(state.disk.root.usage.0, 0);
+        assert_eq!(state.disk.root.total.0, -7);
+        assert_eq!(state.cpu.usage.0, 0);
+        assert_eq!(state.network["eth0"].host_name, "eth0-host");
+        assert_eq!(state.network["eth0"].counters.bytes_received.0, 10);
+        assert_eq!(state.network["eth0"].counters.bytes_sent.0, 0);
+        assert_eq!(state.network["eth0"].addresses[0].family, "inet");
+        assert!(state.network["eth0"].addresses[0].scope.is_empty());
+        assert_eq!(state.network["eth0"].addresses[0].address, "10.0.0.5");
+
+        assert_eq!(instance.snapshots.len(), 3);
+        assert!(instance.snapshots[0].name.is_empty());
+        assert!(instance.snapshots[1].name.is_empty());
+        assert_eq!(instance.snapshots[2].name, "7");
+        assert_eq!(instance.snapshots[2].size.0, 0);
+    }
+
+    #[test]
+    fn wrong_scalar_type_is_a_typed_error_not_a_panic() {
+        let err = serde_json::from_str::<RawIncusInstance>(r#"{"name": 42}"#)
+            .expect_err("a numeric instance name must be reported as an error");
+        assert!(
+            err.to_string().contains("expected a string"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn state_empty_detection_handles_default_values() {
+        assert!(RawState::default().is_empty());
+        let state = RawState {
+            network: BTreeMap::from([("eth0".to_string(), RawNetInterface::default())]),
+            ..RawState::default()
+        };
+        assert!(!state.is_empty());
+
+        let state = RawState {
+            started_at: "2026-11-29T10:00:00Z".to_string(),
+            ..RawState::default()
+        };
+        assert!(!state.is_empty());
+    }
+}

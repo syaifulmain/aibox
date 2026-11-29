@@ -277,6 +277,10 @@ case "$cmd" in
                 *) shift ;;
             esac
         done
+        if [ -f "$state/fail_after" ] && [ "$(cat "$state/fail_after")" = "$action" ]; then
+            echo "fake incus: injected failure after '$action'" >&2
+            exit 1
+        fi
         ;;
     copy)
         src="${1:-}"
@@ -815,6 +819,16 @@ impl FakeIncus {
 
     pub fn clear_fail_on(&self) {
         let _ = fs::remove_file(self.state_dir().join("fail_on"));
+    }
+
+    /// Injects a failure *after* the action ran, so the action's side effects
+    /// are visible. `launch` therefore leaves a created instance behind.
+    pub fn set_fail_after(&self, subcommand: &str) {
+        fs::write(self.state_dir().join("fail_after"), subcommand).expect("write fail_after");
+    }
+
+    pub fn clear_fail_after(&self) {
+        let _ = fs::remove_file(self.state_dir().join("fail_after"));
     }
 
     fn configure(&self, command: &mut Command) {

@@ -483,6 +483,53 @@ mod tests {
             .unwrap_err(),
             ProvisionError::InvalidSwapLimit
         );
+
+        // Empty size specs mean "inherit from the source", but zero, malformed,
+        // and overflowing values must be rejected before the clone script runs.
+        assert!(prepare_clone_environment(
+            &CloneEnvironmentRequest {
+                quotas: ResourceQuotasSpec {
+                    disk_quota_spec: "",
+                    ram_limit_spec: "",
+                    ..base_request.quotas
+                },
+                ..base_request
+            },
+            &resolver,
+        )
+        .is_ok());
+        for spec in ["0GiB", "-1GiB", "40G", "99999999999999999999GiB"] {
+            assert_eq!(
+                prepare_clone_environment(
+                    &CloneEnvironmentRequest {
+                        quotas: ResourceQuotasSpec {
+                            disk_quota_spec: spec,
+                            ..base_request.quotas
+                        },
+                        ..base_request
+                    },
+                    &resolver,
+                )
+                .unwrap_err(),
+                ProvisionError::InvalidDiskQuota,
+                "disk quota {spec:?} must be rejected"
+            );
+            assert_eq!(
+                prepare_clone_environment(
+                    &CloneEnvironmentRequest {
+                        quotas: ResourceQuotasSpec {
+                            ram_limit_spec: spec,
+                            ..base_request.quotas
+                        },
+                        ..base_request
+                    },
+                    &resolver,
+                )
+                .unwrap_err(),
+                ProvisionError::InvalidRamLimit,
+                "RAM limit {spec:?} must be rejected"
+            );
+        }
     }
 
     #[test]
