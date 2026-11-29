@@ -18,7 +18,12 @@ pub use safety::{
 use crate::config::error::ConfigError;
 use crate::config::model::Config;
 
-/// Parses a raw JSON string directly into a `Config`.
+/// Parses a raw JSON string directly into a `Config`, applying the same v1 to
+/// v2 migration and defaults as an on-disk `config.json`.
 pub fn parse_config_json(raw: &str) -> Result<Config, ConfigError> {
-    serde_json::from_str::<Config>(raw).map_err(|e| ConfigError::parse("<memory>", e))
+    crate::config::model::load_from_str_checked(
+        raw,
+        &crate::util::paths::default_workspace_path(),
+        &crate::util::paths::default_os_storage_path(),
+    )
 }

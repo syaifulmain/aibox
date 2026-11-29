@@ -124,6 +124,7 @@ pub struct ParsedArgs {
     pub system_only: bool,
     pub workspace_only: bool,
     pub yes: bool,
+    pub dry_run: bool,
 }
 
 impl Default for ParsedArgs {
@@ -162,6 +163,7 @@ impl Default for ParsedArgs {
             system_only: false,
             workspace_only: false,
             yes: false,
+            dry_run: false,
         }
     }
 }

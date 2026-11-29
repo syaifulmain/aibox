@@ -88,6 +88,9 @@ const BASH_COMPLETIONS: &str = r#"_aibox_completions() {
         healthcheck)
             COMPREPLY=( $(compgen -W "--url --set --off --auto-restart --json -h --help" -- "$cur") )
             ;;
+        up)
+            COMPREPLY=( $(compgen -W "--dry-run -h --help" -- "$cur") )
+            ;;
         run)
             COMPREPLY=( $(compgen -W "--ephemeral --from --keep-on-fail -h --help" -- "$cur") )
             ;;
@@ -174,6 +177,9 @@ _aibox() {
                 healthcheck)
                     _arguments '--url[Override probe target]:target:' '--set[Persist health check target]:target:' '--off[Disable health check]' '--auto-restart[Restart when down]' '--json[JSON output]' '(-h --help)'{-h,--help}'[Show help]'
                     ;;
+                up)
+                    _arguments '--dry-run[Print the script without changing state]' '(-h --help)'{-h,--help}'[Show help]'
+                    ;;
                 run)
                     _arguments '--ephemeral[Create disposable clone]' '--from[Source template or environment]:env:' '--keep-on-fail[Keep clone on non-zero exit]' '(-h --help)'{-h,--help}'[Show help]'
                     ;;
@@ -241,6 +247,7 @@ complete -c aibox -n "__fish_seen_subcommand_from healthcheck" -l url -r -d "Ove
 complete -c aibox -n "__fish_seen_subcommand_from healthcheck" -l set -r -d "Persist health check target"
 complete -c aibox -n "__fish_seen_subcommand_from healthcheck" -l off -d "Disable health check"
 complete -c aibox -n "__fish_seen_subcommand_from healthcheck" -l auto-restart -d "Restart when down"
+complete -c aibox -n "__fish_seen_subcommand_from up" -l dry-run -d "Print the script without changing state"
 complete -c aibox -n "__fish_seen_subcommand_from run" -l ephemeral -d "Create disposable clone"
 complete -c aibox -n "__fish_seen_subcommand_from run" -l from -r -d "Source template or environment"
 complete -c aibox -n "__fish_seen_subcommand_from run" -l keep-on-fail -d "Keep clone on non-zero exit"

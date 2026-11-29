@@ -107,6 +107,7 @@ pub fn parse_args(args: &[String]) -> ParsedArgs {
     let mut saw_yes = false;
     let mut saw_keep = false;
     let mut saw_lines = false;
+    let mut saw_dry_run = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -258,6 +259,11 @@ pub fn parse_args(args: &[String]) -> ParsedArgs {
             }
             if arg == "--auto-restart" {
                 parsed.auto_restart = true;
+                i += 1;
+                continue;
+            }
+            if arg == "--dry-run" {
+                saw_dry_run = true;
                 i += 1;
                 continue;
             }
@@ -442,6 +448,7 @@ pub fn parse_args(args: &[String]) -> ParsedArgs {
         || parsed.health_off
         || parsed.auto_restart
         || parsed.ephemeral
+        || saw_dry_run
         || !parsed.from_template.is_empty()
         || parsed.keep_on_fail
         || !parsed.output_path.is_empty()
@@ -539,12 +546,16 @@ pub fn parse_args(args: &[String]) -> ParsedArgs {
             parsed.command,
         );
     }
+    if saw_dry_run && parsed.command != Command::Up {
+        return make_usage_error("--dry-run is only supported for 'up'.", parsed.command);
+    }
 
     parsed.json_output = saw_json;
     parsed.fix = saw_fix;
     parsed.system_only = saw_system_only;
     parsed.workspace_only = saw_workspace_only;
     parsed.yes = saw_yes;
+    parsed.dry_run = saw_dry_run;
 
     match parsed.command {
         Command::List | Command::Check => {

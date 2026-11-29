@@ -337,6 +337,8 @@ fn parse_toml_str_array(raw: &str) -> Result<Vec<String>, String> {
 pub fn parse_manifest_toml(raw: &str) -> Result<EnvManifest, String> {
     let mut manifest = EnvManifest::default();
     let mut section = String::new();
+    let mut seen_keys: std::collections::HashSet<(String, String)> =
+        std::collections::HashSet::new();
 
     for (line_no, raw_line) in raw.lines().enumerate() {
         let line = strip_toml_comment(raw_line).trim();
@@ -352,6 +354,20 @@ pub fn parse_manifest_toml(raw: &str) -> Result<EnvManifest, String> {
         };
         let key = key_raw.trim().to_ascii_lowercase();
         let val = val_raw.trim();
+
+        // Keys at the root and under `[environment]` address the same field, so
+        // both spellings must collide when repeated.
+        let key_section = if section.is_empty() {
+            "environment".to_string()
+        } else {
+            section.clone()
+        };
+        if !seen_keys.insert((key_section, key.clone())) {
+            return Err(format!(
+                "Line {}: duplicate key '{key}' in section '[{section}]'.",
+                line_no + 1
+            ));
+        }
 
         match (section.as_str(), key.as_str()) {
             ("environment" | "", "name") => manifest.name = unquote_toml_str(val)?,
@@ -664,5 +680,20 @@ mod tests {
             parse_manifest_toml("[environment]\nname = \"ok\"\n[network]\nports = [\"80\"]")
                 .is_err()
         );
+    }
+
+    #[test]
+    fn duplicate_manifest_keys_are_rejected() {
+        let dup_name = "[environment]\nname = \"one\"\nname = \"two\"\n";
+        let err = parse_manifest_toml(dup_name).expect_err("duplicate name");
+        assert!(err.contains("duplicate key 'name'"), "{err}");
+
+        let dup_section_key =
+            "[environment]\nname = \"one\"\n[resources]\ncpu = 2\n[resources]\ncpu = 4\n";
+        let err = parse_manifest_toml(dup_section_key).expect_err("duplicate cpu");
+        assert!(err.contains("duplicate key 'cpu'"), "{err}");
+
+        let split_sections = "[environment]\nname = \"one\"\n[environment]\nos = \"archlinux\"\n";
+        assert!(parse_manifest_toml(split_sections).is_ok());
     }
 }

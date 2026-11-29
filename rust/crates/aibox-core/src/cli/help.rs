@@ -50,8 +50,10 @@ pub fn help_text(cmd: Command) -> &'static str {
              Export an environment's settings as a declarative aibox.toml manifest.\n"
         }
         Command::Up => {
-            "Usage: aibox [--project <dir>] up [path]\n\n\
-             Create or reconcile an environment from a declarative aibox.toml manifest (default: ./aibox.toml).\n"
+            "Usage: aibox [--project <dir>] up [--dry-run] [path]\n\n\
+             Create or reconcile an environment from a declarative aibox.toml manifest (default: ./aibox.toml).\n\n\
+             Options:\n\
+             \x20 --dry-run         Print the provisioning/reconcile script without changing state\n"
         }
         Command::Healthcheck => {
             "Usage: aibox [--project <dir>] healthcheck <env> [--url <url|port> | --set <url|port> | --off] [--auto-restart] [--json]\n\n\

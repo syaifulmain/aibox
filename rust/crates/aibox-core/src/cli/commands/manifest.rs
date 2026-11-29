@@ -134,6 +134,12 @@ pub fn run_up(
     {
         let existing_ports: Vec<i32> = existing.port_forwards.iter().map(|p| p.host_port).collect();
         let script = reconcile_manifest_script(&manifest, &existing_ports);
+        if parsed.dry_run {
+            io.write_stdout(
+                format!("# dry-run: reconcile '{}'\n{script}\n", manifest.name).as_bytes(),
+            );
+            return ExitCode::Ok.as_i32();
+        }
         return run_script_with_task_lock(
             engine,
             io,
@@ -169,6 +175,13 @@ pub fn run_up(
     });
     let reconcile = reconcile_manifest_script(&manifest, &[]);
     let full_script = format!("{create_script}\n{reconcile}");
+
+    if parsed.dry_run {
+        io.write_stdout(
+            format!("# dry-run: provision '{}'\n{full_script}\n", manifest.name).as_bytes(),
+        );
+        return ExitCode::Ok.as_i32();
+    }
 
     run_script_with_task_lock(
         engine,
