@@ -9,6 +9,13 @@ if [ "${1:-}" = "--system" ]; then
     exec makepkg -fsic --noconfirm "$@"
 fi
 
+# Sandbox mode skips pacman and the release build so the install layout can be
+# exercised without touching the host, the network, or a real user home.
+IS_TEST_MODE=0
+if [ "${AIBOX_TEST_MODE:-0}" = "1" ] || [ "${AIBOX_INSTALL_SKIP_BUILD:-0}" = "1" ]; then
+    IS_TEST_MODE=1
+fi
+
 check_dependencies() {
     REQUIRED_PKGS="qt6-base qt6-declarative qt6-wayland xdg-desktop-portal incus acl util-linux gcc make"
     MISSING=""
@@ -46,17 +53,36 @@ rust"
     fi
 }
 
-check_dependencies
-"$ROOT/bin/build"
+if [ "$IS_TEST_MODE" -eq 0 ]; then
+    check_dependencies
+    "$ROOT/bin/build"
+fi
 
-BIN_DIR="${XDG_BIN_HOME:-$HOME/.local/bin}"
-DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}"
-CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}"
+# DESTDIR rebases every destination under a scratch root; a leading slash is
+# stripped so packaging-style absolute paths land inside that root.
+prefix_destdir() {
+    if [ -n "${DESTDIR:-}" ]; then
+        printf '%s/%s\n' "$DESTDIR" "${1#/}"
+    else
+        printf '%s\n' "$1"
+    fi
+}
 
-install -Dm755 "$ROOT/rust/target/release/aibox" "$BIN_DIR/aibox"
+BIN_DIR="$(prefix_destdir "${XDG_BIN_HOME:-$HOME/.local/bin}")"
+DATA_DIR="$(prefix_destdir "${XDG_DATA_HOME:-$HOME/.local/share}")"
+CONFIG_DIR="$(prefix_destdir "${XDG_CONFIG_HOME:-$HOME/.config}")"
+
+BINARY_SOURCE="$ROOT/rust/target/release/aibox"
+if [ "$IS_TEST_MODE" -eq 1 ] && [ -n "${AIBOX_INSTALL_BINARY:-}" ]; then
+    BINARY_SOURCE="$AIBOX_INSTALL_BINARY"
+fi
+
+install -Dm755 "$BINARY_SOURCE" "$BIN_DIR/aibox"
 install -Dm644 "$ROOT/LICENSE" "$DATA_DIR/licenses/aibox/LICENSE"
 install -Dm644 "$ROOT/pkgbuild/aibox.svg" "$DATA_DIR/icons/hicolor/scalable/apps/aibox.svg"
-"$BIN_DIR/aibox" theme render-icon >/dev/null 2>&1 || true
+if [ "$IS_TEST_MODE" -eq 0 ]; then
+    "$BIN_DIR/aibox" theme render-icon >/dev/null 2>&1 || true
+fi
 
 HOOK_DIR="$CONFIG_DIR/omarchy/hooks/theme-set.d"
 mkdir -p "$HOOK_DIR"
@@ -72,6 +98,6 @@ sed "s|^Exec=aibox |Exec=$BIN_DIR/aibox |" "$ROOT/pkgbuild/aibox.desktop" > "$DA
 chmod 644 "$DATA_DIR/applications/aibox.desktop"
 
 echo "Installed $BIN_DIR/aibox"
-if [ -e /usr/bin/aibox ]; then
+if [ "$IS_TEST_MODE" -eq 0 ] && [ -e /usr/bin/aibox ]; then
     echo "Note: /usr/bin/aibox from an older system package is still present; run 'sudo pacman -R aibox' once so 'aibox' in PATH resolves to $BIN_DIR/aibox."
 fi

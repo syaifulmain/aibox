@@ -140,6 +140,15 @@ For headless scripting and terminal workflows, use `aibox [--project <dir>] <com
 ./bin/install     # build and install into ~/.local/ (or --system for makepkg)
 ```
 
+For sandboxed verification, `bin/install` and `bin/uninstall` accept
+`DESTDIR` plus `XDG_BIN_HOME`, `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, and
+`XDG_CACHE_HOME` paths relative to that root. With `AIBOX_INSTALL_SKIP_BUILD=1`
+(or `AIBOX_TEST_MODE=1` for uninstall) they skip the release build, dependency
+installation, and the pacman check; `bin/install` then takes its binary from
+`AIBOX_INSTALL_BINARY` instead of `rust/target/release/aibox`. This is how
+`tests/packaging.rs` exercises a full install/uninstall round-trip in a
+temporary home. Default behaviour is unchanged.
+
 Verification is targeted by default. A feature or fix must add or update the
 tests that cover it and run only those tests (format, the touched crate's
 clippy, and the relevant test file or filter). The full suite
@@ -150,6 +159,7 @@ explicitly ask for it:
 cargo fmt --all --check
 cargo clippy -p aibox-core --all-targets -- -D warnings
 cargo test -p aibox-core --release --locked --test backup_integrity
+cargo test -p aibox-core --release --locked --test packaging
 ```
 
 See `AGENTS.md` for the targeted-verification checklist and the on-demand full
