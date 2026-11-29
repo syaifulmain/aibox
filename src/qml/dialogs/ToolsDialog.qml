@@ -25,6 +25,7 @@ ModalDialog {
     }
 
     MenuRow {
+        objectName: "toolsSecretsRow"
         label: qsTr("Secrets")
         detail: qsTr("Store global API keys and choose which appear in environment dialogs")
         disabled: backend.firstRun
@@ -32,6 +33,7 @@ ModalDialog {
     }
 
     MenuRow {
+        objectName: "toolsBackupsRow"
         label: qsTr("Backups")
         detail: qsTr("Export an environment or import an archive")
         disabled: backend.firstRun
@@ -39,6 +41,7 @@ ModalDialog {
     }
 
     MenuRow {
+        objectName: "toolsHistoryRow"
         label: qsTr("History")
         detail: qsTr("Operation logs and recorded terminal sessions")
         disabled: backend.firstRun
@@ -46,6 +49,7 @@ ModalDialog {
     }
 
     MenuRow {
+        objectName: "toolsStaleRow"
         label: qsTr("Stale & Orphans")
         detail: qsTr("Review unused environments and reclaimable disk artifacts")
         disabled: backend.firstRun

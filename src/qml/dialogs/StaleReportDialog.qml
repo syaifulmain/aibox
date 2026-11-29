@@ -63,6 +63,7 @@ ModalDialog {
 
     // Inline confirmation bar for Wipe / Export & Wipe / Delete orphan
     Rectangle {
+        objectName: "staleConfirmBar"
         visible: app.staleConfirmAction.length > 0
         Layout.fillWidth: true
         implicitHeight: staleConfirmCol.implicitHeight + Style.padCard * 2
@@ -264,6 +265,7 @@ ModalDialog {
                         }
 
                         ActionButton {
+                            objectName: "staleExportWipeButton"
                             label: qsTr("Export & Wipe")
                             variant: "primary"
                             disabled: backend.busy
@@ -281,6 +283,7 @@ ModalDialog {
                         }
 
                         ActionButton {
+                            objectName: "staleWipeButton"
                             label: qsTr("Wipe")
                             variant: "danger"
                             disabled: backend.busy

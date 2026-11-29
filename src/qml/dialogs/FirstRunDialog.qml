@@ -101,6 +101,7 @@ Item {
 
                 FlatInput {
                     id: firstRunPathField
+                    objectName: "firstRunPathField"
                     Layout.fillWidth: true
                     text: backend.systemPath.length > 0 ? backend.systemPath : backend.defaultSystemPath
                     placeholder: backend.defaultSystemPath
@@ -166,6 +167,7 @@ Item {
         }
 
         Rectangle {
+            objectName: "firstRunErrorBanner"
             visible: root.app && root.app.firstRunError.length > 0
             Layout.fillWidth: true
             implicitHeight: firstRunErrTxt.implicitHeight + Style.padCard * 2
@@ -188,6 +190,7 @@ Item {
 
         DialogFooter {
             ActionButton {
+                objectName: "firstRunContinueButton"
                 label: qsTr("Continue")
                 variant: "primary"
                 onClicked: root.submit()

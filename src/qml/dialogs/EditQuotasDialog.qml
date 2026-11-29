@@ -74,6 +74,7 @@ ModalDialog {
     }
 
     Rectangle {
+        objectName: "quotaErrorBanner"
         visible: app.editQuotaError.length > 0
         Layout.fillWidth: true
         implicitHeight: editQuotaErrTxt.implicitHeight + Style.padCard * 2
@@ -96,13 +97,13 @@ ModalDialog {
 
     FormRow {
         label: qsTr("CPU Cores")
-        FlatInput { id: quotaCpuField; Layout.fillWidth: true; placeholder: "4" }
+        FlatInput { id: quotaCpuField; objectName: "quotaCpuField"; Layout.fillWidth: true; placeholder: "4" }
     }
 
     FormRow {
         label: qsTr("RAM Limit")
 
-        FlatInput { id: quotaRamField; Layout.fillWidth: true; placeholder: "8" }
+        FlatInput { id: quotaRamField; objectName: "quotaRamField"; Layout.fillWidth: true; placeholder: "8" }
 
         SizeUnitChips {
             units: editQuotasOverlay.ramUnits
@@ -155,7 +156,7 @@ ModalDialog {
     FormRow {
         label: qsTr("Disk Quota (Used: %1)").arg(backend.selectedEnvironment.diskUsage || "0 MB")
 
-        FlatInput { id: quotaDiskField; Layout.fillWidth: true; placeholder: "40" }
+        FlatInput { id: quotaDiskField; objectName: "quotaDiskField"; Layout.fillWidth: true; placeholder: "40" }
 
         SizeUnitChips {
             units: editQuotasOverlay.diskUnits
@@ -169,6 +170,7 @@ ModalDialog {
         label: qsTr("Process Limit (pids)")
         FlatInput {
             id: quotaProcField
+            objectName: "quotaProcField"
             Layout.fillWidth: true
             placeholder: qsTr("4096 or Unlimited")
         }
@@ -178,7 +180,7 @@ ModalDialog {
         label: qsTr("Disk I/O Limit")
         hint: qsTr("Type Unlimited to remove the cap.")
 
-        FlatInput { id: quotaIoField; Layout.fillWidth: true; placeholder: "200" }
+        FlatInput { id: quotaIoField; objectName: "quotaIoField"; Layout.fillWidth: true; placeholder: "200" }
 
         SizeUnitChips {
             units: editQuotasOverlay.ioUnits
@@ -216,6 +218,7 @@ ModalDialog {
 
     DialogFooter {
         ActionButton {
+            objectName: "quotaSaveButton"
             label: qsTr("Save")
             variant: "primary"
             disabled: backend.busy

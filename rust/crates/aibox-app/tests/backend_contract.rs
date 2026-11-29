@@ -133,11 +133,6 @@ const ALLOWLIST: &[(&str, &str, Option<&str>)] = &[
         Some("aclApplyShellSnippet"),
     ),
     (
-        "refreshEgressLog",
-        "Parses the kernel egress log replayed by golden.",
-        Some("Backend::parseKernelEgressLogs"),
-    ),
-    (
         "addEgressDestinationToAllowlist",
         "Parses the destination into an allowlist entry replayed by golden.",
         Some("Backend::parseAllowlistEntries"),

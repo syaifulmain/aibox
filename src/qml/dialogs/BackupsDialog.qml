@@ -111,6 +111,7 @@ ModalDialog {
         border.color: theme.borderSubtle
 
         Text {
+            objectName: "backupsEmptyText"
             anchors.centerIn: parent
             visible: archivesListView.count === 0
             text: qsTr("No backup archives found in %1").arg(backend.backupsDirPath)
@@ -121,6 +122,7 @@ ModalDialog {
 
         ListView {
             id: archivesListView
+            objectName: "backupsArchivesList"
             anchors.fill: parent
             anchors.margins: Style.gapSm
             clip: true
@@ -179,6 +181,7 @@ ModalDialog {
                     }
 
                     ActionButton {
+                        objectName: "backupsSelectButton"
                         label: qsTr("Select")
                         onClicked: {
                             app.importBackupFile = modelData.filePath || ""
@@ -235,6 +238,7 @@ ModalDialog {
                 }
 
                 FlatInput {
+                    objectName: "backupsImportPathField"
                     Layout.fillWidth: true
                     text: app.importBackupFile
                     placeholder: "/path/to/env-backup.tar.gz"
@@ -265,6 +269,7 @@ ModalDialog {
                 }
 
                 FlatInput {
+                    objectName: "backupsImportNameField"
                     Layout.fillWidth: true
                     text: app.importNewName
                     placeholder: "restored-env"
@@ -275,6 +280,7 @@ ModalDialog {
                 }
 
                 ActionButton {
+                    objectName: "backupsImportButton"
                     label: qsTr("Import Backup")
                     disabled: backend.busy || app.importBackupFile.trim().length === 0 || app.importNewName.trim().length === 0
                     onClicked: {
@@ -304,6 +310,7 @@ ModalDialog {
         }
 
         ActionButton {
+            objectName: "backupsExportButton"
             label: qsTr("Export Backup")
             variant: "primary"
             disabled: backend.busy || exportCard.selectedEnvName.length === 0 || exportCard.spaceInfo.ok === false

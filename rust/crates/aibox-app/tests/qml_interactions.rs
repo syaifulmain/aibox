@@ -27,6 +27,22 @@ const SCENARIOS: &[&str] = &[
     "shortcut_help",
     "escape_order",
     "focus_trap",
+    "focus_return",
+    "backups_import_selection",
+    "backups_focus_trap",
+    "history_tabs",
+    "stale_confirm_flow",
+    "ports_validation",
+    "mounts_validation",
+    "egress_empty_state",
+    "quotas_validation",
+    "network_allowlist_editor",
+    "restore_options",
+    "tools_flow",
+    "stop_dialog",
+    "first_run_dialog",
+    "help_overlay_content",
+    "environment_selection",
 ];
 
 struct TempDir(PathBuf);

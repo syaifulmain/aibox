@@ -78,6 +78,7 @@ Card {
                     ]
                     delegate: SelectChip {
                         required property var modelData
+                        objectName: "networkModeChip-" + modelData.id
                         readonly property string activeMode: root.env.networkMode || "online"
                         text: modelData.label
                         selected: (modelData.id === "allowlist" && app.isEditingNetworkAllowlist)
@@ -172,6 +173,7 @@ Card {
 
         FlatInput {
             id: allowlistInput
+            objectName: "networkAllowlistInput"
             Layout.fillWidth: true
             disabled: backend.busy || root.template
             text: app.networkAllowlistDraft
@@ -190,6 +192,7 @@ Card {
         }
 
         ActionButton {
+            objectName: "networkApplyButton"
             label: qsTr("Apply ACL")
             variant: "primary"
             disabled: backend.busy || app.networkAllowlistDraft.trim().length === 0 || root.template

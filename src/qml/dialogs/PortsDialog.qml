@@ -97,6 +97,7 @@ ModalDialog {
     }
 
     Rectangle {
+        objectName: "portsErrorBanner"
         visible: app.portForwardError.length > 0
         Layout.fillWidth: true
         implicitHeight: portErrTxt.implicitHeight + Style.padCard * 2
@@ -125,6 +126,7 @@ ModalDialog {
         border.color: theme.borderSubtle
 
         Text {
+            objectName: "portsEmptyText"
             anchors.centerIn: parent
             visible: portsListView.count === 0
             text: qsTr("No forwarded ports configured for this environment.")
@@ -135,6 +137,7 @@ ModalDialog {
 
         ListView {
             id: portsListView
+            objectName: "portsList"
             anchors.fill: parent
             anchors.margins: Style.gapMd
             clip: true
@@ -202,6 +205,7 @@ ModalDialog {
 
         FlatInput {
             id: hostPortInput
+            objectName: "portsHostField"
             Layout.fillWidth: true
             placeholder: qsTr("Host port (e.g. 3000)")
             disabled: backend.busy
@@ -217,6 +221,7 @@ ModalDialog {
 
         FlatInput {
             id: guestPortInput
+            objectName: "portsGuestField"
             Layout.fillWidth: true
             placeholder: qsTr("Container port (e.g. 3000)")
             disabled: backend.busy
@@ -247,6 +252,7 @@ ModalDialog {
 
     DialogFooter {
         ActionButton {
+            objectName: "portsAddButton"
             label: qsTr("Add Port")
             variant: "primary"
             disabled: backend.busy

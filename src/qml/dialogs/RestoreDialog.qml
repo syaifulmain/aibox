@@ -27,6 +27,7 @@ ModalDialog {
                 { id: "workspace", title: qsTr("Workspace only"), desc: qsTr("Restore %1 from Btrfs snapshot; leave OS packages untouched.").arg(backend.containerWorkspacePath), enabled: app.restoreHasWorkspace }
             ]
             delegate: Rectangle {
+                id: restoreOptionCard
                 required property var modelData
                 Layout.fillWidth: true
                 implicitHeight: restoreOptionRow.implicitHeight + Style.padCard * 2
@@ -83,6 +84,7 @@ ModalDialog {
                 }
 
                 MouseArea {
+                    objectName: "restoreOption-" + restoreOptionCard.modelData.id
                     anchors.fill: parent
                     enabled: modelData.enabled
                     cursorShape: modelData.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
@@ -93,6 +95,7 @@ ModalDialog {
     }
 
     Rectangle {
+        objectName: "restoreNote"
         Layout.fillWidth: true
         visible: app.restoreMode !== "system"
         implicitHeight: restoreNoteText.implicitHeight + Style.padSection
@@ -118,6 +121,7 @@ ModalDialog {
 
     DialogFooter {
         ActionButton {
+            objectName: "restoreConfirmButton"
             label: qsTr("Restore Snapshot")
             variant: "primary"
             disabled: backend.busy

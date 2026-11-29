@@ -39,6 +39,7 @@ ModalDialog {
     }
 
     Rectangle {
+        objectName: "mountsErrorBanner"
         visible: app.extraMountError.length > 0
         Layout.fillWidth: true
         implicitHeight: mountErrTxt.implicitHeight + Style.padCard * 2
@@ -67,6 +68,7 @@ ModalDialog {
         border.color: theme.borderSubtle
 
         Text {
+            objectName: "mountsEmptyText"
             anchors.centerIn: parent
             visible: mountsListView.count === 0
             text: qsTr("No extra host mounts attached.")
@@ -77,6 +79,7 @@ ModalDialog {
 
         ListView {
             id: mountsListView
+            objectName: "mountsList"
             anchors.fill: parent
             anchors.margins: Style.gapMd
             clip: true
@@ -133,6 +136,7 @@ ModalDialog {
 
         FlatInput {
             id: extraMountPathInput
+            objectName: "mountsHostField"
             Layout.fillWidth: true
             placeholder: qsTr("Host folder (e.g. ~/datasets or ~/repos/ref)")
         }
@@ -144,6 +148,7 @@ ModalDialog {
 
         FlatInput {
             id: extraMountNameInput
+            objectName: "mountsNameField"
             Layout.preferredWidth: 145
             placeholder: qsTr("Mount name (e.g. data)")
         }
@@ -182,6 +187,7 @@ ModalDialog {
         ]
 
         ActionButton {
+            objectName: "mountsAddButton"
             label: qsTr("Add Mount")
             variant: "primary"
             disabled: backend.busy

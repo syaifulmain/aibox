@@ -88,6 +88,7 @@ ModalDialog {
 
             ListView {
                 id: historyListView
+                objectName: "historyTaskList"
                 anchors.fill: parent
                 anchors.margins: Style.gapMd
                 clip: true
@@ -212,6 +213,7 @@ ModalDialog {
                 ScrollBar.vertical.policy: ScrollBar.AlwaysOff
 
                 TextArea {
+                    objectName: "historyLogText"
                     readOnly: true
                     selectByMouse: true
                     wrapMode: TextEdit.WrapAnywhere
@@ -256,6 +258,7 @@ ModalDialog {
 
             ListView {
                 id: sessionsListView
+                objectName: "historySessionList"
                 anchors.fill: parent
                 anchors.margins: Style.gapMd
                 clip: true
@@ -398,6 +401,7 @@ ModalDialog {
 
     DialogFooter {
         ActionButton {
+            objectName: "historyClearButton"
             visible: app.historyTab === 0
             label: qsTr("Clear")
             variant: "danger"
@@ -410,6 +414,7 @@ ModalDialog {
         }
 
         ActionButton {
+            objectName: "historyReplayButton"
             visible: app.historyTab === 1
             label: qsTr("Replay")
             variant: "primary"

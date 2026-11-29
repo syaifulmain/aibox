@@ -21,6 +21,7 @@ ModalDialog {
 
     ScrollView {
         id: shortcutsScroll
+        objectName: "helpShortcutsScroll"
         Layout.fillWidth: true
         Layout.fillHeight: true
         clip: true

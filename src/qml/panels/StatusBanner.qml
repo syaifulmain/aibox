@@ -4,6 +4,7 @@ import "../components"
 
 Rectangle {
     id: statusBannerRoot
+    objectName: "statusBanner"
     property QtObject app: null
     readonly property string tone: backend.errorMessage.length > 0 ? "danger" : "info"
     readonly property color bannerSurface: tone === "danger" ? theme.dangerSurface

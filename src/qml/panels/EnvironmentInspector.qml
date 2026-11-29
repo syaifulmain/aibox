@@ -101,6 +101,7 @@ Item {
                     Layout.minimumWidth: 0
 
                     Text {
+                        objectName: "inspectorEnvName"
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
                         text: root.env.name || ""
@@ -126,6 +127,7 @@ Item {
                     Layout.alignment: Qt.AlignVCenter | Qt.AlignRight
 
                     ActionButton {
+                        objectName: "inspectorStartStopButton"
                         label: (root.env.running || false) ? qsTr("Stop OS") : qsTr("Start OS")
                         variant: (root.env.running || false) ? "danger" : "accent"
                         disabled: backend.busy || (root.env.isTemplate || false)
@@ -133,12 +135,14 @@ Item {
                     }
 
                     ActionButton {
+                        objectName: "inspectorMoreActionsButton"
                         label: qsTr("More Actions")
                         disabled: backend.busy
                         onClicked: app.openEnvironmentActions()
                     }
 
                     ActionButton {
+                        objectName: "inspectorPrimaryButton"
                         label: (root.env.isTemplate || false)
                                ? qsTr("New from Template")
                                : qsTr("Enter OS Terminal")

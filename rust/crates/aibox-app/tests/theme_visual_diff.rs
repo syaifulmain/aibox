@@ -61,7 +61,7 @@ extern "C" {
 /// a specific screen proves flaky across supported Qt/font versions.
 const HAMMING_TOLERANCE: u32 = 3;
 
-const SCREENS: &[&str] = &["main", "settings", "create", "wipe"];
+const SCREENS: &[&str] = &["main", "settings", "create", "wipe", "gallery"];
 
 const EXPECTED_THEME_COUNT: usize = 23;
 

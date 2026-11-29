@@ -107,6 +107,7 @@ Rectangle {
 
         ListView {
             id: envListView
+            objectName: "environmentList"
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
@@ -116,6 +117,7 @@ Rectangle {
 
             delegate: Item {
                 id: envRow
+                objectName: "environmentRow"
                 required property int index
                 required property string name
                 required property string status

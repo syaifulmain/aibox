@@ -326,9 +326,10 @@ QT_QPA_PLATFORM=offscreen cargo test --release --locked --manifest-path rust/Car
 ```
 
 Theme visual regressions are covered by an ignored offscreen test that renders
-`main`, `settings`, `create`, and `wipe` for all 23 fixtures and compares two
-64-bit fingerprints per screen (grayscale dHash plus a colour-palette hash)
-against `rust/crates/aibox-app/tests/visual-baselines/theme-hashes.json`:
+`main`, `settings`, `create`, `wipe`, and `gallery` for all 23 fixtures and
+compares two 64-bit fingerprints per screen (grayscale dHash plus a
+colour-palette hash) against
+`rust/crates/aibox-app/tests/visual-baselines/theme-hashes.json`:
 
 ```bash
 QT_QPA_PLATFORM=offscreen cargo test --manifest-path rust/Cargo.toml \

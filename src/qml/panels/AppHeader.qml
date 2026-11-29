@@ -51,6 +51,7 @@ Rectangle {
             Layout.alignment: Qt.AlignVCenter
 
             ActionButton {
+                objectName: "headerToolsButton"
                 label: qsTr("Tools")
                 disabled: backend.firstRun
                 Layout.alignment: Qt.AlignVCenter

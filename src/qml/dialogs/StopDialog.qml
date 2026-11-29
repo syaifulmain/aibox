@@ -42,6 +42,7 @@ ModalDialog {
 
     DialogFooter {
         ActionButton {
+            objectName: "stopConfirmButton"
             label: qsTr("Stop Environment")
             variant: "danger"
             disabled: backend.busy || !(stopDialogRoot.env.running || false)

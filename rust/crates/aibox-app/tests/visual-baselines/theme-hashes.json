@@ -4,6 +4,10 @@
       "dhash": "f0f4d4ccfcdc4c1c",
       "palette": "e71eef64cff40039"
     },
+    "gallery": {
+      "dhash": "53492363f57c0e02",
+      "palette": "0115431a6c45a897"
+    },
     "main": {
       "dhash": "3919196959b92913",
       "palette": "7268f3220a454d73"
@@ -21,6 +25,10 @@
     "create": {
       "dhash": "c8c8c0c0c0c0c0c0",
       "palette": "76bfba24d429a336"
+    },
+    "gallery": {
+      "dhash": "a4b4080842070181",
+      "palette": "333d009465c00a04"
     },
     "main": {
       "dhash": "c6c626868602d0e5",
@@ -40,6 +48,10 @@
       "dhash": "c0f44ccc5cdc5c1c",
       "palette": "4a15d0f02666d053"
     },
+    "gallery": {
+      "dhash": "53492323f5786e2e",
+      "palette": "dae0d64bb3c59bfb"
+    },
     "main": {
       "dhash": "3919196959b9291b",
       "palette": "722edb9df0d78204"
@@ -57,6 +69,10 @@
     "create": {
       "dhash": "f4f4c4ccdcdcdc1c",
       "palette": "85b98d84a7b39b0a"
+    },
+    "gallery": {
+      "dhash": "5b492363e57c0e02",
+      "palette": "56f34a2fca5ab1be"
     },
     "main": {
       "dhash": "3939196949392933",
@@ -76,6 +92,10 @@
       "dhash": "e8c8c0e0c0c0c0e0",
       "palette": "89591ae50218bbe1"
     },
+    "gallery": {
+      "dhash": "2434080846030181",
+      "palette": "e7cf95973242a01c"
+    },
     "main": {
       "dhash": "c6c6a6868642d0e1",
       "palette": "200e55339299ae00"
@@ -92,6 +112,10 @@
   "gruvbox": {
     "create": {
       "dhash": "f4f4c4ccfcdc5c3c",
+      "palette": "5b68cf9d29a8a292"
+    },
+    "gallery": {
+      "dhash": "53492363f57c0e02",
       "palette": "5b68cf9d29a8a292"
     },
     "main": {
@@ -112,6 +136,10 @@
       "dhash": "d4f4ccccdcdc1c1c",
       "palette": "e9d0d5fa35bc7adf"
     },
+    "gallery": {
+      "dhash": "13492367f17c2e06",
+      "palette": "248e316466969fb4"
+    },
     "main": {
       "dhash": "3939196959b92d1a",
       "palette": "5e5f87c752589933"
@@ -129,6 +157,10 @@
     "create": {
       "dhash": "d0f4ccccdcdc5c1c",
       "palette": "015f74b52e1d83bb"
+    },
+    "gallery": {
+      "dhash": "53492363f57c0e02",
+      "palette": "64f4bc1e037d5836"
     },
     "main": {
       "dhash": "1939194959b92f1b",
@@ -148,6 +180,10 @@
       "dhash": "f4f4d4ccdcdc0c1c",
       "palette": "20d46bbb9e92824d"
     },
+    "gallery": {
+      "dhash": "3b492367f5780e02",
+      "palette": "0575e79139eb6af5"
+    },
     "main": {
       "dhash": "3939196959a92f33",
       "palette": "7237ac181199c01c"
@@ -165,6 +201,10 @@
     "create": {
       "dhash": "c0f44ccc5cdc5c1c",
       "palette": "5037b6f5ecc22923"
+    },
+    "gallery": {
+      "dhash": "1b492323f1786e06",
+      "palette": "ebcbab135ee8bb05"
     },
     "main": {
       "dhash": "3919197959b9291b",
@@ -184,6 +224,10 @@
       "dhash": "f4f4c4ccdcdc5c1c",
       "palette": "7ce70046cd129d88"
     },
+    "gallery": {
+      "dhash": "53492363f5780e02",
+      "palette": "30875b992f0e3f94"
+    },
     "main": {
       "dhash": "1939196949a92f1b",
       "palette": "9f3315191942262e"
@@ -201,6 +245,10 @@
     "create": {
       "dhash": "e8c8c0e0c0e0c0e0",
       "palette": "777926454890f4b6"
+    },
+    "gallery": {
+      "dhash": "2434880842030181",
+      "palette": "717edd7a0178aade"
     },
     "main": {
       "dhash": "c6c6e6868602d0f5",
@@ -220,6 +268,10 @@
       "dhash": "d4f4ccccdcdc5c1c",
       "palette": "0c241ea24e3d6bb2"
     },
+    "gallery": {
+      "dhash": "0b492363f17c0e06",
+      "palette": "4e202aa0033a5e09"
+    },
     "main": {
       "dhash": "3939194949b92d1b",
       "palette": "0c6431af91f999cf"
@@ -237,6 +289,10 @@
     "create": {
       "dhash": "d4f4ccccdcdcdc1c",
       "palette": "011afc848b3327d8"
+    },
+    "gallery": {
+      "dhash": "1b492363e5780e02",
+      "palette": "f48433547eb09921"
     },
     "main": {
       "dhash": "1939196959b9291b",
@@ -256,6 +312,10 @@
       "dhash": "f4f4d4ccdcdcdc1c",
       "palette": "c2f9cbcf3188c02b"
     },
+    "gallery": {
+      "dhash": "53492367e57c0e02",
+      "palette": "051fd3c73376e885"
+    },
     "main": {
       "dhash": "3939196959192933",
       "palette": "64eb6b440b093f78"
@@ -273,6 +333,10 @@
     "create": {
       "dhash": "d0f4ccccdcdc1c1c",
       "palette": "33cb617e9ed8d1e3"
+    },
+    "gallery": {
+      "dhash": "5b492363f1780e0a",
+      "palette": "6ea230a75c4cacf2"
     },
     "main": {
       "dhash": "1939196959b92f1a",
@@ -292,6 +356,10 @@
       "dhash": "d4f4d4ccdcdc5c1c",
       "palette": "4819fb3b34900ddd"
     },
+    "gallery": {
+      "dhash": "53492363e57c0e02",
+      "palette": "070c600862aac90b"
+    },
     "main": {
       "dhash": "1939194959992d13",
       "palette": "1533919ebec8b486"
@@ -309,6 +377,10 @@
     "create": {
       "dhash": "c8c8c0e0c0c0c0e0",
       "palette": "57e5306d2f25d392"
+    },
+    "gallery": {
+      "dhash": "24a4080802070181",
+      "palette": "e970fb17a3c745b4"
     },
     "main": {
       "dhash": "c6c626868602d0e5",
@@ -328,6 +400,10 @@
       "dhash": "c0f4c4ccdcdc5c1c",
       "palette": "2b316fdd16a5cb98"
     },
+    "gallery": {
+      "dhash": "73692363e57c0e02",
+      "palette": "f282d3bf4320d92f"
+    },
     "main": {
       "dhash": "1939195959b92913",
       "palette": "a6020737a0f2671f"
@@ -345,6 +421,10 @@
     "create": {
       "dhash": "d4f4ccccdcdc5c1c",
       "palette": "28c4c3ae64684c6f"
+    },
+    "gallery": {
+      "dhash": "13492363f57c0e02",
+      "palette": "af62d083c5175b28"
     },
     "main": {
       "dhash": "3939196959b92b1b",
@@ -364,6 +444,10 @@
       "dhash": "c0f4ccccdcdc4c1c",
       "palette": "7614c28846f65cf8"
     },
+    "gallery": {
+      "dhash": "5b492363e57c0e02",
+      "palette": "b76c6fc424004d9e"
+    },
     "main": {
       "dhash": "1939194949992d1b",
       "palette": "82c0ae0e72c78a7a"
@@ -382,6 +466,10 @@
       "dhash": "d4f4ccccdcdc5c1c",
       "palette": "293994dfbe90cee5"
     },
+    "gallery": {
+      "dhash": "d3c923a3997c6e26",
+      "palette": "a0739e75696d02b7"
+    },
     "main": {
       "dhash": "1938187859b92f0e",
       "palette": "a0739e75696d02b7"
@@ -399,6 +487,10 @@
     "create": {
       "dhash": "e8c8c0d0c0c0c0e0",
       "palette": "f7ea7b0ce5f39738"
+    },
+    "gallery": {
+      "dhash": "2426080842070181",
+      "palette": "93711d178e718c38"
     },
     "main": {
       "dhash": "c6c6a6068642d0f0",

@@ -26,6 +26,7 @@ Item {
 
         // Empty state
         Rectangle {
+            objectName: "emptyStatePanel"
             Layout.fillWidth: true
             Layout.fillHeight: true
             visible: backend.count === 0
@@ -74,6 +75,7 @@ Item {
                     spacing: Style.gap
 
                     ActionButton {
+                        objectName: "emptyStateCreateButton"
                         label: qsTr("+ Create First Environment")
                         variant: "primary"
                         disabled: backend.busy
