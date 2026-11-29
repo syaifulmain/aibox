@@ -78,6 +78,13 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### Two-Tier Verification Workflow (`AGENTS.md`, `README.md`)
+
+- **Why**: running `./bin/test` (full workspace, Qt, QML, golden, doctests) and `./bin/install` in every session dominated the cost of small changes.
+- **Session loop**: format, clippy the touched crate, and run only the relevant test file or filter; do not run the full suite, install, visual matrix, or QML matrix.
+- **Batch gate**: at the end of a batch, before merge/push, run `./bin/install`, `./bin/test`, `./bin/test --nextest`, coverage (`aibox-core` and `aibox-app`), and the visual/QML checks when relevant. Failures are fixed in a dedicated session; the batch gate is never left red.
+- **Documentation**: `temp/README.md`, `temp/PLAN-batch3.md`, and sessions 26–33 now describe targeted verification per session and a single batch gate.
+
 ### Coverage Runs Skip CPU-Time Performance Guards (`src/history.rs`, `src/incus/list/mod.rs`, `src/theme/palette/mod.rs`)
 
 - **Regression found by coverage**: `cargo llvm-cov nextest` instruments the crate and inflates thread CPU time, so the three best-of-five guards failed under the coverage job even though `./bin/test` was green. Each guard now carries `#[cfg_attr(coverage, ignore = "coverage instrumentation distorts CPU-time performance guards")]`; normal builds still enforce the 2 ms, 20 ms, and 3 ms budgets, while the coverage job skips only those three tests.

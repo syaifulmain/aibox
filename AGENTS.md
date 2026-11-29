@@ -6,44 +6,71 @@ This file is the contract for every human or AI agent that changes the codebase.
 `CLAUDE.md` and `GEMINI.md` are symlinks to this file, so keep one source of
 truth.
 
-## Mandatory workflow for every change
+## Verification workflow
 
-Run these steps for any feature, UI change, behaviour change, or bug fix. Do not
-declare the work finished before all three steps pass.
+AIBox uses two verification tiers. A **session** (one feature, bug fix, or test
+batch) runs only the checks that cover its touched area. The **batch gate** runs
+the full suite once, at the end of a batch, before merge, push, or release.
+Running `./bin/test` and `./bin/install` in every session is wasteful; keep the
+session loop targeted.
 
-1. Install and update the local user build:
+### Session loop (every change)
 
-   ```bash
-   ./bin/install
-   ```
-
-   This builds `rust/target/release/aibox` via Cargo and installs it into
-   `~/.local/` without requiring `sudo`. That covers `~/.local/bin/aibox`, the
-   desktop entry in `~/.local/share/applications/aibox.desktop`, the icon, and
-   the `Super + Space` launcher. Run it once per change set. Do not run
-   `makepkg` separately and do not run `./bin/install` a second time (use
-   `./bin/install --system` only when an Arch Linux system package in
-   `/usr/bin/aibox` is explicitly requested).
-
-2. Run the test suite:
+1. Format and lint the touched crate(s):
 
    ```bash
-   ./bin/test
+   cargo fmt --all --check
+   cargo clippy -p aibox-core --all-targets -- -D warnings
+   cargo clippy -p aibox-app --all-targets -- -D warnings
    ```
 
-   Runs `cargo fmt --all --check`, `cargo clippy --all-targets -- -D warnings`,
-   and `cargo test --workspace --release --locked` with `QT_QPA_PLATFORM=offscreen`.
-   All tests must pass before you report completion. If a test fails, fix the
-   cause; do not delete or skip the test.
+   Use `--workspace` only when the change crosses crate boundaries.
 
-3. Update documentation:
+2. Run only the tests that cover the change:
+
+   ```bash
+   # One integration test file
+   cargo test -p aibox-core --release --locked --test backup_integrity
+
+   # Unit tests by module or name
+   cargo test -p aibox-core --release --locked provision::resources
+
+   # QML/Backend tests
+   QT_QPA_PLATFORM=offscreen cargo test -p aibox-app --release --locked \
+     --test qml_interactions
+
+   # Faster filtered runs when nextest is installed
+   cargo nextest run -p aibox-core -E 'test(backup_integrity)'
+   ```
+
+   Run `--test golden` only when the change affects golden output. Do **not**
+   run `./bin/test`, `./bin/install`, the full QML matrix, or the visual
+   regression in a normal session; those belong to the batch gate. Add the
+   smallest related test file to the run when shared behaviour is touched.
+
+3. Update documentation in the same change:
 
    - Add a changelog entry in [CATALOG.md](CATALOG.md).
    - Update [README.md](README.md) when a feature, shortcut, dependency, or
      option changes.
 
-Fast inner loop, for iteration only: `./bin/build` compiles the release binary
-without installing. Always finish with `./bin/install` and `./bin/test`.
+4. If a targeted test passes but the full suite is not run, say so explicitly
+   in the session summary. Never claim the batch is finished.
+
+### Batch gate (end of a batch, before merge/push/release)
+
+1. `./bin/install`
+2. `./bin/test`
+3. `./bin/test --nextest` when `cargo-nextest` is installed.
+4. `./bin/coverage` (and `./bin/coverage -p aibox-app` when app Rust changed).
+5. UI/theme changes: `theme_visual_diff -- --ignored`, `qml_lint`, and
+   `theme_matrix`.
+6. Fix every failure before declaring the batch done. If a failure is outside
+   the batch scope, record it in `temp/NOTES.md` and fix it in a dedicated
+   session; never leave the batch gate red.
+
+`./bin/build` remains the compile-only fast loop. `./bin/install` is a batch
+gate step, not a per-session step.
 
 ## Repository layout
 
@@ -216,7 +243,10 @@ alias that matches its import path.
 
 ## Definition of done
 
-- `./bin/install` and `./bin/test` succeed.
+- Session loop: targeted tests for the touched area pass, with no new compiler
+  warnings.
+- Batch gate: `./bin/install` and `./bin/test` pass, plus coverage/visual checks
+  when relevant.
 - No new compiler warnings and no QML warnings (binding loops, undefined
   references, type errors).
 - Changelog and README are updated.
