@@ -87,6 +87,13 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### Full Verification and Coverage Ratchet (Batch 3 close-out)
+
+- **Full suite**: `./bin/install` built and installed the release binary, `./bin/test` passed the whole workspace, `./bin/test --nextest` reported **823 passed / 12 skipped** (real-host and slow visual tests stay opt-in), and the visual/`qmllint`/`theme_matrix` checks passed.
+- **Measured coverage**: `aibox-core` **92.89%** line coverage (35730 lines, 2539 missed) and `aibox-app` **79.36%** (6937 lines, 1432 missed), both measured with `cargo llvm-cov` and both above the previous gates.
+- **Ratchet**: `rust/coverage-baseline.txt` moved from 86.67 to **92.89** and `rust/coverage-app-baseline.txt` from 50.30 to **79.36**, so future regressions fail the gate instead of passing silently. The 0.5-point tolerance is unchanged.
+- **Mutation testing deferred**: the weekly `mutants.yml` workflow and `bin/mutants` stay documented, but mutation triage is no longer part of the active plan. It rebuilds the crate and re-runs the whole suite per mutant (~2 minutes each, 1653 mutants), which is too slow to finish alongside coverage work; remaining survivors will be handled by the scheduled weekly shards rather than an interactive session.
+
 ### Resilience, Load, and Legacy State Upgrade (session 33)
 
 - **ENOSPC without a full disk**: a new `tests/resilience.rs` drives export,
