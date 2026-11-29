@@ -173,10 +173,11 @@ impl StreamingRsyncParser {
         let status: &str;
         let mut entry_type = "file";
 
-        // rsync runs snapshot -> workspace: `*deleting` files are gone from
-        // the workspace, while `+++++++++` entries are new there.
+        // rsync runs snapshot -> workspace. `*deleting` entries exist only in
+        // the workspace (new files), while `+++++++++` entries exist only in
+        // the snapshot (missing from the workspace and restorable).
         if code.starts_with("*deleting") {
-            status = "deleted";
+            status = "added";
             if let Some(stripped) = rel_path.strip_suffix('/') {
                 entry_type = "dir";
                 rel_path = stripped.to_string();
@@ -193,7 +194,7 @@ impl StreamingRsyncParser {
             }
 
             if code.get(2..11) == Some("+++++++++") {
-                status = "added";
+                status = "deleted";
             } else {
                 status = "modified";
             }
@@ -425,23 +426,23 @@ cd+++++++++ 0 old dir/\n\
 cL+++++++++ 12 deleted_link\n\
 cLc........ 8 changed_link\n";
 
-        // Session 28: rsync runs snapshot -> workspace. `*deleting` therefore
-        // means "missing from the workspace" (deleted), while `+++++++++`
-        // means "new in the workspace" (added).
+        // rsync runs snapshot -> workspace. `*deleting` entries exist only in
+        // the workspace (new files) and `+++++++++` entries only in the
+        // snapshot (missing from the workspace, restorable).
         let parsed = parse_rsync_itemize(fixture, 5000);
         assert!(!parsed.truncated);
-        assert_eq!(parsed.added_count, 3);
+        assert_eq!(parsed.added_count, 2);
         assert_eq!(parsed.modified_count, 2);
-        assert_eq!(parsed.deleted_count, 2);
+        assert_eq!(parsed.deleted_count, 3);
         assert_eq!(parsed.total_count, 7);
 
         let entries = &parsed.entries;
         assert_eq!(entries[0].path, "added file with spaces.txt");
-        assert_eq!(entries[0].status, "deleted");
+        assert_eq!(entries[0].status, "added");
         assert_eq!(entries[0].entry_type, "file");
 
         assert_eq!(entries[1].path, "new dir");
-        assert_eq!(entries[1].status, "deleted");
+        assert_eq!(entries[1].status, "added");
         assert_eq!(entries[1].entry_type, "dir");
 
         assert_eq!(entries[2].path, "src/main file.cpp");
@@ -449,28 +450,28 @@ cLc........ 8 changed_link\n";
         assert_eq!(entries[2].size_bytes, 42);
 
         assert_eq!(entries[3].path, "removed.txt");
-        assert_eq!(entries[3].status, "added");
+        assert_eq!(entries[3].status, "deleted");
 
         assert_eq!(entries[4].path, "old dir");
         assert_eq!(entries[4].entry_type, "dir");
-        assert_eq!(entries[4].status, "added");
+        assert_eq!(entries[4].status, "deleted");
 
         assert_eq!(entries[5].entry_type, "symlink");
-        assert_eq!(entries[5].status, "added");
+        assert_eq!(entries[5].status, "deleted");
         assert_eq!(entries[6].entry_type, "symlink");
         assert_eq!(entries[6].status, "modified");
 
         let capped = parse_rsync_itemize(fixture, 3);
         assert!(capped.truncated);
         assert_eq!(capped.total_count, 3);
-        assert_eq!(capped.added_count, 0);
-        assert_eq!(capped.deleted_count, 2);
+        assert_eq!(capped.added_count, 2);
+        assert_eq!(capped.deleted_count, 0);
     }
 
     #[test]
     fn itemize_status_follows_workspace_relative_to_snapshot() {
         let parsed = parse_rsync_itemize(
-            "*deleting   0 gone.txt\n>f+++++++++ 10 fresh.txt\n>f.st...... 12 changed.txt\n",
+            "*deleting   0 workspace-new.txt\n>f+++++++++ 10 snapshot-only.txt\n>f.st...... 12 changed.txt\n",
             5000,
         );
         let statuses: HashMap<&str, &str> = parsed
@@ -478,8 +479,8 @@ cLc........ 8 changed_link\n";
             .iter()
             .map(|entry| (entry.path.as_str(), entry.status.as_str()))
             .collect();
-        assert_eq!(statuses.get("gone.txt"), Some(&"deleted"));
-        assert_eq!(statuses.get("fresh.txt"), Some(&"added"));
+        assert_eq!(statuses.get("workspace-new.txt"), Some(&"added"));
+        assert_eq!(statuses.get("snapshot-only.txt"), Some(&"deleted"));
         assert_eq!(statuses.get("changed.txt"), Some(&"modified"));
         assert_eq!(
             (
@@ -545,7 +546,8 @@ cLc........ 8 changed_link\n";
         assert!(parser.push_line(lines[0]));
         let snap1 = parser.snapshot_result("s1");
         assert_eq!(snap1.entries.len(), 1);
-        assert_eq!(snap1.summary.deleted_count, 1);
+        assert_eq!(snap1.summary.added_count, 1);
+        assert_eq!(snap1.summary.deleted_count, 0);
 
         assert!(parser.push_line(lines[1]));
         assert!(parser.push_line(lines[2]));
