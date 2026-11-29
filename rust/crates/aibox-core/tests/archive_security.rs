@@ -242,7 +242,7 @@ fn absolute_member_is_rejected_before_extraction() {
 }
 
 #[test]
-fn absolute_symlink_target_is_rejected_and_removed() {
+fn absolute_symlink_target_is_rejected_before_extraction() {
     let harness = Harness::new("archive-symlink-abs");
     let outside = harness.path().join("outside/secret.txt");
     fs::create_dir_all(outside.parent().expect("outside parent")).expect("create outside dir");
@@ -256,7 +256,7 @@ fn absolute_symlink_target_is_rejected_and_removed() {
         "absolute symlink archive must be rejected"
     );
     assert!(
-        stderr(&output).contains("Unsafe absolute symlink target"),
+        stderr(&output).contains("Unsafe archive link target"),
         "unexpected stderr: {}",
         stderr(&output)
     );

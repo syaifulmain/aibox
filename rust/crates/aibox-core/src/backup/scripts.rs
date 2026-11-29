@@ -8,20 +8,32 @@ use crate::util::shell::shell_quote;
 /// Shell helpers that reject unsafe archive members and escaping symlinks.
 ///
 /// Workspace tarballs are extracted with GNU tar, which already strips leading
-/// `/` and `..` by default. These guards are a second layer: they fail before
-/// extraction when a member name is hostile, and remove symlinks that point
-/// outside the workspace after extraction.
+/// `/` and `..` by default. These guards are a second layer: `-t` prints member
+/// names only, so `linkname` needs a `-tv` pass. Absolute symlink and hardlink
+/// targets are rejected before extraction; a relative `..` symlink target is
+/// allowed here because it may still resolve inside the workspace and is
+/// policed by `aibox_assert_workspace_symlinks` after extraction. Relative `..`
+/// hardlink targets are always rejected because tar resolves them from the
+/// extraction root.
 pub fn build_archive_guard_snippet() -> &'static str {
     r#"aibox_list_archive_members() {
     case "$1" in
-        *.tar.zst|*.zst) tar --use-compress-program='zstd -d' -tPf "$1" ;;
-        *) tar -tPf "$1" ;;
+        *.tar.zst|*.zst) LC_ALL=C tar --use-compress-program='zstd -d' -tPf "$1" ;;
+        *) LC_ALL=C tar -tPf "$1" ;;
+    esac
+}
+
+aibox_list_archive_details() {
+    case "$1" in
+        *.tar.zst|*.zst) LC_ALL=C tar --use-compress-program='zstd -d' -tvPf "$1" ;;
+        *) LC_ALL=C tar -tvPf "$1" ;;
     esac
 }
 
 aibox_assert_safe_archive() {
     local archive="$1"
     local list_file="$2"
+    local detail_file="$2.details"
     if ! aibox_list_archive_members "$archive" > "$list_file"; then
         echo "Cannot read archive: $archive" >&2
         return 1
@@ -30,6 +42,18 @@ aibox_assert_safe_archive() {
         echo "Unsafe archive member in $archive" >&2
         return 1
     fi
+    if ! aibox_list_archive_details "$archive" > "$detail_file"; then
+        rm -f "$detail_file"
+        echo "Cannot read archive: $archive" >&2
+        return 1
+    fi
+    if sed -n -e 's/.* -> //p' -e 's/.* link to //p' "$detail_file" | grep -Eq '^/' \
+        || sed -n 's/.* link to //p' "$detail_file" | grep -Eq '(^|/)\.\.(/|$)'; then
+        rm -f "$detail_file"
+        echo "Unsafe archive link target in $archive" >&2
+        return 1
+    fi
+    rm -f "$detail_file"
 }
 
 aibox_assert_workspace_symlinks() {
@@ -131,7 +155,7 @@ pub fn build_export_steps_with_options(
             format!(
                 "WS_JSON=''\n\
                  if [ -f {q_ws_out} ]; then\n    \
-                 WS_SHA=$(sha256sum {q_ws_out} | awk '{{print $1}}')\n    \
+                 WS_SHA=$(sha256sum < {q_ws_out} | awk '{{print $1}}')\n    \
                  WS_SIZE=$(stat -c%s {q_ws_out})\n    \
                  WS_BASE=$(basename {q_ws_out})\n    \
                  WS_BASE_ESC=$(printf '%s' \"$WS_BASE\" | sed 's/\\\\/\\\\\\\\/g; s/\"/\\\\\"/g')\n    \
@@ -141,9 +165,12 @@ pub fn build_export_steps_with_options(
         } else {
             "WS_JSON=''".to_string()
         };
+        // Hash through stdin: `sha256sum <file>` prefixes the digest with a
+        // backslash when the filename itself needs escaping, which would write
+        // an invalid digest into the manifest.
         script.push_str(&format!(
             "\necho '@@STAGE:90:Writing backup manifest and SHA-256 checksum...'\n\
-             ARC_SHA=$(sha256sum {q_backup} | awk '{{print $1}}')\n\
+             ARC_SHA=$(sha256sum < {q_backup} | awk '{{print $1}}')\n\
              ARC_SIZE=$(stat -c%s {q_backup})\n\
              ARC_BASE=$(basename {q_backup})\n\
              ARC_BASE_ESC=$(printf '%s' \"$ARC_BASE\" | sed 's/\\\\/\\\\\\\\/g; s/\"/\\\\\"/g')\n\
@@ -259,6 +286,8 @@ pub fn export_and_wipe_environment_script_with_options(spec: &ExportAndWipeSpec<
         let manifest_path = manifest_path_for(spec.backup_file);
         let q_manifest = shell_quote(&manifest_path.to_string_lossy());
         let q_comp = shell_quote(spec.compression.as_str());
+        // See `build_export_steps_with_options`: hash through stdin so an
+        // escaped filename cannot corrupt the digest.
         let ws_block = if !spec.workspace_path.trim().is_empty()
             && !spec.workspace_archive_file.trim().is_empty()
         {
@@ -266,7 +295,7 @@ pub fn export_and_wipe_environment_script_with_options(spec: &ExportAndWipeSpec<
             format!(
                 "WS_JSON=''\n\
                  if [ -f {q_ws_out} ]; then\n    \
-                 WS_SHA=$(sha256sum {q_ws_out} | awk '{{print $1}}')\n    \
+                 WS_SHA=$(sha256sum < {q_ws_out} | awk '{{print $1}}')\n    \
                  WS_SIZE=$(stat -c%s {q_ws_out})\n    \
                  WS_BASE=$(basename {q_ws_out})\n    \
                  WS_BASE_ESC=$(printf '%s' \"$WS_BASE\" | sed 's/\\\\/\\\\\\\\/g; s/\"/\\\\\"/g')\n    \
@@ -278,7 +307,7 @@ pub fn export_and_wipe_environment_script_with_options(spec: &ExportAndWipeSpec<
         };
         script.push_str(&format!(
             "echo '@@STAGE:90:Writing backup manifest and SHA-256 checksum...'\n\
-             ARC_SHA=$(sha256sum {q_backup} | awk '{{print $1}}')\n\
+             ARC_SHA=$(sha256sum < {q_backup} | awk '{{print $1}}')\n\
              ARC_SIZE=$(stat -c%s {q_backup})\n\
              ARC_BASE=$(basename {q_backup})\n\
              ARC_BASE_ESC=$(printf '%s' \"$ARC_BASE\" | sed 's/\\\\/\\\\\\\\/g; s/\"/\\\\\"/g')\n\
@@ -334,6 +363,8 @@ pub fn import_environment_script_with_options(
         "set -e\n"
     });
     if verify_manifest {
+        // Hashing through stdin keeps the digest independent of how coreutils
+        // quotes the printed filename.
         let q_manifest = shell_quote(&manifest_path_for(backup_file).to_string_lossy());
         let ws_verify = if !workspace_archive_file.trim().is_empty() {
             let q_ws_arc = shell_quote(workspace_archive_file);
@@ -343,7 +374,7 @@ pub fn import_environment_script_with_options(
                  echo 'Backup manifest is missing workspaceArchiveSha256.' >&2\n        \
                  exit 1\n    \
                  fi\n    \
-                 ACT_WS_SHA=$(sha256sum {q_ws_arc} | awk '{{print $1}}')\n    \
+                 ACT_WS_SHA=$(sha256sum < {q_ws_arc} | awk '{{print $1}}')\n    \
                  if [ \"$EXP_WS_SHA\" != \"$ACT_WS_SHA\" ]; then\n        \
                  echo \"Workspace archive checksum mismatch: expected $EXP_WS_SHA, got $ACT_WS_SHA\" >&2\n        \
                  exit 1\n    \
@@ -360,7 +391,7 @@ pub fn import_environment_script_with_options(
              echo 'Backup manifest is corrupt or missing archiveSha256.' >&2\n        \
              exit 1\n    \
              fi\n    \
-             ACT_SHA=$(sha256sum {q_backup} | awk '{{print $1}}')\n    \
+             ACT_SHA=$(sha256sum < {q_backup} | awk '{{print $1}}')\n    \
              if [ \"$EXP_SHA\" != \"$ACT_SHA\" ]; then\n        \
              echo \"Backup archive checksum mismatch: expected $EXP_SHA, got $ACT_SHA\" >&2\n        \
              exit 1\n    \
