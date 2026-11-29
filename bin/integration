@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Opt-in runner for the real-host integration suite. It never touches an
+# object that was not created by this run: every test writes a prefix marker
+# first, and cleanup only deletes names starting with one of those prefixes.
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+
+if [ "${AIBOX_REAL_HOST:-}" != "1" ]; then
+    echo "==> SKIP: real-host integration is opt-in."
+    echo "    Set AIBOX_REAL_HOST=1 on a machine you control before running it."
+    exit 0
+fi
+
+find_cargo() {
+    if command -v cargo >/dev/null 2>&1; then
+        command -v cargo
+        return 0
+    fi
+    for candidate in /usr/bin/cargo "$HOME/.cargo/bin/cargo"; do
+        if [ -x "$candidate" ] && "$candidate" --version >/dev/null 2>&1; then
+            echo "$candidate"
+            return 0
+        fi
+    done
+    echo "cargo not found (install rust or rustup)" >&2
+    return 1
+}
+
+CARGO="$(find_cargo)"
+
+if ! command -v incus >/dev/null 2>&1 || ! incus info >/dev/null 2>&1; then
+    echo "==> SKIP: Incus is not installed or its daemon is not reachable."
+    exit 0
+fi
+
+# Workspace snapshots need a writable btrfs directory. Prefer one when available;
+# scenarios that need btrfs skip cleanly when the scratch dir is not btrfs.
+scratch_base="${AIBOX_INTEGRATION_DIR:-}"
+if [ -z "$scratch_base" ]; then
+    for candidate in "${TMPDIR:-/tmp}" "${XDG_CACHE_HOME:-$HOME/.cache}" "$HOME"; do
+        if [ -d "$candidate" ] && [ -w "$candidate" ] &&
+           [ "$(stat -f -c %T "$candidate" 2>/dev/null || true)" = btrfs ]; then
+            scratch_base="$candidate"
+            break
+        fi
+    done
+fi
+if [ -z "$scratch_base" ]; then
+    scratch_base="${TMPDIR:-/tmp}"
+fi
+
+STATE_DIR="$scratch_base/aibox-integration-$$-$(date +%s%N)"
+mkdir -p "$STATE_DIR/prefixes"
+export AIBOX_INTEGRATION_DIR="$STATE_DIR"
+export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-offscreen}"
+
+cleanup_prefixes() {
+    local status=$?
+    trap - EXIT INT TERM
+
+    local prefix_file prefix name
+    if [ -d "$STATE_DIR/prefixes" ]; then
+        for prefix_file in "$STATE_DIR"/prefixes/*; do
+            [ -f "$prefix_file" ] || continue
+            prefix="$(basename "$prefix_file")"
+            [[ "$prefix" =~ ^aibox-it-[0-9]+-[0-9]+-[0-9]+$ ]] || continue
+
+            while IFS= read -r name; do
+                [ -n "$name" ] || continue
+                case "$name" in
+                    "$prefix"-*) incus delete "$name" --force >/dev/null 2>&1 || true ;;
+                esac
+            done < <(incus list --format=csv -c n 2>/dev/null || true)
+
+            while IFS= read -r name; do
+                name="${name%%,*}"
+                [ -n "$name" ] || continue
+                case "$name" in
+                    "$prefix"-*) incus network acl delete "$name" >/dev/null 2>&1 || true ;;
+                esac
+            done < <(incus network acl list --format=csv 2>/dev/null || true)
+        done
+    fi
+    rm -rf "$STATE_DIR"
+    exit "$status"
+}
+trap cleanup_prefixes EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+echo "==> Running real-host integration suite (scratch: $STATE_DIR)"
+"$CARGO" test --manifest-path "$ROOT/rust/Cargo.toml" -p aibox-core --release --locked \
+    --test real_host -- --ignored --nocapture --test-threads=1
+echo "==> Real-host integration suite finished; prefix cleanup complete."

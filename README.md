@@ -132,11 +132,12 @@ For headless scripting and terminal workflows, use `aibox [--project <dir>] <com
 ## Development
 
 ```bash
-./bin/build     # compile into rust/target/release/aibox (fast loop)
-./bin/test      # run fmt, clippy, and the Rust/Qt/QML test suite (--fast / --nextest)
-./bin/coverage  # measure aibox-core line coverage (summary, --lcov, --check)
-./bin/fuzz      # run the nightly fuzz targets (--seconds=N, --build, target names)
-./bin/install   # build and install into ~/.local/ (or --system for makepkg)
+./bin/build       # compile into rust/target/release/aibox (fast loop)
+./bin/test        # run fmt, clippy, and the Rust/Qt/QML test suite (--fast / --nextest)
+./bin/coverage    # measure aibox-core line coverage (summary, --lcov, --check)
+./bin/fuzz        # run the nightly fuzz targets (--seconds=N, --build, target names)
+./bin/integration # opt-in real-host Incus suite (requires AIBOX_REAL_HOST=1)
+./bin/install     # build and install into ~/.local/ (or --system for makepkg)
 ```
 
 Verification is targeted by default. A feature or fix must add or update the
@@ -153,6 +154,37 @@ cargo test -p aibox-core --release --locked --test backup_integrity
 
 See `AGENTS.md` for the targeted-verification checklist and the on-demand full
 verification commands.
+
+### Real-host integration suite (opt-in)
+
+The `real_host` test binary talks to the actual Incus daemon, Btrfs, and the
+host's KVM/DRI nodes to catch problems a fake cannot. It is **not** part of
+`./bin/test` or CI: every test is `#[ignore]`d and does nothing unless
+`AIBOX_REAL_HOST=1` is set. Run it only on a machine you control:
+
+```bash
+AIBOX_REAL_HOST=1 ./bin/integration
+```
+
+Warnings and guarantees:
+
+- It creates, starts, stops, restores, exports, imports, and deletes real
+  Incus containers. It uses only a **cached local image** (no download, no
+  public network) and only names prefixed `aibox-it-<pid>-<nanos>-<counter>-*`.
+- It never deletes an environment, pool, snapshot, workspace, or ACL it did
+  not create, and writes only inside a dedicated scratch directory. Set
+  `AIBOX_INTEGRATION_DIR` to pick that directory; the runner otherwise prefers
+  a writable Btrfs directory so workspace snapshots can run.
+- Cleanup is registered before any object is created and runs on success,
+  failure, or skip; the runner also sweeps leftover prefixes from its marker
+  files via an `EXIT`/`INT`/`TERM` trap, even if a test aborts.
+- A missing daemon, cached image, Btrfs scratch, KVM, `/dev/dri`, D-Bus, or
+  systemd user session produces a printed `SKIP` with a reason, not a failure.
+  Running `./bin/integration` without `AIBOX_REAL_HOST=1` always skips cleanly.
+
+To run the test binary directly without the runner's leftover sweep, use
+`AIBOX_REAL_HOST=1` with `cargo test -p aibox-core --release --locked --test
+real_host -- --ignored --nocapture --test-threads=1`.
 
 `rust/fuzz` is a standalone Cargo workspace with seven `cargo-fuzz` targets for
 external input: `incus_list_parse` (`incus list` JSON), `cli_parse_args`
