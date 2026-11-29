@@ -46,7 +46,10 @@ case "$MODE" in
         ;;
     nextest)
         if "$CARGO" nextest --version >/dev/null 2>&1; then
-            "$CARGO" nextest run --workspace --release --locked --manifest-path "$ROOT/rust/Cargo.toml"
+            # The `slow` profile marks tests above 10 s without failing the run,
+            # and the final summary lists them so flakes are easy to spot.
+            "$CARGO" nextest run --workspace --release --locked --manifest-path "$ROOT/rust/Cargo.toml" \
+                --profile slow --final-status-level slow
             "$CARGO" test --doc --workspace --release --locked --manifest-path "$ROOT/rust/Cargo.toml"
         else
             echo "cargo-nextest not installed; falling back to cargo test" >&2

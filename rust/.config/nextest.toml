@@ -9,3 +9,11 @@ fail-fast = false
 retries = 0
 # Fail (and kill) a test that runs longer than 240 seconds in total.
 slow-timeout = { period = "120s", terminate-after = 2 }
+
+# Reporting-only profile for `./bin/test --nextest`. It inherits the default
+# limits but marks any test over 10 seconds as slow, and the script asks for
+# `--final-status-level slow` so the slowest tests are visible in the log.
+# A slow test is surfaced, never retried and never treated as a failure.
+[profile.slow]
+inherits = "default"
+slow-timeout = { period = "10s" }

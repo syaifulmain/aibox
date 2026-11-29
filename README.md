@@ -172,7 +172,10 @@ when `cargo-nextest` is missing the script falls back to `cargo test`. It runs
 every test in its own process, which isolates the tests that mutate `HOME`,
 `XDG_CONFIG_HOME`, and `AIBOX_LOCATION_FILE`, and `rust/.config/nextest.toml`
 disables fail-fast, sets `retries = 0` (a retry would hide a flaky test), and
-adds a 240-second hard timeout (`slow-timeout` 120s, `terminate-after = 2`):
+adds a 240-second hard timeout (`slow-timeout` 120s, `terminate-after = 2`).
+`--nextest` selects the `slow` profile, which marks tests over 10 seconds and
+prints them in the final summary (`--final-status-level slow`) without failing
+the run, so the slowest tests are visible when investigating a flake:
 
 ```bash
 cargo install cargo-nextest --locked
@@ -355,7 +358,32 @@ UPDATE_VISUAL_BASELINES=1 QT_QPA_PLATFORM=offscreen cargo test \
 
 The test renders every theme twice per run, so a non-deterministic screenshot
 fails before a baseline is trusted. It is skipped by `./bin/test` to keep the
-default suite fast.
+default suite fast. The weekly `.github/workflows/visual.yml` job reruns it in
+an Arch Linux Archive snapshot pinned to Qt 6.12.0 and the two Adwaita/JetBrains
+font packages, so a Qt or font update cannot silently move the baseline; pull
+requests never run it.
+
+`rust/crates/aibox-app/tests/qml_lint.rs` runs `qmllint` over `src/qml/` and
+compares the warning count per category with
+`rust/crates/aibox-app/tests/qml-lint-baseline.json`. It fails on a new
+`qmllint` error or any per-category increase, while a shrinking count is
+reported as an improvement. The baseline records 2355 warnings across 6
+categories on Qt 6.12.0; `unqualified` dominates because `backend`, `theme`,
+and `translator` are still context properties. The test reads `QML_LINT_BIN`,
+then `/usr/lib/qt6/bin/qmllint`, then `PATH`; the scheduled visual job sets
+`AIBOX_REQUIRE_QML_LINT=1` so a missing tool fails there. Refresh the baseline
+only after reviewing the new warnings:
+
+```bash
+UPDATE_QML_LINT_BASELINE=1 QT_QPA_PLATFORM=offscreen cargo test \
+  --manifest-path rust/Cargo.toml -p aibox-app --release --locked \
+  --test qml_lint -- --nocapture
+```
+
+Generated shell scripts are still checked with `bash -n` by
+`rust/crates/aibox-core/tests/script_syntax.rs`; `shellcheck` is not a
+dependency. If it is installed, run it manually on the `bin/` scripts as an
+extra review, but a run without `shellcheck` must stay green.
 
 ## Design
 
