@@ -5,7 +5,10 @@ use std::net::IpAddr;
 
 use serde_json::Value;
 
-use crate::network::allowlist::{parse_allowlist_entries, resolve_allowlist_cidrs, HostResolver};
+use crate::network::allowlist::{
+    parse_allowlist_entries, parse_allowlist_entries_with_warnings, resolve_allowlist_cidrs,
+    HostResolver,
+};
 use crate::util::shell::shell_quote;
 
 /// Result of preparing a `setNetworkMode` or `setEgressRecording` shell task.
@@ -286,7 +289,10 @@ pub fn prepare_set_network_mode(
     let mut cidrs = Vec::new();
     let mut normalized_allowlist = String::new();
     if normalized_mode == "allowlist" {
-        let entries = parse_allowlist_entries(allowlist);
+        let (entries, invalid_warnings) = parse_allowlist_entries_with_warnings(allowlist);
+        if !invalid_warnings.is_empty() {
+            return Err(invalid_warnings.join(" "));
+        }
         if entries.is_empty() {
             return Err("Enter at least one domain, IP, or CIDR for allowlist mode.".to_string());
         }
@@ -331,14 +337,19 @@ pub fn prepare_set_egress_recording(
     let mut allow_raw = String::new();
     let mut cidrs = Vec::new();
     let target_mode = if mode == "allowlist" {
-        allow_raw = allowlist.to_string();
-        let entries = parse_allowlist_entries(&allow_raw);
+        let (entries, invalid_warnings) = parse_allowlist_entries_with_warnings(allowlist);
+        if !invalid_warnings.is_empty() {
+            return Err(invalid_warnings.join(" "));
+        }
         let (resolved, _) = resolve_allowlist_cidrs(&entries, resolver);
         if entries.is_empty() || resolved.is_empty() {
             return Err(
                 "Allowlist entries could not be resolved. Update the allowlist first.".to_string(),
             );
         }
+        // Store only normalized entries so comments and duplicates never reach
+        // `user.aibox.netallow`.
+        allow_raw = entries.join(", ");
         cidrs = resolved;
         "allowlist"
     } else {

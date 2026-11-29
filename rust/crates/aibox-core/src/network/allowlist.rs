@@ -138,24 +138,46 @@ fn host_re() -> &'static Regex {
 }
 
 /// Splits raw allowlist input on commas, semicolons, and whitespace, keeping only
-/// lowercase safe tokens (`[a-z0-9.:/-]+`) in first-seen order.
+/// lowercase safe tokens (`[a-z0-9.:/-]+`) in first-seen order. Text from `#`
+/// to the end of the line is a comment and never becomes an entry.
 pub fn parse_allowlist_entries(raw_text: &str) -> Vec<String> {
+    parse_allowlist_entries_with_warnings(raw_text).0
+}
+
+/// Same as [`parse_allowlist_entries`], plus one warning per rejected token.
+///
+/// A typo in the allowlist must reach the user instead of being dropped
+/// silently, because a dropped destination looks like an applied rule.
+pub fn parse_allowlist_entries_with_warnings(raw_text: &str) -> (Vec<String>, Vec<String>) {
     let sep = separator_re();
     let safe = safe_token_re();
-    let mut result = Vec::new();
-    for part in sep.split(raw_text) {
-        if part.is_empty() {
+    let mut entries = Vec::new();
+    let mut warnings = Vec::new();
+
+    for line in raw_text.split('\n') {
+        let Some(without_comment) = line.split('#').next() else {
             continue;
-        }
-        let item = part.trim().to_ascii_lowercase();
-        if item.is_empty() || !safe.is_match(&item) {
-            continue;
-        }
-        if !result.contains(&item) {
-            result.push(item);
+        };
+        for part in sep.split(without_comment) {
+            let trimmed = part.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let item = trimmed.to_ascii_lowercase();
+            if !safe.is_match(&item) {
+                let warning = format!("Invalid allowlist entry: {trimmed}");
+                if !warnings.contains(&warning) {
+                    warnings.push(warning);
+                }
+                continue;
+            }
+            if !entries.contains(&item) {
+                entries.push(item);
+            }
         }
     }
-    result
+
+    (entries, warnings)
 }
 
 /// Returns `true` if `entry` is a valid lowercase DNS hostname.
@@ -458,6 +480,22 @@ mod tests {
         let (cidrs, warnings) = resolve_allowlist_cidrs(&entries, &resolver);
         assert_eq!(cidrs, vec!["140.82.121.4/32", "1.1.1.1/32", "10.0.0.0/8"]);
         assert_eq!(warnings.len(), 1);
+    }
+
+    #[test]
+    fn comments_are_stripped_and_rejected_tokens_are_reported() {
+        let (entries, warnings) = parse_allowlist_entries_with_warnings(
+            "# mirrors\nGitHub.com # work\n\n1.1.1.1 bad$host [::1]",
+        );
+        assert_eq!(entries, vec!["github.com", "1.1.1.1"]);
+        assert_eq!(
+            warnings,
+            vec![
+                "Invalid allowlist entry: bad$host".to_string(),
+                "Invalid allowlist entry: [::1]".to_string(),
+            ]
+        );
+        assert_eq!(parse_allowlist_entries("# 8.8.8.8"), Vec::<String>::new());
     }
 
     #[test]
