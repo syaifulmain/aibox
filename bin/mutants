@@ -1,0 +1,162 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Safe cargo-mutants runner for a bounded set of files. A run uses a scratch
+# config and a scratch output directory outside the repository, so the committed
+# examine_globs and mutants.out are never touched. If an in-place run is
+# interrupted, any source still carrying a mutation marker is restored from git.
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+BASE_CONFIG="$ROOT/rust/.cargo/mutants.toml"
+
+usage() {
+    cat <<'EOF'
+Usage: bin/mutants --file <glob> [--file <glob> ...] [options] [-- <cargo test args>]
+
+Options:
+  -f, --file <glob>   Rust source glob to examine (relative to rust/); repeatable.
+                      Must be inside the committed examine_globs of
+                      rust/.cargo/mutants.toml (the scope can only be narrowed).
+      --shard k/n     Run only shard k of n for the selected files.
+  -j, --jobs N        Parallel cargo build/test jobs (default: 1).
+  -t, --timeout N     Maximum cargo command time in seconds (default: 120).
+      --copy          Mutate copies in the scratch dir instead of the source
+                      tree (slower, but the working tree is never written).
+      --list          List selected mutants without running them.
+      --check         Only cargo-check the generated mutants.
+  -h, --help          Show this help.
+
+Examples:
+  bin/mutants -f 'crates/aibox-core/src/backup/mod.rs' --list
+  bin/mutants -f 'crates/aibox-core/src/backup/space.rs' -j 4
+  bin/mutants -f 'crates/aibox-core/src/provision/*.rs' --shard 1/4
+EOF
+}
+
+FILES=()
+SHARD=()
+JOBS=1
+TIMEOUT=120
+MODE="--in-place"
+EXTRA=( )
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -f|--file)
+            if [ "$#" -lt 2 ]; then echo "--file requires a glob" >&2; exit 2; fi
+            FILES+=("$2"); shift 2
+            ;;
+        --shard)
+            if [ "$#" -lt 2 ]; then echo "--shard requires k/n" >&2; exit 2; fi
+            SHARD=(--shard "$2"); shift 2
+            ;;
+        -j|--jobs)
+            if [ "$#" -lt 2 ]; then echo "--jobs requires a number" >&2; exit 2; fi
+            JOBS="$2"; shift 2
+            ;;
+        -t|--timeout)
+            if [ "$#" -lt 2 ]; then echo "--timeout requires seconds" >&2; exit 2; fi
+            TIMEOUT="$2"; shift 2
+            ;;
+        --copy) MODE=""; shift ;;
+        --list) EXTRA+=(--list); shift ;;
+        --check) EXTRA+=(--check); shift ;;
+        -h|--help) usage; exit 0 ;;
+        --) shift; EXTRA+=("$@"); break ;;
+        *) echo "Unknown option: $1 (see --help)" >&2; exit 2 ;;
+    esac
+done
+
+if [ "${#FILES[@]}" -eq 0 ]; then
+    echo "Select at least one file with --file (see --help)." >&2
+    exit 2
+fi
+if [ -n "$MODE" ] && [ "$JOBS" -ne 1 ]; then
+    echo "--jobs is only available with --copy: cargo-mutants serializes --in-place runs." >&2
+    exit 2
+fi
+case "$JOBS" in ''|*[!0-9]*) echo "--jobs must be a positive integer" >&2; exit 2 ;; esac
+case "$TIMEOUT" in ''|*[!0-9]*) echo "--timeout must be a positive integer" >&2; exit 2 ;; esac
+
+# Refuse to start on a dirty tree: every later change is then attributable to
+# cargo-mutants and safe to restore.
+if [ -n "$(git -C "$ROOT" status --porcelain)" ]; then
+    echo "Working tree is not clean; commit or stash changes before mutating:" >&2
+    git -C "$ROOT" status --short >&2
+    exit 1
+fi
+
+SCRATCH="$(mktemp -d /tmp/opencode/aibox-mutants.XXXXXX)"
+
+cleanup() {
+    local status=$?
+    trap - EXIT INT TERM
+    local restored=0 path
+    # Only revert files that still carry the cargo-mutants marker; a clean tree
+    # was required at startup, so nothing here can be pre-existing user work.
+    while IFS= read -r line; do
+        path="${line:3}"
+        case "$path" in
+            rust/crates/aibox-core/src/*.rs)
+                if grep -q '~ changed by cargo-mutants ~' "$ROOT/$path" 2>/dev/null; then
+                    git -C "$ROOT" checkout -- "$path" || true
+                    restored=$((restored + 1))
+                fi
+                ;;
+        esac
+    done < <(git -C "$ROOT" status --porcelain)
+    if [ "$restored" -gt 0 ]; then
+        echo "==> restored $restored mutated source file(s) from git" >&2
+    fi
+    local report="$SCRATCH/mutants.out"
+    if [ -d "$report" ]; then
+        for name in caught missed timeout unviable; do
+            if [ -f "$report/$name.txt" ]; then
+                echo "==> $name: $(wc -l < "$report/$name.txt" | tr -d ' ') mutant(s)"
+            fi
+        done
+    fi
+    if [ -n "$(git -C "$ROOT" status --porcelain)" ]; then
+        echo "WARNING: working tree is still dirty after cleanup" >&2
+        git -C "$ROOT" status --short >&2
+    else
+        echo "==> working tree clean"
+    fi
+    rm -rf "$SCRATCH"
+    exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+python3 - "$BASE_CONFIG" "$SCRATCH/config.toml" "${FILES[@]}" <<'PY'
+import fnmatch
+import pathlib
+import re
+import sys
+
+base_path, out_path, *globs = sys.argv[1:]
+text = pathlib.Path(base_path).read_text()
+match = re.search(r"^examine_globs\s*=\s*\[.*?\]", text, re.M | re.S)
+if match is None:
+    sys.exit("examine_globs not found in base config")
+committed = re.findall(r'"([^"]+)"', match.group(0))
+for glob in globs:
+    if glob.startswith("/") or ".." in glob.split("/"):
+        sys.exit(f"refusing unsafe glob: {glob}")
+    if not any(fnmatch.fnmatch(glob, pattern) for pattern in committed):
+        sys.exit(f"refusing to widen scope with: {glob}")
+replacement = "examine_globs = [\n" + "".join(f'    "{glob}",\n' for glob in globs) + "]"
+pathlib.Path(out_path).write_text(text[: match.start()] + replacement + text[match.end() :])
+PY
+
+cd "$ROOT/rust"
+echo "==> mutants: ${FILES[*]} (${MODE:-copy})" >&2
+if [ -n "$MODE" ]; then
+    cargo mutants -p aibox-core --config "$SCRATCH/config.toml" \
+        --output "$SCRATCH" --timeout "$TIMEOUT" "$MODE" \
+        "${SHARD[@]}" "${EXTRA[@]}"
+else
+    cargo mutants -p aibox-core --config "$SCRATCH/config.toml" \
+        --output "$SCRATCH" --timeout "$TIMEOUT" -j "$JOBS" \
+        "${SHARD[@]}" "${EXTRA[@]}"
+fi
