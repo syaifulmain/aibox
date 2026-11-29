@@ -92,6 +92,11 @@ impl ThemeColors {
     }
 }
 
+/// Strips a leading UTF-8 BOM so a BOM-prefixed file does not hide its first key.
+fn strip_bom(toml_text: &str) -> &str {
+    toml_text.strip_prefix('\u{feff}').unwrap_or(toml_text)
+}
+
 fn parse_toml_kv_line(line: &str) -> Option<(&str, &str)> {
     let trimmed = line.trim_start();
     if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('[') {
@@ -145,7 +150,7 @@ fn parse_quoted_string(rhs: &str) -> Option<&str> {
 /// Reads a `#RRGGBB` hex color for `key` from Omarchy `colors.toml` text,
 /// falling back to `fallback` when missing or malformed.
 pub fn read_key(toml_text: &str, key: &str, fallback: &str) -> String {
-    for line in toml_text.lines() {
+    for line in strip_bom(toml_text).lines() {
         let Some((k, rhs)) = parse_toml_kv_line(line) else {
             continue;
         };
@@ -160,7 +165,7 @@ pub fn read_key(toml_text: &str, key: &str, fallback: &str) -> String {
 
 /// Reads a quoted string value for `key` from `colors.toml` text (e.g. `mode = "light"`).
 pub fn read_string_key(toml_text: &str, key: &str) -> Option<String> {
-    for line in toml_text.lines() {
+    for line in strip_bom(toml_text).lines() {
         let Some((k, rhs)) = parse_toml_kv_line(line) else {
             continue;
         };
@@ -203,7 +208,7 @@ pub fn parse_colors(toml_text: &str) -> ThemeColors {
     let mut blue: Option<&str> = None;
     let mut magenta: Option<&str> = None;
 
-    for line in toml_text.lines() {
+    for line in strip_bom(toml_text).lines() {
         let Some((k, rhs)) = parse_toml_kv_line(line) else {
             continue;
         };
@@ -409,6 +414,21 @@ mod tests {
         assert_eq!(parse_rounding(br#"{}"#), None);
         assert_eq!(parse_rounding(br#"{"int":"bad"}"#), None);
         assert_eq!(parse_rounding(b"not json"), None);
+    }
+
+    #[test]
+    fn bom_and_crlf_prefixes_do_not_hide_the_first_key() {
+        let lf = "accent = \"#7aa2f7\"\nmode = \"dark\"\nred = \"#f7768e\"\n";
+        let expected = parse_colors(lf);
+        assert_eq!(parse_colors(&lf.replace('\n', "\r\n")), expected);
+
+        let bom = format!("\u{feff}{lf}");
+        assert_eq!(parse_colors(&bom), expected);
+        assert_eq!(read_key(&bom, "accent", "#000000"), "#7aa2f7");
+        assert_eq!(read_string_key(&bom, "mode").as_deref(), Some("dark"));
+
+        let bom_crlf = format!("\u{feff}{}", lf.replace('\n', "\r\n"));
+        assert_eq!(parse_colors(&bom_crlf), expected);
     }
 
     #[test]
