@@ -17,7 +17,9 @@ use std::sync::{Mutex, MutexGuard};
 
 use aibox_core::secrets::{
     build_secret_env_file_content, create_host_temp_secret_file,
-    push_environment_secrets_to_container, SecretsError, SecretsState,
+    push_environment_secrets_to_container, push_environment_secrets_to_container_redacting,
+    redact_secrets, redact_secrets_bytes, SecretRedactor, SecretsError, SecretsState,
+    StreamingRedactor,
 };
 use aibox_core::session::redact_session_log_file;
 
@@ -239,6 +241,108 @@ fn failed_push_redacts_canary_and_leaves_no_env_file() {
     ));
 
     assert_dir_contains_no_needle(&harness.state_dir, &token);
+}
+
+#[test]
+fn failed_push_redacts_secret_values_from_other_environments() {
+    let _guard = EnvGuard::acquire();
+    let harness = InjectionHarness::new("secrets-push-other-env");
+    env::set_var("AIBOX_FAKE_INCUS_MODE", "fail");
+
+    // The stub echoes a value that is not part of `pairs`; it belongs to
+    // another environment and must still be scrubbed from the error.
+    let pushed = canary();
+    let other = canary();
+    env::set_var("AIBOX_CANARY", &other);
+
+    let pairs = vec![("PUSHED_TOKEN".to_string(), pushed.clone())];
+    let err = push_environment_secrets_to_container_redacting(
+        "devbox",
+        &pairs,
+        None,
+        std::slice::from_ref(&other),
+    )
+    .expect_err("push must fail when the stub exits non-zero");
+    let message = err.to_string();
+
+    assert!(
+        !message.contains(&other),
+        "error message leaked another environment's secret: {message}"
+    );
+    assert!(
+        !message.contains(&pushed),
+        "error message leaked the pushed secret: {message}"
+    );
+    assert!(
+        message.contains("[REDACTED]"),
+        "error should keep the redacted stderr: {message}"
+    );
+
+    // The caller would write this stderr to a session log; only the redacted
+    // error exists, and no file under the state dir may hold the canary.
+    let session_log = harness.state_dir.join("sessions/devbox/20260101.log");
+    fs::create_dir_all(session_log.parent().expect("log parent")).expect("create session dir");
+    fs::write(&session_log, message.as_bytes()).expect("write redacted log");
+    fs::set_permissions(&session_log, fs::Permissions::from_mode(0o600))
+        .expect("chmod session log");
+    assert_dir_contains_no_needle(&harness.state_dir, &other);
+    assert_no_env_files(&harness.runtime_dir);
+    assert_no_env_files(&harness.tmp_dir);
+}
+
+#[test]
+fn redaction_marker_never_embeds_short_secret_values() {
+    // Every value here is a substring of the default `[REDACTED]` marker or of
+    // one of its fixed alternatives, so the marker must change.
+    let values = [
+        "ACT",
+        "RED",
+        "ED",
+        "D",
+        "]",
+        "[",
+        "*",
+        "#",
+        "[REDACTED]",
+        "[MASKED]",
+    ];
+
+    for value in values {
+        let secrets = vec![value.to_string()];
+        let marker = SecretRedactor::new(&secrets).marker().to_string();
+        assert!(
+            !marker.contains(value),
+            "marker {marker:?} embeds the secret {value:?}"
+        );
+
+        let text = format!("prefix {value} suffix");
+        let redacted = redact_secrets(&text, &secrets);
+        assert!(
+            !redacted.contains(value),
+            "redacted text {redacted:?} still contains {value:?}"
+        );
+        let redacted_bytes = redact_secrets_bytes(text.as_bytes(), &secrets);
+        let redacted_bytes_text = String::from_utf8_lossy(&redacted_bytes);
+        assert!(
+            !redacted_bytes_text.contains(value),
+            "redacted bytes {redacted_bytes_text:?} still contain {value:?}"
+        );
+
+        let mut streaming = StreamingRedactor::new(&secrets);
+        let mut streamed = streaming.feed(text.as_bytes());
+        streamed.extend_from_slice(&streaming.finish());
+        let streamed_text = String::from_utf8_lossy(&streamed);
+        assert!(
+            !streamed_text.contains(value),
+            "streamed text {streamed_text:?} still contains {value:?}"
+        );
+    }
+
+    // Values that are not a substring of the marker keep the familiar marker.
+    assert_eq!(
+        redact_secrets("AIBOX_CANARY_0123", &["AIBOX_CANARY_0123".to_string()]),
+        "[REDACTED]"
+    );
 }
 
 #[test]
