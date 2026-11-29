@@ -267,6 +267,17 @@ tests killed, `missed.txt` are survivors that need a test or a documented
 with a 120-second test timeout; it is scheduled/manual only and never a pull
 request gate.
 
+The whole 1586-mutant scope needs several hours, so a local triage run targets
+one module at a time: copy this config to a file outside the repository, repeat
+its `profile` and `additional_cargo_*` keys, and list only the files to test in
+`examine_globs`. The committed `examine_globs` must not be narrowed to make a
+run shorter. `rust/mutants.out/` and `rust/mutants.out.old/` are gitignored; an
+interrupted `--in-place` run leaves the mutant in the source, so restore the
+files in scope with `git checkout -- <file>` and rerun `./bin/test` before
+committing. Survivors are closed with a test, with `#[mutants::skip]` plus a
+reason, or — when the mutation is behaviourally equivalent — by removing the
+redundant expression instead of keeping a condition that no test can observe.
+
 `rust/crates/aibox-core/tests/properties.rs` covers pure parsers and normalizers with seeded xorshift generators (including backup manifest round-trips and `entries_from_values`), so every property test is reproducible from its printed seed and runs under the normal `--release` profile. To debug a failure with unwinding panics, use the `test-release` profile (it inherits release speed but keeps `panic = "unwind"`; the release profile stays `panic = "abort"`):
 
 ```bash

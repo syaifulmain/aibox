@@ -7,3 +7,4 @@
 /temp/
 /lcov.info
 /rust/mutants.out/
+/rust/mutants.out.old/
