@@ -16,7 +16,8 @@ use std::path::{Path, PathBuf};
 
 use aibox_app as _;
 use harness::{
-    aibox_test_init_gui_app, aibox_test_shutdown_gui_app, create_args, BackendHandle, Fixture,
+    aibox_test_init_gui_app, aibox_test_process_events, aibox_test_shutdown_gui_app, create_args,
+    BackendHandle, Fixture,
 };
 use serde_json::{json, Value};
 
@@ -1727,6 +1728,82 @@ fn test_attach_running_task_from_a_second_backend() {
     assert!(!fixture.task_lock_active(false));
 }
 
+/// Live PIDs whose command line still contains the generated `task.sh` path.
+/// The wrapper script forks a subshell, so more than one process can legitimately
+/// share the path; a restart must keep the *same* set rather than add a second
+/// task tree.
+fn task_script_pids(script_path: &Path) -> Vec<i32> {
+    let needle = script_path.to_string_lossy().into_owned();
+    let mut pids = Vec::new();
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return pids;
+    };
+    for entry in entries.flatten() {
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<i32>() else {
+            continue;
+        };
+        if let Ok(cmdline) = fs::read(entry.path().join("cmdline")) {
+            if String::from_utf8_lossy(&cmdline).contains(&needle) {
+                pids.push(pid);
+            }
+        }
+    }
+    pids.sort_unstable();
+    pids
+}
+
+fn test_backend_restart_does_not_duplicate_task() {
+    let fixture = Fixture::new("restart-task");
+    let first = BackendHandle::new();
+    first.configure(&fixture.project, true);
+    first.wait_for_environments(3);
+
+    std::env::set_var("AIBOX_TEST_SLOW_PATTERN", "start dev");
+    first.invoke("toggleStartStop", json!(["dev"]));
+    first.wait_for("first task busy", || first.busy());
+    let script_path = fixture.state.join("task.sh");
+    let pids_before = task_script_pids(&script_path);
+    assert!(
+        !pids_before.is_empty(),
+        "the first backend did not launch a detached task"
+    );
+    let pid_before = aibox_core::task::files::read_task_pid(&fixture.state);
+    assert!(pid_before > 0);
+
+    // Simulate a GUI restart: drain pending events, free the first Backend,
+    // then configure a fresh one on the very same project/state directory.
+    unsafe { aibox_test_process_events(20) };
+    drop(first);
+
+    let second = BackendHandle::new();
+    second.configure(&fixture.project, true);
+    assert!(second.busy(), "the restarted backend did not reattach");
+    assert!(
+        !second.string_property("taskStage").is_empty(),
+        "reattach did not restore the task stage"
+    );
+    assert_eq!(
+        aibox_core::task::files::read_task_pid(&fixture.state),
+        pid_before,
+        "restart changed the task pid instead of attaching to it"
+    );
+    assert_eq!(
+        task_script_pids(&script_path),
+        pids_before,
+        "restart launched a duplicate task process"
+    );
+
+    second.invoke("cancelTask", json!([]));
+    second.wait_for("reattached task cancelled", || {
+        !second.busy() && !fixture.task_lock_active(false)
+    });
+    std::env::remove_var("AIBOX_TEST_SLOW_PATTERN");
+    second.wait_for("task processes exited", || {
+        task_script_pids(&script_path).is_empty()
+    });
+    assert!(!fixture.task_lock_active(false));
+}
+
 fn main() {
     if support::nextest_list_only("backend_domains") {
         return;
@@ -1809,6 +1886,10 @@ fn main() {
         (
             "attach_running_task_from_a_second_backend",
             test_attach_running_task_from_a_second_backend,
+        ),
+        (
+            "backend_restart_does_not_duplicate_task",
+            test_backend_restart_does_not_duplicate_task,
         ),
     ];
 

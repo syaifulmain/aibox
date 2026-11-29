@@ -35,7 +35,8 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 | :--- | :--- | :--- |
 | [rust/Cargo.toml](rust/Cargo.toml) | Workspace | Cargo workspace (`aibox-core`, `aibox-app`), version `0.3.0`. |
 | [rust/crates/aibox-core/src/](rust/crates/aibox-core/src) | Source (Rust) | Pure Rust application core: `util`, `config`, `theme`, `i18n`, `secrets`, `session`, `history`, `snapshot`, `workspace`, `network`, `display`, `backup`, `health`, `provision`, `incus`, `task`, `engine`, and headless `cli`. |
-| [rust/crates/aibox-core/src/util/perf.rs](rust/crates/aibox-core/src/util/perf.rs) | Source (Rust) | Test-only best-of-N helper that times the calling thread's CPU time, used by the parse, history, and palette performance guards so a busy or throttled machine cannot fail them. |
+| [rust/crates/aibox-core/src/util/perf.rs](rust/crates/aibox-core/src/util/perf.rs) | Source (Rust) | Public best-of-N helper that times the calling thread's CPU time, used by the parse, history, and palette performance guards and by the resilience integration tests so a busy or throttled machine cannot fail them. |
+| [rust/crates/aibox-core/tests/resilience.rs](rust/crates/aibox-core/tests/resilience.rs) | Integration Test | ENOSPC export/import/snapshot/restore and native atomic writes through command and writer stubs, interrupted detached-task recovery, 200-environment/10k-history/5k-diff CPU-bounded load guards, fixed refresh command count, and legacy config/history/secrets/task/theme fixtures under `tests/fixtures/legacy/`. |
 | [rust/crates/aibox-core/tests/golden/](rust/crates/aibox-core/tests/golden) | Golden Fixtures | Committed `.jsonl` parity fixtures replayed by `aibox-core` `golden.rs`. |
 | [rust/crates/aibox-core/tests/](rust/crates/aibox-core/tests) | Integration Tests | `script_syntax.rs` parses every generated shell script with `bash -n`, `archive_security.rs` extracts adversarial workspace tarballs (`../`, absolute paths, escaping symlinks, hardlinks), `secrets_failure.rs` stubs `incus` through `PATH` to cover failed/successful secret pushes (canary redaction, `0600` host file, `0400` remote, temp-file cleanup) and atomic store write failures, `secrets_store_integrity.rs` covers exact `0600`/`0700` store modes, corrupt and truncated JSON, atomic failed environment writes, path-traversal names, cross-process writers, idempotent assignment/visibility/deletion, and an env-file round-trip property test, `properties.rs` runs seeded xorshift property tests over pure parsers/normalizers (names, sizes, auto-snapshot timestamps, rsync itemize, diff excludes, allowlist entries, secret redaction, backup manifest round-trip and `entries_from_values`), `i18n_catalog_lint.rs` checks QML `qsTr` parity with `en.json`, `file_size_lint.rs` enforces the 1500-line ceiling, `backup_integrity.rs` exercises archive cache fingerprints, manifest SHA-256 cross-checks, export space boundaries, orphan detection/cleanup containment, scheduled backup retention, and hostile tar link targets with a real GNU `tar`, `e2e_lifecycle.rs` runs the real lifecycle scripts against a stateful fake `incus` (create, clone, snapshot, export/import, wipe, rollback), `task_lock_concurrency.rs` races eight real processes on the task lock to pin stale/reused PIDs, crash recovery, live-PID reattach, and the release contract, `rust/crates/aibox-core/tests/workspace_security.rs` exercises root file access state paths/PIDs/ports and bounded failure details, clipboard paste containment and pruning, extra-mount validation/quoting through a fake `incus`, and per-file diff symlink escapes on real directory trees, `session_security.rs` covers ANSI chunk splits, UTF-8-safe 200 KB session caps, canary redaction, and retention pruning containment, `cli_e2e.rs` and `cli_config_e2e.rs` run `up`/`run`/`exec`/`enter`/`svc`/`snapshot`/`healthcheck`/`completions` against the stateful fake Incus and pin config precedence/migration, `core_hotspots.rs` isolates environment-dependent path behavior with `EnvGuard` and `TempDir`, `health_checks.rs` covers host/Incus health checks, cadence caching, watchdog and idle decisions, and pool overcommit math through a recording `StubRunner`, `services_contract.rs` covers systemd/OpenRC parsing, unit-name validation, service script quoting, and system-state diffs, `network_adversarial.rs` covers allowlist parsing/resolution, hostile ACL script quoting through a fake `incus`, kernel egress log formats and limits, and localhost port validation/allocation races, and `theme_palette_invariants.rs` pins the 49 palette tokens, deterministic derivation, per-mode contrast, cache bounds, and theme-parser hardening, `settings_migration.rs` pins v1→v2 settings migration, unknown-key preservation, and atomic save failure, and `theme_palette_golden.rs` snapshots the theme palette. Shared helpers live in `tests/common/mod.rs`; the fake `incus`, CLI harness, and `StubRunner` live in `tests/support/`. |
 | [rust/crates/aibox-app/src/main.rs](rust/crates/aibox-app/src/main.rs) & [lib.rs](rust/crates/aibox-app/src/lib.rs) | Source (Rust) | Process entry point dispatching `--redact-session` and headless CLI in Rust, and calling `aibox_gui_main` for the QML GUI. |
@@ -85,6 +86,48 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 ---
 
 ## 3. Changelog
+
+### Resilience, Load, and Legacy State Upgrade (session 33)
+
+- **ENOSPC without a full disk**: a new `tests/resilience.rs` drives export,
+  import, snapshot and workspace-restore scripts against stubbed `incus`, `tar`
+  and `btrfs` commands that write partial output and exit with `No space left on
+  device`. The export case keeps a pre-existing manifest byte-identical and
+  proves `verify_backup_archive` rejects the partial archive instead of
+  publishing it; import keeps the old workspace and never reports completion;
+  a failed system snapshot stops before the workspace snapshot; a failed restore
+  leaves neither a `.restore-tmp` nor a `.restore-old` directory. A writer stub
+  returning the real `ENOSPC` errno through `atomic_write_with` pins the shared
+  guarantee: the previous file stays byte-identical and no `*.tmp.*` survives.
+  Blocked-parent variants prove the same for the secrets store, operation
+  history, seen marker and session redaction.
+- **Interruption and restart**: a detached task running under fake `incus` is
+  reattached while live, then killed as a process group. Reattaching afterwards
+  persists a `failed` `result.json`, consumes `task.meta` and leaves no active
+  lock, so a replacement task starts immediately. A legacy `task.meta` missing
+  `targetEnvName`, `downloadingOsId` and `reason` parses with serde defaults and
+  never sticks the lock. In `backend_domains.rs`, the first `Backend` is freed
+  mid-task and a fresh one configured on the same state dir: it attaches to the
+  identical `task.pid` and process set, cancels cleanly and leaves no task
+  process behind.
+- **Load guards**: 200 environments, 10 000 history entries and a 5 000-entry
+  diff are timed with `util/perf.rs` best-of-N thread CPU time (measured bests:
+  about 12 ms, 20 ms and 9 ms per operation on this host), with generous budgets
+  so a busy parallel suite cannot fail them. A 5 001st diff entry truncates at
+  the documented cap. A `StubRunner` refresh of 200 environments calls
+  `incus list` exactly once and an unchanged list produces no environment
+  change.
+- **Legacy fixtures**: `tests/fixtures/legacy/` holds v0/v1 config, mixed
+  history JSONL, legacy array-format secrets and `<env>` secrets, an old
+  `task.meta` and a minimal `colors.toml`. Round-trip tests assert that new
+  fields get defaults, unknown config fields survive save/reload, old secret
+  values remain loadable, and no old data is deleted by a load. The migration
+  policy is documented in `README.md`; no public state format changed.
+- **Verification**: `cargo fmt --all --check`, clippy for both crates with
+  `-D warnings`, targeted `resilience`, `cli_config_e2e` and `settings_migration`
+  (29 tests) plus `backend_domains` (21 scenarios) pass. No production bug was
+  found that needed a code fix; the magic-only check for manifest-less legacy
+  archives is a documented limit. The full suite was not run (on-request only).
 
 ### QML Accessibility Contracts and Lower `qmllint` Baseline (session 32)
 

@@ -368,6 +368,15 @@ State-machine invariants are covered by inline tests next to the code they prote
 
 Palette and settings compatibility run fully offline in two binaries: `--test theme_palette_invariants` pins the 49 palette tokens, deterministic derivation, alpha/dump round-trips, `validate_palette_contrast` across all 23 fixtures in every mode and high contrast, cache hit/miss plus the 64-entry eviction bound, and theme-parser hardening (invalid hex, comments, CRLF, BOM, duplicate keys); `--test settings_migration` pins legacy v1 JSON defaults, unknown-key preservation, wrong-type handling, numeric clamping, and byte-identical failed atomic saves. Neither needs a GPU, display server, or Incus.
 
+Resilience and upgrade compatibility are covered by `--test resilience` with command/writer stubs rather than a full disk or a real daemon: `ENOSPC` failures from stubbed `incus`, `tar`, and `btrfs` must stop export/import/snapshot/restore before a manifest or workspace is published, a writer stub returning `ENOSPC` must leave the previous file byte-identical with no `*.tmp.*` residue, a killed detached task must reattach or clear its lock so the next task starts, and 200 environments, 10 000 history entries and a 5 000-entry diff are measured with best-of-N thread CPU time instead of a wall-clock deadline. Committed fixtures under `tests/fixtures/legacy/` exercise old config, history, secrets, task and theme files. Run it with:
+
+```bash
+QT_QPA_PLATFORM=offscreen cargo test --manifest-path rust/Cargo.toml \
+  -p aibox-core --release --locked --test resilience -- --nocapture
+```
+
+**State migration policy:** on-disk keys are a public contract. A missing field uses its documented default, an unknown field is preserved in `Config.extra` (or ignored only where the format explicitly allows it), and no legacy file is deleted by a load. Migration is read-time and additive: a save writes the current schema, and older builds can detect a newer `schemaVersion`. `task.flock`, the secrets `.lock` anchor and `*.manifest.json` sidecars are intentionally kept because other processes may still hold their inodes. A failed atomic write always keeps the previous file byte-identical and removes its temp file. Legacy archives without a manifest are verified by compression magic only; export with a manifest is the integrity path.
+
 Workspace and session security run against real `TempDir` trees and in-memory `UnixStream::pair()` sockets: `--test workspace_security` covers root-file state/PID/port handling, paste-folder symlinks, extra-mount quoting through a fake `incus`, and diff symlink escapes; `--test session_security` covers ANSI chunk splits, UTF-8-safe 200 KB session views, canary redaction, and retention pruning that stays inside the sessions directory. Neither opens a real D-Bus socket, Incus daemon, or network connection.
 
 ```bash

@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "firstRunCompleted": true,
+  "workspaceBase": "/srv/aibox/workspaces",
+  "osStoragePath": "/srv/aibox/os-images",
+  "defaultDisk": "30GiB",
+  "defaultRam": "4GiB",
+  "defaultCpu": 2,
+  "autoSnapshotKeep": 7,
+  "staleDays": 45,
+  "diffExcludes": ["*.log", ".git"]
+}

@@ -1,10 +1,11 @@
-//! CPU-time timing helper for the in-crate performance guards.
+//! CPU-time timing helper for performance guards.
 //!
 //! A plain wall-clock average flakes when a busy machine preempts the test
 //! process mid-run. These guards measure the thread's CPU time instead, which
 //! excludes scheduler descheduling while still catching a real algorithmic
 //! regression, and take the fastest of several batches to absorb cache and
-//! frequency noise.
+//! frequency noise. The helper is public so integration tests can apply the
+//! same stable measurement as the in-crate guards.
 
 use std::time::{Duration, Instant};
 
@@ -30,7 +31,7 @@ fn thread_cpu_time() -> Option<Duration> {
 
 /// Runs `batch_count` batches of `iterations` calls and returns the smallest
 /// average CPU duration per call.
-pub(crate) fn best_cpu_average_duration(
+pub fn best_cpu_average_duration(
     batch_count: u32,
     iterations: u32,
     mut operation: impl FnMut(),
