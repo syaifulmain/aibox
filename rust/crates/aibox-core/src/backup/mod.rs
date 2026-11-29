@@ -1052,4 +1052,43 @@ mod tests {
         assert_eq!(stale["orphanCount"], 1);
         assert_eq!(stale["orphans"][0]["name"], "orphan-env");
     }
+
+    #[test]
+    fn json_wrappers_forward_nonempty_environment_arrays() {
+        let dir = TempDir::new("json-arrays");
+        let ws_base = dir.path().join("ws");
+        let backups_dir = dir.path().join("backups");
+        fs::create_dir_all(ws_base.join("stale-env")).unwrap();
+        fs::create_dir_all(&backups_dir).unwrap();
+        let ws_text = ws_base.to_string_lossy().to_string();
+        let backups_text = backups_dir.to_string_lossy().to_string();
+        let now_sec = 1_794_500_000_i64;
+        let environments = json!([{
+            "name": "stale-env",
+            "workspacePath": ws_base.join("stale-env").to_string_lossy(),
+            "lastUsedEpoch": now_sec - 45 * 86_400,
+            "running": false,
+            "isTemplate": false,
+            "type": "CONTAINER",
+        }])
+        .to_string();
+
+        // A known workspace must not appear as an orphan in the JSON report.
+        let orphans: Value =
+            serde_json::from_str(&detect_orphans_json(&environments, &ws_text, &backups_text))
+                .expect("orphans json parses");
+        assert_eq!(orphans.as_array().expect("orphans array").len(), 0);
+
+        // The same array must reach the stale report, not an empty one.
+        let stale: Value = serde_json::from_str(&build_stale_report_json(
+            &environments,
+            &ws_text,
+            &backups_text,
+            30,
+            now_sec,
+        ))
+        .expect("stale report json parses");
+        assert_eq!(stale["staleCount"], 1);
+        assert_eq!(stale["entries"][0]["name"], "stale-env");
+    }
 }
