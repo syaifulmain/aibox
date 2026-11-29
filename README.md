@@ -269,6 +269,8 @@ When a deliberate output change makes a golden fixture fail, run the suite once 
 
 State-machine invariants are covered by inline tests next to the code they protect: auto-snapshot pruning (seeded xorshift property tests), interval and staleness thresholds, history deduplication/truncation/redaction, atomic config saves, and `Engine` refresh failures replayed with a sequential fake `CommandRunner`. They need no Incus daemon, btrfs, network, or desktop session.
 
+Palette and settings compatibility run fully offline in two binaries: `--test theme_palette_invariants` pins the 49 palette tokens, deterministic derivation, alpha/dump round-trips, `validate_palette_contrast` across all 23 fixtures in every mode and high contrast, cache hit/miss plus the 64-entry eviction bound, and theme-parser hardening (invalid hex, comments, CRLF, BOM, duplicate keys); `--test settings_migration` pins legacy v1 JSON defaults, unknown-key preservation, wrong-type handling, numeric clamping, and byte-identical failed atomic saves. Neither needs a GPU, display server, or Incus.
+
 Workspace and session security run against real `TempDir` trees and in-memory `UnixStream::pair()` sockets: `--test workspace_security` covers root-file state/PID/port handling, paste-folder symlinks, extra-mount quoting through a fake `incus`, and diff symlink escapes; `--test session_security` covers ANSI chunk splits, UTF-8-safe 200 KB session views, canary redaction, and retention pruning that stays inside the sessions directory. Neither opens a real D-Bus socket, Incus daemon, or network connection.
 
 ```bash
