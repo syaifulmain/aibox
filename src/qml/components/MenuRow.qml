@@ -11,6 +11,11 @@ Rectangle {
     readonly property bool hovered: rowMouse.containsMouse
     signal clicked()
 
+    activeFocusOnTab: !root.disabled || root.activeFocus
+    Accessible.role: Accessible.MenuItem
+    Accessible.name: root.label
+    Accessible.description: root.detail
+
     Layout.fillWidth: true
     implicitHeight: Math.max(Style.controlHeight, rowCol.implicitHeight + Style.padCard * 2)
     radius: Math.min(Style.radiusMd, theme.radius)
@@ -65,5 +70,18 @@ Rectangle {
         enabled: !root.disabled
         cursorShape: root.disabled ? Qt.ForbiddenCursor : Qt.PointingHandCursor
         onClicked: root.clicked()
+    }
+
+    Keys.onReturnPressed: function (event) {
+        if (root.disabled)
+            return
+        root.clicked()
+        event.accepted = true
+    }
+    Keys.onSpacePressed: function (event) {
+        if (root.disabled)
+            return
+        root.clicked()
+        event.accepted = true
     }
 }

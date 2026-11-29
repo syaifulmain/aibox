@@ -162,7 +162,8 @@ ModalDialog {
         // Live terminal log output
         Rectangle {
             Layout.fillWidth: true
-            height: Style.controlHeight + Style.gap
+            Layout.preferredHeight: Style.controlHeight + Style.gap
+            Layout.maximumHeight: Style.controlHeight + Style.gap
             radius: Math.min(Style.radiusMd, theme.radius)
             color: theme.surfaceInput
             border.width: Style.hairline

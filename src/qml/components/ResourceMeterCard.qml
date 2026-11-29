@@ -5,7 +5,6 @@ import QtQuick.Layouts
 // meter and alert colouring. Disk, memory and CPU all use the same layout.
 Card {
     id: root
-    property string title: ""
     property string value: ""
     property string badge: ""
     property int alertLevel: 0

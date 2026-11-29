@@ -46,8 +46,12 @@ ModalDialog {
 
                     // Radio indicator
                     Rectangle {
-                        width: Style.padSection
-                        height: Style.padSection
+                        implicitWidth: Style.padSection
+                        implicitHeight: implicitWidth
+                        Layout.preferredWidth: implicitWidth
+                        Layout.preferredHeight: implicitHeight
+                        Layout.maximumWidth: implicitWidth
+                        Layout.maximumHeight: implicitHeight
                         radius: width / 2
                         color: "transparent"
                         border.width: Style.hairline

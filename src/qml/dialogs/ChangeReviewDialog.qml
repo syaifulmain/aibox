@@ -298,7 +298,8 @@ ModalDialog {
 
                 Rectangle {
                     Layout.fillWidth: true
-                    height: Style.hairline
+                    Layout.preferredHeight: Style.hairline
+                    Layout.maximumHeight: Style.hairline
                     color: theme.borderSubtle
                 }
 

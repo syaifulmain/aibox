@@ -10,9 +10,16 @@ Rectangle {
     property bool compact: false
     property string onText: qsTr("ON")
     property string offText: qsTr("OFF")
+    property string accessibleDescription: ""
     signal toggled()
 
     readonly property bool isHovered: toggleMouse.containsMouse && !root.disabled
+
+    activeFocusOnTab: !root.disabled || root.activeFocus
+    Accessible.role: Accessible.Switch
+    Accessible.name: root.label
+    Accessible.description: root.accessibleDescription
+    Accessible.checked: root.checked
 
     implicitHeight: root.compact ? Style.controlHeightCompact : Style.controlHeight
     implicitWidth: chipRow.implicitWidth + Style.padCard * 2
@@ -57,5 +64,18 @@ Rectangle {
         enabled: !root.disabled
         cursorShape: root.disabled ? Qt.ForbiddenCursor : Qt.PointingHandCursor
         onClicked: root.toggled()
+    }
+
+    Keys.onReturnPressed: function (event) {
+        if (root.disabled)
+            return
+        root.toggled()
+        event.accepted = true
+    }
+    Keys.onSpacePressed: function (event) {
+        if (root.disabled)
+            return
+        root.toggled()
+        event.accepted = true
     }
 }

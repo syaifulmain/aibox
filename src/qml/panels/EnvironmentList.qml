@@ -131,7 +131,13 @@ Rectangle {
                 width: envListView.width
                 height: Style.listRowHeight
 
-                readonly property bool selected: backend.selectedIndex === index
+                readonly property bool selected: backend.selectedIndex === envRow.index
+
+                activeFocusOnTab: true
+                Accessible.role: Accessible.ListItem
+                Accessible.name: envRow.name + " — " + envRow.status
+                Accessible.description: envRow.usageSummary
+                Accessible.selected: envRow.selected
 
                 Rectangle {
                     anchors.fill: parent
@@ -234,6 +240,11 @@ Rectangle {
                                 backend.enterEnvironment(envRow.name)
                             }
                         }
+                    }
+
+                    Keys.onReturnPressed: function (event) {
+                        backend.selectedIndex = envRow.index
+                        event.accepted = true
                     }
                 }
             }

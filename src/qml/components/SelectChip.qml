@@ -21,9 +21,16 @@ Rectangle {
     property int chipRadius: Style.radiusMd
     property int horizontalPadding: Style.padSection
     property bool stretchText: false
+    property string accessibleDescription: ""
     signal clicked()
 
     readonly property bool isHovered: chipMouse.containsMouse && root.interactive && !root.disabled
+
+    activeFocusOnTab: (root.interactive && !root.disabled) || root.activeFocus
+    Accessible.role: Accessible.Button
+    Accessible.name: root.text
+    Accessible.description: root.accessibleDescription
+    Accessible.checked: root.selected
 
     height: chipHeight
     width: label.implicitWidth + horizontalPadding
@@ -57,5 +64,18 @@ Rectangle {
         enabled: root.interactive && !root.disabled
         cursorShape: root.disabled ? Qt.ForbiddenCursor : (root.interactive ? Qt.PointingHandCursor : Qt.ArrowCursor)
         onClicked: root.clicked()
+    }
+
+    Keys.onReturnPressed: function (event) {
+        if (!root.interactive || root.disabled)
+            return
+        root.clicked()
+        event.accepted = true
+    }
+    Keys.onSpacePressed: function (event) {
+        if (!root.interactive || root.disabled)
+            return
+        root.clicked()
+        event.accepted = true
     }
 }

@@ -61,6 +61,7 @@ Rectangle {
             ActionButton {
                 slidersIcon: true
                 minWidth: Style.controlHeight
+                accessibleName: qsTr("Settings")
                 disabled: backend.firstRun || backend.busy
                 Layout.alignment: Qt.AlignVCenter
                 onClicked: app.openSettings(Style.settingsSectionLocations)
@@ -76,6 +77,7 @@ Rectangle {
             ActionButton {
                 label: "?"
                 minWidth: Style.controlHeight
+                accessibleName: qsTr("Keyboard Shortcuts")
                 Layout.alignment: Qt.AlignVCenter
                 onClicked: app.helpVisible = !app.helpVisible
             }

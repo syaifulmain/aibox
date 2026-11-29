@@ -9,9 +9,16 @@ Rectangle {
     property int rowHeight: Style.rowHeight
     property string text: ""
     property bool danger: false
+    property string accessibleDescription: ""
     signal toggled()
 
     readonly property bool isHovered: rowMouse.containsMouse && !root.disabled
+
+    activeFocusOnTab: !root.disabled || root.activeFocus
+    Accessible.role: Accessible.CheckBox
+    Accessible.name: root.text
+    Accessible.description: root.accessibleDescription
+    Accessible.checked: root.checked
 
     Layout.fillWidth: true
     implicitHeight: Math.max(root.rowHeight, checkText.implicitHeight + Style.padCard)
@@ -31,8 +38,12 @@ Rectangle {
         spacing: Style.gapMd
 
         Rectangle {
-            width: Style.padSection
-            height: Style.padSection
+            implicitWidth: Style.padSection
+            implicitHeight: Style.padSection
+            Layout.preferredWidth: implicitWidth
+            Layout.preferredHeight: implicitHeight
+            Layout.maximumWidth: implicitWidth
+            Layout.maximumHeight: implicitHeight
             radius: Math.min(Style.radiusSm, theme.radius)
             color: root.checked ? (root.danger ? theme.danger : theme.accent) : "transparent"
             border.width: Style.hairline
@@ -66,5 +77,18 @@ Rectangle {
         enabled: !root.disabled
         cursorShape: root.disabled ? Qt.ForbiddenCursor : Qt.PointingHandCursor
         onClicked: root.toggled()
+    }
+
+    Keys.onReturnPressed: function (event) {
+        if (root.disabled)
+            return
+        root.toggled()
+        event.accepted = true
+    }
+    Keys.onSpacePressed: function (event) {
+        if (root.disabled)
+            return
+        root.toggled()
+        event.accepted = true
     }
 }

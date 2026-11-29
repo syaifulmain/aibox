@@ -124,6 +124,18 @@ ModalDialog {
                     border.width: Style.hairline
                     border.color: selected ? theme.accentBorder : theme.borderSubtle
 
+                    activeFocusOnTab: true
+                    Accessible.role: Accessible.ListItem
+                    Accessible.name: historyItem.modelData.description || historyItem.modelData.envName || ""
+                    Accessible.description: historyItem.statusText
+                    Accessible.selected: selected
+
+                    function selectHistory() {
+                        historyOverlay.app.selectedHistoryId = historyItem.modelData.id || ""
+                        historyOverlay.app.selectedHistoryLog =
+                                backend.readOperationLog(historyOverlay.app.selectedHistoryId)
+                    }
+
                     ColumnLayout {
                         id: histItemCol
                         anchors.fill: parent
@@ -187,10 +199,12 @@ ModalDialog {
                     MouseArea {
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            app.selectedHistoryId = modelData.id || ""
-                            app.selectedHistoryLog = backend.readOperationLog(app.selectedHistoryId)
-                        }
+                        onClicked: historyItem.selectHistory()
+                    }
+
+                    Keys.onReturnPressed: function (event) {
+                        historyItem.selectHistory()
+                        event.accepted = true
                     }
                 }
             }

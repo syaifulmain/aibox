@@ -1,6 +1,7 @@
 #include "qml_test_scenarios.h"
 
 #include "qml_test_support.h"
+#include "qml_test_keyboard.h"
 
 #include <cstdio>
 #include <QFile>
@@ -1040,6 +1041,10 @@ int scenario_focus_return(QQuickWindow *win, Backend &backend, QString &err) {
     QQuickItem *trigger = wait_for_visible_item(win, QStringLiteral("headerToolsButton"));
     if (!require_item(trigger, QStringLiteral("headerToolsButton"), err))
         return 1;
+    // Seed focus on an active window: an inactive offscreen window can ignore
+    // forceActiveFocus, leaving the focus-tracking Connections unset.
+    win->requestActivate();
+    pump_events(80);
     if (!QMetaObject::invokeMethod(trigger, "forceActiveFocus", Qt::DirectConnection)) {
         err = QStringLiteral("Could not focus the Tools header button");
         return 1;
@@ -1049,6 +1054,10 @@ int scenario_focus_return(QQuickWindow *win, Backend &backend, QString &err) {
                 QStringLiteral("The Tools header button did not take focus before opening a dialog"), err))
         return 1;
 
+    // Give the focus-tracking Connections in DialogHost a full event turn so
+    // the trigger is recorded before the modal takes focus. Under parallel
+    // coverage runs the default single pump sometimes missed it.
+    pump_events(160);
     if (!QMetaObject::invokeMethod(trigger, "clicked", Qt::DirectConnection)) {
         err = QStringLiteral("The Tools header button does not expose clicked()");
         return 1;
@@ -1159,6 +1168,7 @@ int scenario_environment_selection(QQuickWindow *win, Backend &backend, QString 
     return 0;
 }
 
+
 } // namespace
 
 namespace {
@@ -1229,6 +1239,8 @@ int run(const QString &name, QQuickWindow *win, Backend &backend, const QString 
         return checked(name, scenario_focus_return(win, backend, err), err);
     if (name == QStringLiteral("environment_selection"))
         return checked(name, scenario_environment_selection(win, backend, err), err);
+    if (name.endsWith(QStringLiteral("_keyboard")))
+        return checked(name, qmlkeyboard::run(name, win, backend, err), err);
     err = QStringLiteral("Unknown QML scenario '%1'").arg(name);
     return 1;
 }

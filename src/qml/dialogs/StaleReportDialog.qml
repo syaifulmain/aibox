@@ -215,8 +215,12 @@ ModalDialog {
                                 spacing: Style.gapMd
 
                                 Rectangle {
-                                    width: Style.gapMd
-                                    height: Style.gapMd
+                                    implicitWidth: Style.gapMd
+                                    implicitHeight: implicitWidth
+                                    Layout.preferredWidth: implicitWidth
+                                    Layout.preferredHeight: implicitHeight
+                                    Layout.maximumWidth: implicitWidth
+                                    Layout.maximumHeight: implicitHeight
                                     radius: width / 2
                                     color: modelData.running ? theme.success : theme.textMuted
                                 }
@@ -306,7 +310,8 @@ ModalDialog {
 
             Rectangle {
                 Layout.fillWidth: true
-                height: Style.hairline
+                Layout.preferredHeight: Style.hairline
+                Layout.maximumHeight: Style.hairline
                 color: theme.borderSubtle
             }
 

@@ -209,6 +209,34 @@ bool tab_focus_stays_inside(QQuickWindow *win, QQuickItem *root, int steps, bool
     return true;
 }
 
+QString focused_object_name(QQuickWindow *win) {
+    QQuickItem *focused = win->activeFocusItem();
+    return focused ? focused->objectName() : QString();
+}
+
+bool tab_to_object(QQuickWindow *win, const QString &object_name, int max_steps, QString &err) {
+    if (focused_object_name(win) == object_name)
+        return true;
+    for (int step = 1; step <= max_steps; ++step) {
+        QWindowSystemInterface::handleKeyEvent(win, QEvent::KeyPress, Qt::Key_Tab,
+                                               Qt::NoModifier, QStringLiteral("\t"));
+        QWindowSystemInterface::handleKeyEvent(win, QEvent::KeyRelease, Qt::Key_Tab,
+                                               Qt::NoModifier, QStringLiteral("\t"));
+        QWindowSystemInterface::flushWindowSystemEvents();
+        pump_events(10);
+        if (focused_object_name(win) == object_name)
+            return true;
+    }
+    QQuickItem *focused = win->activeFocusItem();
+    err = QStringLiteral("Tab did not reach '%1' within %2 steps (active class=%3, name=%4)")
+              .arg(object_name)
+              .arg(max_steps)
+              .arg(focused ? QString::fromLatin1(focused->metaObject()->className())
+                           : QStringLiteral("<none>"))
+              .arg(focused_object_name(win));
+    return false;
+}
+
 bool activate_modal_focus_scope(QQuickWindow *win, QQuickItem *modal, QString &err) {
     Q_UNUSED(win);
     QQuickItem *focus_scope = find_visible_item(modal, QStringLiteral("modalFocusScope"));

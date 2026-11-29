@@ -9,7 +9,7 @@ AppState {
     ShortcutMap {
         id: shortcutMap
         app: win
-        mainContent: mainContent
+        mainContent: mainContentPanel
     }
 
     Connections {
@@ -72,7 +72,7 @@ AppState {
             }
 
             MainContent {
-                id: mainContent
+                id: mainContentPanel
                 app: win
             }
         }

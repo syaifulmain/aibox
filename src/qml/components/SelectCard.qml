@@ -14,9 +14,16 @@ Rectangle {
     property color selectedTitleColor: theme.accentText
     property color titleColor: theme.textMuted
     property int cardHeight: 0
+    property string accessibleDescription: ""
     signal clicked()
 
     readonly property bool isHovered: cardMouse.containsMouse && !root.disabled
+
+    activeFocusOnTab: !root.disabled || root.activeFocus
+    Accessible.role: Accessible.RadioButton
+    Accessible.name: root.title
+    Accessible.description: root.accessibleDescription
+    Accessible.checked: root.selected
 
     implicitHeight: cardCol.implicitHeight + Style.padCard * 2
     height: cardHeight > 0 ? cardHeight : implicitHeight
@@ -39,8 +46,12 @@ Rectangle {
             spacing: Style.gapSm
 
             Rectangle {
-                width: Style.gapSm + Style.gapXs
-                height: Style.gapSm + Style.gapXs
+                implicitWidth: Style.gapSm + Style.gapXs
+                implicitHeight: implicitWidth
+                Layout.preferredWidth: implicitWidth
+                Layout.preferredHeight: implicitHeight
+                Layout.maximumWidth: implicitWidth
+                Layout.maximumHeight: implicitHeight
                 radius: width / 2
                 color: root.selected ? theme.accent : theme.textMuted
             }
@@ -75,5 +86,18 @@ Rectangle {
         enabled: !root.disabled
         cursorShape: root.disabled ? Qt.ForbiddenCursor : Qt.PointingHandCursor
         onClicked: root.clicked()
+    }
+
+    Keys.onReturnPressed: function (event) {
+        if (root.disabled)
+            return
+        root.clicked()
+        event.accepted = true
+    }
+    Keys.onSpacePressed: function (event) {
+        if (root.disabled)
+            return
+        root.clicked()
+        event.accepted = true
     }
 }

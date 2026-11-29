@@ -100,8 +100,12 @@ ModalDialog {
                     spacing: Style.gap
 
                     Rectangle {
-                        width: Style.controlHeight
-                        height: Style.controlHeight
+                        implicitWidth: Style.controlHeight
+                        implicitHeight: Style.controlHeight
+                        Layout.preferredWidth: implicitWidth
+                        Layout.preferredHeight: implicitHeight
+                        Layout.maximumWidth: implicitWidth
+                        Layout.maximumHeight: implicitHeight
                         radius: Math.min(Style.radiusMd, theme.radius)
                         color: theme.accentSurface
                         border.width: Style.hairline
@@ -126,7 +130,8 @@ ModalDialog {
                     Layout.fillWidth: true
                     Layout.topMargin: Style.gapMd
                     Layout.bottomMargin: Style.gapSm
-                    height: Style.hairline
+                    Layout.preferredHeight: Style.hairline
+                    Layout.maximumHeight: Style.hairline
                     color: theme.borderSubtle
                 }
 
@@ -164,7 +169,8 @@ ModalDialog {
                         Rectangle {
                             id: navItem
                             Layout.fillWidth: true
-                            height: Style.controlHeight + Style.padSection
+                            Layout.preferredHeight: Style.controlHeight + Style.padSection
+                            Layout.maximumHeight: Style.controlHeight + Style.padSection
                             radius: Math.min(Style.radiusMd, theme.radius)
                             color: active ? theme.surfaceSelected
                                  : (navMouse.containsMouse ? theme.surfaceRaised : "transparent")
@@ -229,7 +235,8 @@ ModalDialog {
 
                 Rectangle {
                     Layout.fillWidth: true
-                    height: Style.hairline
+                    Layout.preferredHeight: Style.hairline
+                    Layout.maximumHeight: Style.hairline
                     color: theme.borderSubtle
                 }
 
@@ -258,7 +265,8 @@ ModalDialog {
         }
 
         Rectangle {
-            width: Style.hairline
+            Layout.preferredWidth: Style.hairline
+            Layout.maximumWidth: Style.hairline
             Layout.fillHeight: true
             color: theme.borderSubtle
         }
@@ -302,7 +310,8 @@ ModalDialog {
             Rectangle {
                 visible: app.configNotice.length > 0
                 Layout.fillWidth: true
-                height: visible ? Style.controlHeight : 0
+                Layout.preferredHeight: visible ? Style.controlHeight : 0
+                Layout.maximumHeight: visible ? Style.controlHeight : 0
                 radius: Math.min(Style.radiusMd, theme.radius)
                 color: app.configNoticeError ? theme.dangerSurface : theme.successSurface
                 border.width: Style.hairline

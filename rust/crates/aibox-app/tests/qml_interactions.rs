@@ -43,6 +43,18 @@ const SCENARIOS: &[&str] = &[
     "first_run_dialog",
     "help_overlay_content",
     "environment_selection",
+    // Session 32: keyboard-only dialog flows. Each one Tabs to the primary
+    // control, activates it with Enter, then closes with Escape.
+    "create_keyboard",
+    "clone_keyboard",
+    "ports_keyboard",
+    "mounts_keyboard",
+    "quotas_keyboard",
+    "backups_keyboard",
+    "tools_keyboard",
+    "settings_keyboard",
+    "help_keyboard",
+    "restore_keyboard",
 ];
 
 struct TempDir(PathBuf);

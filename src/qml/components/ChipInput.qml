@@ -154,6 +154,10 @@ Rectangle {
                 selectedTextColor: theme.selectionText
                 selectByMouse: true
                 clip: true
+                activeFocusOnTab: true
+                Accessible.role: Accessible.EditableText
+                Accessible.name: chipRoot.placeholder
+                Accessible.description: qsTr("Press Enter to add a value")
                 inputMethodHints: chipRoot.allowText ? Qt.ImhNone : Qt.ImhDigitsOnly
                 font.family: Style.fontMono
                 font.pixelSize: Style.fontBody

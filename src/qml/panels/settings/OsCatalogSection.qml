@@ -198,8 +198,12 @@ ColumnLayout {
                 spacing: Style.gap
 
                 Rectangle {
-                    width: Style.controlHeight
-                    height: Style.controlHeight
+                    implicitWidth: Style.controlHeight
+                    implicitHeight: Style.controlHeight
+                    Layout.preferredWidth: implicitWidth
+                    Layout.preferredHeight: implicitHeight
+                    Layout.maximumWidth: implicitWidth
+                    Layout.maximumHeight: implicitHeight
                     radius: Math.min(Style.radiusMd, theme.radius)
                     color: modelData.downloaded ? theme.successSurface : theme.surfaceCard
                     border.width: Style.hairline

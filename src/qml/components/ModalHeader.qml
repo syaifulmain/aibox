@@ -57,6 +57,8 @@ ColumnLayout {
             objectName: "modalCloseButton"
             visible: mh.showClose
             label: qsTr("Close")
+            accessibleName: qsTr("Close dialog")
+            accessibleDescription: mh.title
             minWidth: Style.buttonMinWidth
             disabled: mh.closeDisabled
             Layout.alignment: Qt.AlignTop | Qt.AlignRight

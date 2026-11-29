@@ -39,6 +39,10 @@ bool focus_inside(QQuickWindow *win, QQuickItem *root);
 /// Presses Tab (or Shift+Tab when `backward`) `steps` times and fails as soon
 /// as the window's active focus leaves `root`.
 bool tab_focus_stays_inside(QQuickWindow *win, QQuickItem *root, int steps, bool backward, QString &err);
+/// Presses Tab until the named control owns active focus. Used by the
+/// keyboard-only scenarios to prove a control is in the modal Tab chain.
+bool tab_to_object(QQuickWindow *win, const QString &object_name, int max_steps, QString &err);
+QString focused_object_name(QQuickWindow *win);
 bool activate_modal_focus_scope(QQuickWindow *win, QQuickItem *modal, QString &err);
 
 QStringList visible_texts(QQuickItem *item);

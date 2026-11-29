@@ -10,8 +10,17 @@ Rectangle {
     property bool disabled: false
     property bool slidersIcon: false
     property int minWidth: 0
+    property string accessibleName: ""
+    property string accessibleDescription: ""
     readonly property bool hovered: btnMouse.containsMouse
     signal clicked()
+
+    // Custom controls must expose a keyboard path and an accessible identity;
+    // a MouseArea alone is invisible to both Tab order and screen readers.
+    activeFocusOnTab: !btn.disabled || btn.activeFocus
+    Accessible.role: Accessible.Button
+    Accessible.name: btn.accessibleName.length > 0 ? btn.accessibleName : btn.label
+    Accessible.description: btn.accessibleDescription
 
     readonly property string tone: btn.variant === "primary" ? "primary"
                                  : btn.variant === "danger" ? "danger"
@@ -81,5 +90,18 @@ Rectangle {
         enabled: !btn.disabled
         cursorShape: btn.disabled ? Qt.ForbiddenCursor : Qt.PointingHandCursor
         onClicked: btn.clicked()
+    }
+
+    Keys.onReturnPressed: function (event) {
+        if (btn.disabled)
+            return
+        btn.clicked()
+        event.accepted = true
+    }
+    Keys.onSpacePressed: function (event) {
+        if (btn.disabled)
+            return
+        btn.clicked()
+        event.accepted = true
     }
 }

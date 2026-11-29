@@ -1,11 +1,7 @@
 {
   "qmllint_version": "qmllint 6.12.0",
   "warnings": {
-    "Quick.layout-positioning": 26,
-    "id-shadows-member": 2,
     "missing-property": 304,
-    "property-override": 1,
-    "unqualified": 2021,
-    "unresolved-type": 1
+    "unqualified": 2020
   }
 }

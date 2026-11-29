@@ -27,8 +27,14 @@ Rectangle {
         Repeater {
             model: root.tabs
             delegate: Rectangle {
+                id: tabDelegate
                 required property var modelData
-                readonly property bool active: root.currentValue === modelData.value
+                readonly property bool active: root.currentValue === tabDelegate.modelData.value
+
+                activeFocusOnTab: true
+                Accessible.role: Accessible.PageTab
+                Accessible.name: tabDelegate.modelData.label || ""
+                Accessible.checked: tabDelegate.active
 
                 height: Style.controlHeightCompact
                 width: itemRow.implicitWidth + root.itemPadding
@@ -65,6 +71,15 @@ Rectangle {
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     onClicked: root.selected(modelData.value)
+                }
+
+                Keys.onReturnPressed: function (event) {
+                    root.selected(tabDelegate.modelData.value)
+                    event.accepted = true
+                }
+                Keys.onSpacePressed: function (event) {
+                    root.selected(tabDelegate.modelData.value)
+                    event.accepted = true
                 }
             }
         }

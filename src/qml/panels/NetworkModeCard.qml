@@ -139,7 +139,8 @@ Card {
         }
 
         Rectangle {
-            width: Style.hairline
+            Layout.preferredWidth: Style.hairline
+            Layout.maximumWidth: Style.hairline
             Layout.fillHeight: true
             color: theme.borderSubtle
         }

@@ -44,9 +44,9 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 | [rust/crates/aibox-app/src/qt_convert.rs](rust/crates/aibox-app/src/qt_convert.rs) | Source (Rust) | `serde_json::Value` to `QVariant` / `QVariantList` / `QVariantMap` / `QStringList` converters. |
 | [rust/crates/aibox-app/src/qt_backend_runtime.rs](rust/crates/aibox-app/src/qt_backend_runtime.rs) | Source (Rust) | `Backend` QObject lifecycle, runtime catalog, demo state, and UI/path helpers. |
 | [rust/crates/aibox-app/cpp/main.cpp](rust/crates/aibox-app/cpp/main.cpp) | Source (C++) | QML GUI entry point (`aibox_gui_main`) setting up `QGuiApplication` + `QQmlApplicationEngine`. |
-| [rust/crates/aibox-app/cpp/shim/](rust/crates/aibox-app/cpp/shim) | Source (C++) | Tiny C++ shims (`translator_shim.{h,cpp}`, `clipboard_shim.{h,cpp}`, `qml_helpers.{h,cpp}`, `test_helpers.{h,cpp}` for QObject/smoke/gallery entry points, and `qml_test_support.{h,cpp}` + `qml_test_scenarios.{h,cpp}` for the QML scenario helpers and dialog/component scenarios). |
-| [rust/crates/aibox-app/tests/](rust/crates/aibox-app/tests) | Integration Tests | Offscreen Qt/QML integration tests (`backend_qobject.rs` for QObject/signal/async tests, `backend_invokables.rs` driving real `#[qinvokable]` bodies through generic JSON dispatch against a TempDir + fake `incus`, `backend_contract.rs` for the invokable/allowlist/golden contract, `qml_smoke.rs` loading `qrc:/Main.qml`, all settings sections, and all dialogs with zero-warning enforcement, `qml_interactions.rs` (24 scenarios) driving dialog validation, empty/filled lists, error banners, init/first-run flows, settings toggles, shortcuts, Escape order, focus return to the trigger, and modal Tab/back-tab traps through `aibox_test_qml_scenario`, `shortcut_contract.rs` keeping `ShortcutMap.qml`, `HelpOverlay.qml`, and the README shortcut table in sync, `qml_color_lint.rs` enforcing zero hardcoded colors or legacy tokens in `src/qml/`, `qml_lint.rs` gating `qmllint` warning counts per category against `qml-lint-baseline.json`, `theme_matrix.rs` for ignored offscreen screenshot matrix generation, and `theme_visual_diff.rs` comparing dHash plus palette fingerprints for main, settings, create, wipe, and the ComponentGallery against `tests/visual-baselines/theme-hashes.json`). |
-| [rust/crates/aibox-app/tests/qml-lint-baseline.json](rust/crates/aibox-app/tests/qml-lint-baseline.json) | Test Baseline | Per-category `qmllint` warning counts (2355 across 6 categories at Qt 6.12.0) recorded by `qml_lint.rs`; a category may shrink but never grow. |
+| [rust/crates/aibox-app/cpp/shim/](rust/crates/aibox-app/cpp/shim) | Source (C++) | Tiny C++ shims (`translator_shim.{h,cpp}`, `clipboard_shim.{h,cpp}`, `qml_helpers.{h,cpp}`, `test_helpers.{h,cpp}` for QObject/smoke/gallery entry points, and `qml_test_support.{h,cpp}` + `qml_test_scenarios.{h,cpp}` for the QML scenario helpers and dialog/component scenarios, plus `qml_test_keyboard.{h,cpp}` for the ten keyboard-only dialog flows). |
+| [rust/crates/aibox-app/tests/](rust/crates/aibox-app/tests) | Integration Tests | Offscreen Qt/QML integration tests (`backend_qobject.rs` for QObject/signal/async tests, `backend_invokables.rs` driving real `#[qinvokable]` bodies through generic JSON dispatch against a TempDir + fake `incus`, `backend_contract.rs` for the invokable/allowlist/golden contract, `qml_smoke.rs` loading `qrc:/Main.qml`, all settings sections, and all dialogs with zero-warning enforcement, `qml_interactions.rs` (34 scenarios) driving dialog validation, ten keyboard-only dialog flows, empty/filled lists, error banners, init/first-run flows, settings toggles, shortcuts, Escape order, focus return to the trigger, modal Tab/back-tab traps, and the static accessibility contract (`qml_accessibility_lint.rs`) through `aibox_test_qml_scenario`, `shortcut_contract.rs` keeping `ShortcutMap.qml`, `HelpOverlay.qml`, and the README shortcut table in sync, `qml_color_lint.rs` enforcing zero hardcoded colors or legacy tokens in `src/qml/`, `qml_lint.rs` gating `qmllint` warning counts per category against `qml-lint-baseline.json`, `theme_matrix.rs` for ignored offscreen screenshot matrix generation, and `theme_visual_diff.rs` comparing dHash plus palette fingerprints for main, settings, create, wipe, and the ComponentGallery against `tests/visual-baselines/theme-hashes.json`). |
+| [rust/crates/aibox-app/tests/qml-lint-baseline.json](rust/crates/aibox-app/tests/qml-lint-baseline.json) | Test Baseline | Per-category `qmllint` warning counts (2324 across 2 categories at Qt 6.12.0 after session 32; originally 2355 across 6) recorded by `qml_lint.rs`; a category may shrink but never grow. |
 | [src/qml/Main.qml](src/qml/Main.qml) | Source (QML) | Application window shell: state properties, dialog visibility, keyboard shortcuts, first-run overlay, and composition of the extracted panels and dialogs. |
 | [src/qml/components/](src/qml/components) | Source (QML) | Reusable controls and design tokens. `Style.qml` (registered by `qmldir`) is the single source for surfaces, spacing, type scale, radii, control sizes and modal metrics. `ModalDialog` is the shared modal shell; `ActionButton`, `FlatInput`, `ChipInput`, `SizeUnitChips`, `ModalHeader`, `MenuRow`, `TagBadge`, `MeterBar`, `SegmentedTabs`, `SelectChip`, `SelectCard`, `CheckRow`, `ResourceMeterCard`, `BrandMark` and `SlidersIcon` are shared building blocks. |
 | [src/qml/dialogs/](src/qml/dialogs) | Source (QML) | Modal overlays: Create, Clone, Environment Actions, First Run, Wipe, Restore, Change Review, Help, History, Egress, Ports, Mounts, Edit Quotas, Backups, Secrets, Stale Report, Tools. |
@@ -85,6 +85,64 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 ---
 
 ## 3. Changelog
+
+### QML Accessibility Contracts and Lower `qmllint` Baseline (session 32)
+
+- **Accessibility**: every primary custom control now has an explicit
+  accessible identity and a keyboard path. `ActionButton` (buttons and dialog
+  close), `FlatInput` and `ChipInput` text fields, `ToggleChip`, `CheckRow`,
+  `SelectChip`, `SelectCard`, `MenuRow`, `SegmentedTabs` page tabs, the
+  environment list delegate and the history entry delegate declare
+  `Accessible.role`, `Accessible.name`, `Accessible.description` where useful,
+  and `activeFocusOnTab`; Return/Enter and Space activate them through the
+  existing `clicked()`/`toggled()`/`selected()` signals. Icon-only header
+  buttons got explicit names (`Settings`, `Keyboard Shortcuts`) and the modal
+  close button is named `Close dialog`. New strings are in `src/i18n/en.json`.
+  The Tab binding keeps a focused item tabbable while it becomes disabled so
+  Qt does not emit "Cannot set activeFocusOnTab to false once item is the
+  active focus item".
+- **Static contract**: the new
+  the offscreen `qml_test_keyboard` shim and the new `qml_accessibility_lint` test pin an explicit list
+  of controls and named objectNames (no heuristic scan) and verifies that
+  accessible strings exist in the English catalog. `qml_interactions.rs` adds
+  ten keyboard-only scenarios (create, clone, ports, mounts, quotas, backups,
+  tools, settings/safety, help and restore): Tab reaches the primary action,
+  Enter activates it, Escape closes the dialog. The pre-existing
+  `focus_return` flake was addressed at the harness cause (activate the
+  offscreen window and give the focus-tracking `Connections` a full event turn
+  before opening the modal), not by relaxing its assertion.
+- **Warnings**: at Qt 6.12.0, `Quick.layout-positioning` 26 → 0,
+  `id-shadows-member` 2 → 0, `property-override` 1 → 0 and `unresolved-type`
+  1 → 0, a 100% reduction of the 30 non-`unqualified`, non-`missing-property`
+  warnings. Layout fixes use `Layout.preferred*`/`Layout.maximum*` instead of
+  `width`/`height` on layout-managed children; `MainContent`'s id no longer
+  shadows the `app.mainContent` property; `ResourceMeterCard` reuses `Card`'s
+  `title`; the gallery imports `QtQuick.Controls.Material`. `unqualified`
+  2021 → 2020. `qml-lint-baseline.json` was lowered to 2324 warnings in two
+  categories and is never raised.
+- **`missing-property` audit**: 304 warnings name 88 distinct members. 81 are
+  real properties/functions declared in `AppState.qml`; the remaining three
+  names are `reload` (QML section functions behind a `Loader`),
+  `activeFocusItem` (`QQuickWindow`) and `layoutDirection`
+  (`Qt.application`). No misspelled property was found. These warnings are a
+  `qmllint` limitation for `property QtObject app` and C++/Loader-typed
+  objects, not application bugs.
+- **`unqualified` decision — defer**: the 2020 remaining warnings come from
+  `backend`, `theme` and `translator` being QQmlEngine context properties
+  (`cpp/main.cpp`, `test_helpers.cpp`). Migrating them to
+  `qmlRegisterSingletonInstance` plus an explicit module URI would also need
+  generated `.qmltypes` so `qmllint` can resolve the Rust `#[cxx_qt]` QObjects,
+  and would touch nearly every QML file plus both engines. That is too large
+  and risky to mix with an accessibility change, so it is deliberately not
+  attempted here. Long-term target: register the three objects as module
+  singletons folder by folder, generate/ship `.qmltypes`, then ratchet the
+  `unqualified` baseline to zero with `qml_lint` after every step.
+- **Verification**: `cargo fmt --all --check`,
+  `cargo clippy -p aibox-app --all-targets -- -D warnings`,
+  `/usr/lib/qt6/bin/qmllint -I src/qml` (0 errors), the targeted multi-binary
+  QML test run (34 interactions, 2 smoke, 2 lint, 3 accessibility) and the
+  `i18n_catalog_lint` test pass. Visual/theme matrix tests were not run: no
+  theme token or palette changed. The full suite was not run (on-request only).
 
 ### Safe Mutation Triage and Notes Cleanup (session 31)
 
@@ -167,7 +225,7 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 ### CI Flake Hardening, Scheduled Visual Job, and `qmllint` Baseline (`.github/workflows/visual.yml`, `tests/qml_lint.rs`, `src/util/perf.rs`, `src/history.rs`, `src/incus/list/mod.rs`, `src/theme/palette/mod.rs`)
 
 - **Scheduled visual job**: `.github/workflows/visual.yml` runs weekly and manually in an Arch container pinned to the `2026/11/27` Archive snapshot (Qt 6.12.0, `adwaita-fonts` 51.0, `ttf-jetbrains-mono-nerd-basic` 3.5.1). It reruns the 23-theme x 5-screen `theme_visual_diff -- --ignored` baseline and the `qmllint` baseline, and it never runs on a pull request.
-- **`qmllint` baseline**: `tests/qml_lint.rs` counts `qmllint` warnings per category and fails only on a new error or a per-category increase against `tests/qml-lint-baseline.json`. The committed baseline is 2355 warnings across 6 categories on Qt 6.12.0 (2021 `unqualified` from `backend`, `theme`, and `translator` context properties, 304 `missing-property`, 26 `Quick.layout-positioning`, plus one or two each of `id-shadows-member`, `property-override`, and `unresolved-type`). Shrinking counts are reported as improvements, and `AIBOX_REQUIRE_QML_LINT=1` turns a missing tool into an error in the scheduled job.
+- **`qmllint` baseline**: `tests/qml_lint.rs` counts `qmllint` warnings per category and fails only on a new error or a per-category increase against `tests/qml-lint-baseline.json`. The committed baseline is 2324 warnings across 2 categories on Qt 6.12.0 (2020 `unqualified` from `backend`, `theme`, and `translator` context properties and 304 `missing-property`); the original 2355 warnings also included 26 `Quick.layout-positioning`, two `id-shadows-member`, one `property-override`, and one `unresolved-type`, all removed in session 32. Shrinking counts are reported as improvements, and `AIBOX_REQUIRE_QML_LINT=1` turns a missing tool into an error in the scheduled job.
 - **Benchmark hardening**: the 20-instance Incus parse guard, the 1000-entry history load/count guard, and the palette derivation guard now measure thread CPU time and assert on the fastest of five batches (`util/perf.rs`), so scheduler preemption and a busy parallel suite cannot fail them. The named 2 ms and 20 ms budgets are unchanged; the palette ceiling moves from 1 ms to 3 ms because its old absolute budget assumed turbo clocks and failed at 16% CPU scaling.
 - **Slow-test reporting**: nextest keeps `retries = 0`; the new `slow` profile and `./bin/test --nextest` mark tests above 10 s in the final summary without failing the run. `shellcheck` remains an optional manual check; generated scripts stay gated by `bash -n` in `script_syntax.rs`.
 
