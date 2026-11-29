@@ -49,7 +49,9 @@ pub fn check_user_groups(runner: &dyn CommandRunner, user: &str) -> HealthCheckR
     } else {
         r.ok = false;
         r.needs_root = true;
-        r.detail = if missing.is_empty() {
+        // A failed `id` (unknown user, broken NSS) proves nothing about group
+        // membership, so never claim specific groups are missing in that case.
+        r.detail = if out.exit_code != 0 {
             format!("Could not inspect groups for '{user}'.")
         } else {
             format!("Missing group(s): {}", missing.join(", "))
