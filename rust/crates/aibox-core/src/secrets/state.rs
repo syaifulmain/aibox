@@ -10,6 +10,7 @@ use crate::secrets::store::{
     default_secrets_store_path, environment_secrets_dir_path, environment_secrets_store_path,
     is_valid_secret_name, load_secret_name_list, load_secrets_document,
     load_secrets_document_for_permission_fix, load_secrets_store, save_secrets_store,
+    SecretsStoreLock,
 };
 use crate::secrets::zeroize_string;
 use crate::util::paths::clean_path;
@@ -299,6 +300,10 @@ impl SecretsState {
             return Ok(());
         }
 
+        // Serialize the read-modify-write so a concurrent writer in another
+        // process cannot lose this update.
+        let _store_lock = SecretsStoreLock::acquire(&self.secrets_path)?;
+
         let document = match load_secrets_document(&self.secrets_path) {
             Ok(document) => document,
             Err(SecretsError::InsecurePermissions { .. }) => {
@@ -339,6 +344,8 @@ impl SecretsState {
             self.secrets_error.clear();
             return Ok(());
         }
+
+        let _store_lock = SecretsStoreLock::acquire(&self.secrets_path)?;
 
         let mut document = load_secrets_document(&self.secrets_path)?;
         let mut next = Vec::with_capacity(document.pairs.len());
@@ -401,6 +408,8 @@ impl SecretsState {
             }
             return Ok(());
         }
+
+        let _store_lock = SecretsStoreLock::acquire(&self.secrets_path)?;
 
         let document = load_secrets_document(&self.secrets_path)?;
         let pairs = document.pairs;
@@ -496,6 +505,8 @@ impl SecretsState {
             return Ok(());
         }
 
+        let _store_lock = SecretsStoreLock::acquire(&store_path)?;
+
         let doc = load_secrets_document(&store_path)?;
         let mut next = doc.pairs;
         let disabled = doc.disabled;
@@ -569,6 +580,8 @@ impl SecretsState {
             return Ok(());
         }
 
+        let _store_lock = SecretsStoreLock::acquire(&store_path)?;
+
         let doc = load_secrets_document(&store_path)?;
         let current = doc.pairs;
         let mut disabled = doc.disabled;
@@ -633,6 +646,8 @@ impl SecretsState {
                 env: Some(env.to_string()),
             });
         }
+
+        let _store_lock = SecretsStoreLock::acquire(&store_path)?;
 
         let doc = load_secrets_document(&store_path)?;
         let pairs = doc.pairs;

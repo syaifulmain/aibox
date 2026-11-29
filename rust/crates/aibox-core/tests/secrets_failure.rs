@@ -431,10 +431,19 @@ fn failed_store_write_keeps_previous_file_byte_identical() {
         .expect("read store dir")
         .map(|entry| entry.expect("store dir entry").file_name())
         .collect();
-    assert_eq!(
-        entries.len(),
-        1,
+    assert!(
+        entries
+            .iter()
+            .all(|name| !name.to_string_lossy().contains(".tmp.")),
         "no temp or partial store file may be left behind: {entries:?}"
+    );
+    let data_entries = entries
+        .iter()
+        .filter(|name| !name.to_string_lossy().ends_with(".lock"))
+        .count();
+    assert_eq!(
+        data_entries, 1,
+        "only the store file may survive a failed write: {entries:?}"
     );
     assert_dir_contains_no_needle(&store_dir, &token);
 

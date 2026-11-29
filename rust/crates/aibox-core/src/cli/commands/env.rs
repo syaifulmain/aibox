@@ -21,7 +21,8 @@ use crate::provision::lifecycle::{
     EnterExecSpec, ExecCommandSpec, PrepareEnterScriptSpec,
 };
 use crate::provision::user::build_runtime_dir_owner_snippet;
-use crate::secrets::inject::push_environment_secrets_to_container_as;
+use crate::secrets::inject::push_environment_secrets_to_container_redacting;
+use crate::secrets::zeroize_string;
 use crate::services::system_diff::{
     capture_system_state_script, diff_system_state, format_system_change_summary,
     parse_system_state,
@@ -175,7 +176,15 @@ fn push_secrets_for_env(engine: &Engine, env: &Environment) -> Result<String, St
             .secrets
             .resolve_environment_secrets(&env.name, &env.secret_names, false)?;
     let owner = env.login_user().map(|u| (u.uid, u.gid));
-    Ok(push_environment_secrets_to_container_as(&env.name, &resolved, owner)?.unwrap_or_default())
+    // Redact every known value, not only the ones pushed: `incus` may echo a
+    // secret that belongs to another environment.
+    let mut known_values = engine.secrets.all_secret_values();
+    let pushed =
+        push_environment_secrets_to_container_redacting(&env.name, &resolved, owner, &known_values);
+    for value in &mut known_values {
+        zeroize_string(value);
+    }
+    Ok(pushed?.unwrap_or_default())
 }
 
 pub fn run_list(engine: &mut Engine, io: &mut dyn CliIo, runner: &dyn CommandRunner) -> i32 {

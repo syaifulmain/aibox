@@ -13,9 +13,11 @@ use std::time::Duration;
 use crate::secrets::error::SecretsError;
 use crate::secrets::redact::redact_secrets;
 use crate::secrets::store::{is_valid_secret_name, unique_id128};
-use crate::secrets::zeroize_string;
+use crate::secrets::{zeroize_bytes, zeroize_string};
 use crate::util::paths::clean_path;
 use crate::util::shell::shell_quote;
+
+const INJECT_FAILED_MESSAGE: &str = "Failed to inject secrets into container.";
 
 /// Formats `NAME='value'\n` lines for `/bin/sh` sourcing without `export`.
 pub fn build_secret_env_file_content(secrets: &[(String, String)]) -> String {
@@ -206,6 +208,21 @@ pub fn push_environment_secrets_to_container_as(
     pairs: &[(String, String)],
     owner: Option<(u32, u32)>,
 ) -> Result<Option<String>, SecretsError> {
+    push_environment_secrets_to_container_redacting(env_name, pairs, owner, &[])
+}
+
+/// Like [`push_environment_secrets_to_container_as`], but also redacts
+/// `known_secret_values` from `incus` stderr.
+///
+/// `incus` can echo any value the caller shows it, including secrets that
+/// belong to other environments, so callers pass every known value here rather
+/// than only the ones being pushed.
+pub fn push_environment_secrets_to_container_redacting(
+    env_name: &str,
+    pairs: &[(String, String)],
+    owner: Option<(u32, u32)>,
+    known_secret_values: &[String],
+) -> Result<Option<String>, SecretsError> {
     if pairs.is_empty() {
         return Ok(None);
     }
@@ -228,7 +245,7 @@ pub fn push_environment_secrets_to_container_as(
         Err(_) => {
             let _ = fs::remove_file(&host_file);
             return Err(SecretsError::InjectFailed(
-                "Failed to inject secrets into container.".to_string(),
+                INJECT_FAILED_MESSAGE.to_string(),
             ));
         }
     };
@@ -239,22 +256,43 @@ pub fn push_environment_secrets_to_container_as(
     match output {
         Some(out) if out.status.success() => Ok(Some(remote_path)),
         Some(out) => {
-            let err_txt = String::from_utf8_lossy(&out.stderr);
-            let trimmed = err_txt.trim();
-            if trimmed.is_empty() {
-                Err(SecretsError::InjectFailed(
-                    "Failed to inject secrets into container.".to_string(),
-                ))
-            } else {
-                let secret_vals: Vec<String> = pairs.iter().map(|(_, v)| v.clone()).collect();
-                Err(SecretsError::InjectFailed(redact_secrets(
-                    trimmed,
-                    &secret_vals,
-                )))
-            }
+            let mut stderr_bytes = out.stderr;
+            let message = build_inject_failure_message(&stderr_bytes, pairs, known_secret_values);
+            zeroize_bytes(&mut stderr_bytes);
+            Err(SecretsError::InjectFailed(message))
         }
         None => Err(SecretsError::InjectFailed(
-            "Failed to inject secrets into container.".to_string(),
+            INJECT_FAILED_MESSAGE.to_string(),
         )),
     }
+}
+
+/// Redacts pushed and known secret values from `incus` stderr and zeroizes the
+/// temporary copies it clones for the redactor.
+fn build_inject_failure_message(
+    stderr: &[u8],
+    pairs: &[(String, String)],
+    known_secret_values: &[String],
+) -> String {
+    let stderr_text = String::from_utf8_lossy(stderr);
+    let trimmed = stderr_text.trim();
+    if trimmed.is_empty() {
+        return INJECT_FAILED_MESSAGE.to_string();
+    }
+
+    let mut values: Vec<String> = pairs
+        .iter()
+        .map(|(_, value)| value.clone())
+        .filter(|value| !value.is_empty())
+        .collect();
+    for value in known_secret_values.iter().filter(|value| !value.is_empty()) {
+        if !values.iter().any(|existing| existing == value) {
+            values.push(value.clone());
+        }
+    }
+    let message = redact_secrets(trimmed, &values);
+    for value in &mut values {
+        zeroize_string(value);
+    }
+    message
 }

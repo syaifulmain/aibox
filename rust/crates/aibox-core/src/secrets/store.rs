@@ -2,12 +2,13 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::env;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::Read;
-use std::os::unix::fs::PermissionsExt;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
@@ -18,6 +19,96 @@ use crate::util::json::to_json_indented;
 use crate::util::paths::{atomic_write_with_mode, clean_path, xdg_config_dir};
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Suffix of the anchor file that carries the exclusive store lock.
+const STORE_LOCK_SUFFIX: &str = ".lock";
+/// Delay between non-blocking lock attempts.
+const STORE_LOCK_RETRY: Duration = Duration::from_millis(5);
+/// Upper bound on waiting for another process to finish its read-modify-write.
+const STORE_LOCK_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Exclusive `flock` on `<store>.lock` around one read-modify-write cycle.
+///
+/// Without it, two `aibox` processes that save different secrets at the same
+/// time both read the old file and the later rename silently drops the other
+/// update. The anchor file is never unlinked (the same rule as `task.flock`):
+/// removing it would let two processes lock different inodes and lose
+/// mutual exclusion anyway.
+pub(crate) struct SecretsStoreLock {
+    file: Option<File>,
+}
+
+impl SecretsStoreLock {
+    /// Takes the lock, retrying for up to [`STORE_LOCK_TIMEOUT`] before failing.
+    pub(crate) fn acquire(file_path: &str) -> Result<Self, SecretsError> {
+        let trimmed = file_path.trim();
+        if trimmed.is_empty() {
+            return Ok(Self { file: None });
+        }
+
+        let path = Path::new(trimmed);
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        fs::create_dir_all(parent)
+            .map_err(|e| IoError::new("create secrets directory", parent, e))?;
+
+        let lock_path = PathBuf::from(format!("{trimmed}{STORE_LOCK_SUFFIX}"));
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(&lock_path)
+            .map_err(|e| IoError::new("open secrets lock", &lock_path, e))?;
+        // An existing anchor may predate the mode fix or a permissive umask.
+        let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+
+        let started = SystemTime::now();
+        loop {
+            let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+            if rc == 0 {
+                break;
+            }
+            let err = std::io::Error::last_os_error();
+            if err.kind() != std::io::ErrorKind::WouldBlock {
+                if err.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(IoError::new("lock", &lock_path, err).into());
+            }
+            let waited = SystemTime::now()
+                .duration_since(started)
+                .unwrap_or_default();
+            if waited >= STORE_LOCK_TIMEOUT {
+                return Err(IoError::new(
+                    "lock",
+                    &lock_path,
+                    std::io::Error::new(
+                        std::io::ErrorKind::WouldBlock,
+                        "another process is still writing the secrets store",
+                    ),
+                )
+                .into());
+            }
+            std::thread::sleep(STORE_LOCK_RETRY);
+        }
+
+        Ok(Self { file: Some(file) })
+    }
+}
+
+impl Drop for SecretsStoreLock {
+    fn drop(&mut self) {
+        if let Some(file) = self.file.as_ref() {
+            // Closing the descriptor also releases the lock; unlock first so a
+            // long-lived caller never keeps the inode busy by accident.
+            unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
+        }
+    }
+}
 
 pub(crate) fn unique_id128() -> String {
     let nanos = SystemTime::now()
