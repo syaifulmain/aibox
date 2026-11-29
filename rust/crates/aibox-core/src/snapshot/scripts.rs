@@ -61,7 +61,10 @@ incus snapshot create {q_name} {q_snap}\n"
     } else {
         String::new()
     };
-    if include_workspace && !snap_dir.is_empty() {
+    // `snap_dir` is only non-empty when workspace snapshots are enabled, so this
+    // guard is the single source of truth (a redundant `include_workspace &&`
+    // would make the condition equivalent under mutation).
+    if !snap_dir.is_empty() {
         let ws_snap = workspace_snapshot_snippet(workspace_path, &snap_dir, snap_name);
         if !ws_snap.is_empty() {
             let warn = format!("Warning: workspace snapshot failed for {name}/{snap_name}");
