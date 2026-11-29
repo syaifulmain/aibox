@@ -187,4 +187,95 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    struct FailingRunner;
+
+    impl CommandRunner for FailingRunner {
+        fn run(&self, program: &str, args: &[&str]) -> CommandOutput {
+            if program == "incus" && args.first() == Some(&"list") {
+                return CommandOutput {
+                    exit_code: 0,
+                    std_out: r#"[{"name":"db","type":"container","status":"Running","config":{}}]"#
+                        .to_string(),
+                    std_err: String::new(),
+                };
+            }
+            if program == "/bin/bash" && args.first() == Some(&"-c") {
+                return CommandOutput {
+                    exit_code: 1,
+                    std_out: String::new(),
+                    std_err: "systemctl: access denied".to_string(),
+                };
+            }
+            CommandOutput {
+                exit_code: 0,
+                std_out: String::new(),
+                std_err: String::new(),
+            }
+        }
+
+        fn socket_writable(&self, _path: &str) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn backup_schedule_rejects_bad_cadence_and_newlines() {
+        let dir = std::env::temp_dir().join("aibox_backup_sched_bad");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let mut engine = Engine::new(Some(&dir.to_string_lossy()), true, "/tmp");
+        let runner = SchedRunner(RefCell::new(Vec::new()));
+
+        let mut io = DummyIo::new();
+        let bad = parse_args(&["backup-schedule".into(), "db".into(), "monthly".into()]);
+        assert_eq!(run_backup_schedule(&mut engine, &bad, &mut io, &runner), 2);
+        assert!(String::from_utf8_lossy(&io.stderr).contains("Cadence must be"));
+        assert!(runner.0.borrow().is_empty());
+
+        let newline = parse_args(&[
+            "backup-schedule".into(),
+            "db".into(),
+            "daily".into(),
+            "--project".into(),
+            "/tmp/a\nb".into(),
+        ]);
+        let mut io = DummyIo::new();
+        assert_eq!(
+            run_backup_schedule(&mut engine, &newline, &mut io, &runner),
+            2
+        );
+        assert!(String::from_utf8_lossy(&io.stderr).contains("cannot contain newlines"));
+        assert!(runner.0.borrow().is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn backup_schedule_weekly_and_failed_install_report_runner_output() {
+        let dir = std::env::temp_dir().join("aibox_backup_sched_weekly");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let mut engine = Engine::new(Some(&dir.to_string_lossy()), true, "/tmp");
+        let runner = SchedRunner(RefCell::new(Vec::new()));
+
+        let mut io = DummyIo::new();
+        let weekly = parse_args(&["backup-schedule".into(), "db".into(), "weekly".into()]);
+        assert_eq!(
+            run_backup_schedule(&mut engine, &weekly, &mut io, &runner),
+            0
+        );
+        assert!(String::from_utf8_lossy(&io.stdout).contains("Enabled weekly backup schedule"));
+        assert!(runner.0.borrow()[0].contains("OnCalendar=weekly"));
+
+        let mut io = DummyIo::new();
+        assert_eq!(
+            run_backup_schedule(&mut engine, &weekly, &mut io, &FailingRunner),
+            1
+        );
+        assert!(String::from_utf8_lossy(&io.stderr).contains("systemctl: access denied"));
+        assert!(io.stdout.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

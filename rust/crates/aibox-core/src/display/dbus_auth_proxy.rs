@@ -771,4 +771,109 @@ mod tests {
             "nothing may be forwarded before BEGIN"
         );
     }
+
+    #[test]
+    fn credentials_are_forwarded_and_unix_fd_negotiation_is_answered_locally() {
+        let scratch = ScratchDir::new("creds");
+        let (bus, bus_path) = spawn_bus_capture(scratch.0.join("filter.sock"));
+        let uid_hex = uid_auth_hex(unsafe { libc::getuid() });
+
+        let (mut client, server) = UnixStream::pair().expect("stream pair");
+        let worker_uid = uid_hex.clone();
+        let worker = thread::spawn(move || handle_client(server, &bus_path, &worker_uid));
+
+        client
+            .write_all(b"\0AUTH EXTERNAL 31303030\r\nNEGOTIATE_UNIX_FD\r\nDATA\r\nBEGIN\r\npayload")
+            .expect("write auth payload");
+        client
+            .shutdown(std::net::Shutdown::Write)
+            .expect("finish client write");
+
+        let mut reply = Vec::new();
+        client.read_to_end(&mut reply).expect("read local reply");
+        worker
+            .join()
+            .expect("proxy thread")
+            .expect("client handled");
+        let upstream = bus.join().expect("bus thread");
+
+        assert_eq!(text(&reply), "ERROR \"Unix FD passing not supported\"\r\n");
+        assert_eq!(
+            text(&upstream),
+            format!("\0AUTH EXTERNAL {uid_hex}\r\nDATA\r\nBEGIN\r\npayload")
+        );
+    }
+
+    #[test]
+    fn listener_serves_parallel_clients_without_touching_a_real_bus() {
+        let scratch = ScratchDir::new("parallel");
+        let bus_path = scratch.0.join("filter.sock");
+        let listener = UnixListener::bind(&bus_path).expect("bind fake bus");
+        let received = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let bus_received = Arc::clone(&received);
+        let bus = thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut bus, _) = listener.accept().expect("accept proxy connection");
+                let mut chunk = [0u8; 1024];
+                let read = bus.read(&mut chunk).expect("read upstream");
+                bus_received
+                    .lock()
+                    .expect("lock")
+                    .push(chunk[..read].to_vec());
+            }
+        });
+
+        let listen_path = scratch.0.join("listen.sock");
+        let address = listen_path.to_string_lossy().into_owned();
+        let bus_address = bus_path.to_string_lossy().into_owned();
+        let _server = thread::spawn(move || {
+            let _ = run(&address, &bus_address);
+        });
+        // Wait for bind without opening a probe connection: every connection
+        // consumes one of the two bus accepts this test expects.
+        for _ in 0..50 {
+            if listen_path.exists() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        let mut clients = Vec::new();
+        for idx in 0..2 {
+            let mut client = UnixStream::connect(&listen_path).expect("connect proxy");
+            client
+                .write_all(format!("AUTH EXTERNAL {idx}\r\nBEGIN\r\n").as_bytes())
+                .expect("send auth");
+            clients.push(client);
+        }
+        bus.join().expect("bus thread");
+        let captured = received.lock().expect("lock").clone();
+        assert_eq!(captured.len(), 2);
+        assert!(captured
+            .iter()
+            .all(|bytes| text(bytes).contains("AUTH EXTERNAL") && text(bytes).contains("BEGIN")));
+        for client in &mut clients {
+            let _ = client.shutdown(std::net::Shutdown::Both);
+        }
+    }
+
+    #[test]
+    fn client_disconnect_is_clean_and_bad_listen_parent_is_an_error() {
+        let scratch = ScratchDir::new("disconnect");
+        let (bus, bus_path) = spawn_bus_capture(scratch.0.join("filter.sock"));
+        let (client, server) = UnixStream::pair().expect("stream pair");
+        let worker = thread::spawn(move || handle_client(server, &bus_path, "31303030"));
+        drop(client);
+        worker.join().expect("proxy thread").expect("clean EOF");
+        assert!(bus.join().expect("bus thread").is_empty());
+
+        let blocker = scratch.0.join("not-a-directory");
+        std::fs::write(&blocker, b"x").expect("write blocker");
+        let listen = blocker.join("proxy.sock");
+        assert_eq!(
+            run(&listen.to_string_lossy(), "/tmp/fake-bus.sock"),
+            1,
+            "a regular file cannot be a socket parent"
+        );
+    }
 }

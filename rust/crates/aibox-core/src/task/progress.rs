@@ -925,4 +925,150 @@ mod tests {
         assert_eq!(state.task_progress, 50);
         assert_eq!(state.task_stage, "Preparing — étape");
     }
+
+    #[test]
+    fn progress_verbs_map_to_staged_percentages_only_when_an_env_is_pending() {
+        let mut state = TaskProgressState {
+            task_progress: 5,
+            pending_env_name: "box".to_string(),
+            ..Default::default()
+        };
+        parse_process_output_chunk(&mut state, b"Retrieving image: 50%\n", &[]);
+        assert_eq!(state.task_progress, 37, "10 + 50*55/100");
+        parse_process_output_chunk(&mut state, b"Unpacking: 40%\n", &[]);
+        assert_eq!(state.task_progress, 71, "65 + 40*15/100");
+
+        let mut standalone = TaskProgressState::default();
+        parse_process_output_chunk(&mut standalone, b"Retrieving image: 30%\n", &[]);
+        assert_eq!(standalone.task_progress, 30);
+        parse_process_output_chunk(&mut standalone, b"Unpacking: 90%\n", &[]);
+        assert_eq!(
+            standalone.task_progress, 90,
+            "no env means a plain high-water mark"
+        );
+
+        let delta =
+            parse_process_output_chunk(&mut standalone, b"   \n\r@@EXIT:0\n@@EXIT:7\n", &[]);
+        assert!(!delta.progress_changed);
+        assert_eq!(standalone.last_exit_code, 7, "last marker wins");
+        assert_eq!(standalone.task_log, "Unpacking: 90%");
+    }
+
+    #[test]
+    fn oversized_line_buffer_is_flushed_instead_of_growing_without_bound() {
+        let mut state = TaskProgressState::default();
+        let payload = vec![b'x'; MAX_LINE_BUFFER_BYTES + 8];
+        let delta = feed_process_output_streaming(&mut state, &payload, &[]);
+        assert!(delta.progress_changed);
+        assert!(state.line_buffer.is_empty());
+        assert_eq!(state.task_log.len(), MAX_LINE_BUFFER_BYTES + 8);
+        assert!(!flush_process_output_streaming(&mut state, &[]).progress_changed);
+    }
+
+    #[test]
+    fn redacted_log_tail_replaces_the_file_and_keeps_only_the_tail() {
+        let dir = temp_dir("redact-tail");
+        let log = dir.join("task.log");
+        let secret = "AIBOX_CANARY_REDACT";
+        let body = format!("before {secret}\n{}", "z".repeat(8 * 1024));
+        fs::write(&log, body.as_bytes()).expect("write log");
+
+        let tail = redact_log_file_streaming_and_read_tail(&log, &[secret.to_string()], 64);
+        assert_eq!(tail.len(), 64);
+        assert!(!text_contains(&tail, secret));
+        let replaced = fs::read(&log).expect("read redacted log");
+        assert!(!text_contains(&replaced, secret));
+        assert_eq!(
+            replaced.len(),
+            body.len() - secret.len() + "[REDACTED]".len()
+        );
+
+        let unchanged = fs::read(&log).expect("read unchanged log");
+        let tail = redact_log_file_streaming_and_read_tail(&log, &[], 32);
+        assert_eq!(tail.len(), 32);
+        assert_eq!(fs::read(&log).expect("log intact"), unchanged);
+        assert!(read_log_tail(&dir.join("missing.log"), 10).is_empty());
+        assert!(read_log_tail(&log, 0).is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn text_contains(bytes: &[u8], needle: &str) -> bool {
+        String::from_utf8_lossy(bytes).contains(needle)
+    }
+
+    #[test]
+    fn truncated_log_restarts_offset_and_meta_overrides_descriptions() {
+        let dir = temp_dir("truncated");
+        let log = task_log_path(&dir);
+        fs::write(&log, b"short\n").expect("write short log");
+        fs::write(
+            dir.join("task.meta"),
+            r#"{"description":"Real description","envName":"meta-env","targetEnvName":"target-env","startedAt":"bad-time","reason":"because"}"#,
+        )
+        .expect("write meta");
+
+        let state = TaskProgressState {
+            task_progress: 10,
+            pending_env_name: "stale".to_string(),
+            ..Default::default()
+        };
+        let outcome = evaluate_check_background_task(&dir, 9999, state, &[], 5);
+        assert!(outcome.finished);
+        assert_eq!(outcome.log_offset, 6);
+        assert_eq!(
+            outcome.finished_env, "stale",
+            "the pending name comes from progress state"
+        );
+        assert_eq!(outcome.exit_code, 1);
+        let history: serde_json::Value =
+            serde_json::from_str(&outcome.history_json).expect("history JSON");
+        assert_eq!(history[0]["description"], "Real description");
+        assert_eq!(history[0]["envName"], "target-env");
+        assert_eq!(history[0]["reason"], "because");
+        let result = crate::task::files::read_task_result(&dir).expect("result.json");
+        assert_eq!(result.exit_code, 1);
+        assert_eq!(
+            result.duration_ms, 0,
+            "an invalid start time yields zero duration"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cancellation_without_a_live_lock_records_a_cancelled_result() {
+        let dir = temp_dir("cancel");
+        let log = task_log_path(&dir);
+        fs::write(&log, b"secret=AIBOX_CANARY_CANCEL\n@@STAGE:60:Working\n").expect("write log");
+        fs::write(
+            dir.join("task.meta"),
+            r#"{"description":"Meta task","envName":"stale","targetEnvName":"real-env","reason":"user"}"#,
+        )
+        .expect("write meta");
+
+        let history_json = cancel_running_task(
+            &dir,
+            "fallback stage",
+            "fallback-env",
+            &["AIBOX_CANARY_CANCEL".to_string()],
+            5,
+        );
+        let history: serde_json::Value = serde_json::from_str(&history_json).expect("history JSON");
+        assert_eq!(history[0]["status"], "cancelled");
+        assert_eq!(history[0]["exitCode"], 130);
+        assert_eq!(history[0]["description"], "Meta task");
+        assert_eq!(history[0]["envName"], "real-env");
+        assert!(!history_json.contains("AIBOX_CANARY_CANCEL"));
+        assert!(!fs::read(&log)
+            .expect("redacted log")
+            .windows(19)
+            .any(|w| w == b"AIBOX_CANARY_CANCEL"));
+        let result = crate::task::files::read_task_result(&dir).expect("result.json");
+        assert_eq!(result.status, "cancelled");
+        assert_eq!(result.last_stage, "fallback stage");
+        assert!(!dir.join("task.pid").exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

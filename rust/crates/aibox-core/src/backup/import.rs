@@ -331,4 +331,239 @@ mod tests {
             vec!["../escape".to_string(), "/abs".to_string()]
         );
     }
+
+    struct Scratch(std::path::PathBuf);
+
+    impl Scratch {
+        fn new(tag: &str) -> Self {
+            static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let path = std::env::temp_dir()
+                .join(format!("aibox-import-{tag}-{}-{seq}", std::process::id()));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).expect("create scratch dir");
+            Self(path)
+        }
+
+        fn file(&self, name: &str) -> String {
+            self.0.join(name).to_string_lossy().into_owned()
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn manifest(archive: &str, sha: &str, size: u64) -> serde_json::Value {
+        serde_json::json!({
+            "version": MANIFEST_VERSION,
+            "envName": "box",
+            "createdAt": "2026-11-29T00:00:00Z",
+            "compression": "gzip",
+            "archiveFile": archive,
+            "archiveSha256": sha,
+            "archiveSizeBytes": size,
+        })
+    }
+
+    fn write_manifest(archive: &str, value: &serde_json::Value) {
+        fs::write(
+            manifest_path_for(archive),
+            serde_json::to_string(value).expect("serialize manifest"),
+        )
+        .expect("write manifest");
+    }
+
+    #[test]
+    fn legacy_header_validation_accepts_gzip_and_zstd_and_rejects_truncation() {
+        let scratch = Scratch::new("magic");
+        let gzip = scratch.file("archive.tar.gz");
+        fs::write(&gzip, [0x1f, 0x8b, 0x08, 0x00]).expect("write gzip");
+        assert!(
+            !verify_backup_archive(&gzip, "")
+                .expect("gzip header")
+                .manifest_present
+        );
+
+        let zstd = scratch.file("archive.tar.zst");
+        fs::write(&zstd, [0x28, 0xb5, 0x2f, 0xfd]).expect("write zstd");
+        assert!(verify_backup_archive(&zstd, "").is_ok());
+
+        let empty = scratch.file("empty.tar.gz");
+        fs::write(&empty, b"").expect("write empty");
+        assert!(matches!(
+            verify_backup_archive(&empty, ""),
+            Err(BackupError::ArchiveCorrupt { .. })
+        ));
+
+        let short_gzip = scratch.file("short.tar.gz");
+        fs::write(&short_gzip, [0x1f]).expect("write short gzip");
+        let short_zstd = scratch.file("short.tar.zst");
+        fs::write(&short_zstd, [0x28, 0xb5]).expect("write short zstd");
+        let wrong = scratch.file("wrong.tar.gz");
+        fs::write(&wrong, b"plain-text").expect("write wrong magic");
+        for path in [&short_gzip, &short_zstd, &wrong] {
+            assert!(
+                matches!(
+                    verify_backup_archive(path, ""),
+                    Err(BackupError::ArchiveCorrupt { .. })
+                ),
+                "{path} must be rejected"
+            );
+        }
+        assert!(matches!(
+            verify_backup_archive("   ", ""),
+            Err(BackupError::NotFound(_))
+        ));
+        assert!(matches!(
+            verify_backup_archive(&scratch.file("missing.tar.gz"), ""),
+            Err(BackupError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn manifest_verification_checks_both_archives_and_reports_mismatches() {
+        let scratch = Scratch::new("manifest");
+        let archive = scratch.file("archive.tar.gz");
+        let workspace = scratch.file("workspace.tar.gz");
+        let payload = b"archive-bytes";
+        let ws_payload = b"workspace-bytes";
+        fs::write(&archive, payload).expect("write archive");
+        fs::write(&workspace, ws_payload).expect("write workspace");
+
+        let sha = sha256_file(std::path::Path::new(&archive)).expect("archive digest");
+        let ws_sha = sha256_file(std::path::Path::new(&workspace)).expect("workspace digest");
+        let mut doc = manifest(&archive, &sha, payload.len() as u64);
+        doc["workspaceArchiveFile"] = serde_json::json!("workspace.tar.gz");
+        doc["workspaceArchiveSha256"] = serde_json::json!(ws_sha);
+        doc["workspaceArchiveSizeBytes"] = serde_json::json!(ws_payload.len());
+        write_manifest(&archive, &doc);
+
+        let verified = verify_backup_archive(&archive, &workspace).expect("verified archives");
+        assert!(verified.manifest_present);
+        assert_eq!(verified.archive_sha256, sha);
+        assert_eq!(verified.workspace_sha256.as_deref(), Some(ws_sha.as_str()));
+
+        doc["archiveSizeBytes"] = serde_json::json!(payload.len() + 1);
+        write_manifest(&archive, &doc);
+        assert!(matches!(
+            verify_backup_archive(&archive, &workspace),
+            Err(BackupError::SizeMismatch { .. })
+        ));
+
+        doc["archiveSizeBytes"] = serde_json::json!(payload.len());
+        doc["archiveSha256"] = serde_json::json!("0".repeat(64));
+        write_manifest(&archive, &doc);
+        assert!(matches!(
+            verify_backup_archive(&archive, &workspace),
+            Err(BackupError::ChecksumMismatch { .. })
+        ));
+
+        doc["archiveSha256"] = serde_json::json!(sha.to_uppercase());
+        doc["workspaceArchiveSizeBytes"] = serde_json::json!(ws_payload.len() + 1);
+        write_manifest(&archive, &doc);
+        assert!(matches!(
+            verify_backup_archive(&archive, &workspace),
+            Err(BackupError::SizeMismatch { .. })
+        ));
+        // The manifest fields are absent: the workspace archive falls back to header checks.
+        fs::write(&workspace, [0x1f, 0x8b, 0x08, 0x00]).expect("write valid gzip workspace");
+        let legacy_doc = manifest(&archive, &sha, payload.len() as u64);
+        write_manifest(&archive, &legacy_doc);
+        let verified =
+            verify_backup_archive(&archive, &workspace).expect("legacy workspace header");
+        assert!(verified.workspace_sha256.is_none());
+        assert!(matches!(
+            verify_backup_archive(&archive, &scratch.file("missing-ws.tar.gz")),
+            Err(BackupError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn corrupt_manifests_fail_without_panicking() {
+        let scratch = Scratch::new("badmanifest");
+        let archive = scratch.file("archive.tar.gz");
+        fs::write(&archive, b"payload").expect("write archive");
+        let sidecar = manifest_path_for(&archive);
+
+        for raw in [b"not-json".as_slice(), b"[]".as_slice(), b"{}".as_slice()] {
+            fs::write(&sidecar, raw).expect("write corrupt manifest");
+            assert!(matches!(
+                read_backup_manifest(&archive),
+                Err(BackupError::ManifestCorrupt { .. })
+            ));
+        }
+        fs::write(&sidecar, [0xff, 0xfe, 0x00]).expect("write invalid UTF-8");
+        assert!(read_backup_manifest(&archive).is_err());
+
+        let mut doc = manifest(&archive, &"0".repeat(64), 7);
+        doc["version"] = serde_json::json!(0);
+        fs::write(&sidecar, serde_json::to_string(&doc).expect("serialize")).expect("write");
+        assert!(matches!(
+            read_backup_manifest(&archive),
+            Err(BackupError::ManifestCorrupt { .. })
+        ));
+
+        for bad_sha in ["xyz", &"g".repeat(64)] {
+            doc["version"] = serde_json::json!(MANIFEST_VERSION);
+            doc["archiveSha256"] = serde_json::json!(bad_sha);
+            fs::write(&sidecar, serde_json::to_string(&doc).expect("serialize")).expect("write");
+            assert!(matches!(
+                read_backup_manifest(&archive),
+                Err(BackupError::ManifestCorrupt { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn import_validation_and_deletion_cover_every_guard() {
+        let scratch = Scratch::new("delete");
+        let archive = scratch.file("archive.tar.gz");
+        let workspace = scratch.file("workspace.tar.gz");
+        fs::write(&archive, b"payload").expect("write archive");
+        fs::write(&workspace, b"payload").expect("write workspace");
+        write_manifest(&archive, &manifest(&archive, &"0".repeat(64), 7));
+
+        assert_eq!(
+            validate_import_request(true, "box", false, &archive, "", false).unwrap_err(),
+            "Another operation is already running."
+        );
+        assert_eq!(
+            validate_import_request(false, "!!!", false, &archive, "", false).unwrap_err(),
+            "New environment name is invalid."
+        );
+        assert_eq!(
+            validate_import_request(false, "box", true, &archive, "", false).unwrap_err(),
+            "Environment 'box' already exists."
+        );
+        assert_eq!(
+            validate_import_request(false, "box", false, "  ", "", false).unwrap_err(),
+            "Backup archive path is required."
+        );
+        assert!(
+            validate_import_request(false, "box", false, &scratch.file("missing"), "", false)
+                .unwrap_err()
+                .starts_with("Backup archive not found:")
+        );
+
+        let (name, clean, clean_ws) = validate_import_request(
+            false,
+            "  box  ",
+            false,
+            &format!("  {archive}  "),
+            "  ",
+            true,
+        )
+        .expect("demo mode skips path existence");
+        assert_eq!(name, "box");
+        assert_eq!(clean, archive);
+        assert_eq!(clean_ws, "");
+
+        delete_backup_files(&archive, &workspace);
+        assert!(!Path::new(&archive).exists());
+        assert!(!Path::new(&workspace).exists());
+        assert!(!manifest_path_for(&archive).exists());
+    }
 }

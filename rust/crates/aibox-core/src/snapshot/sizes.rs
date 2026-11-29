@@ -468,4 +468,171 @@ qgroupid         rfer         excl
         assert!(cache.workspace.contains_key("keep-env"));
         assert!(!cache.workspace.contains_key("dead-env"));
     }
+
+    #[test]
+    fn snapshot_json_ignores_empty_names_non_objects_and_bad_sizes() {
+        assert!(parse_snapshot_sizes_json(b"  \n\t ").is_empty());
+        assert!(parse_snapshot_sizes_json(b"{}").is_empty());
+        assert!(parse_snapshot_sizes_json(b"not json").is_empty());
+
+        let json = br#"[
+            null, 42, "text", [], {},
+            {"name":"","size":1234},
+            {"name":"no-size"},
+            {"name":"string-size","size":"1234"},
+            {"name":"negative","size":-5},
+            {"name":"zero","size":0},
+            {"name":"huge","size":9223372036854775807},
+            {"name":"valid","size":1048576}
+        ]"#;
+        let sizes = parse_snapshot_sizes_json(json);
+        assert_eq!(
+            sizes.len(),
+            2,
+            "only strictly positive integer sizes are kept"
+        );
+        assert!(sizes.get("huge").is_some_and(|s| s.ends_with("GiB")));
+        assert_eq!(sizes.get("valid").map(String::as_str), Some("1 MiB"));
+    }
+
+    #[test]
+    fn du_output_rejects_malformed_lines_and_keeps_last_duplicate() {
+        let du = "\
+no-tab
+\t123/path
+abc\t/path
+-7\t/path
+0\t
+1048576\t/tmp/ws/.snapshots/box/first
+2048\t/tmp/ws/.snapshots/box/first
+4096\t/tmp/ws/.snapshots/box/second\n";
+        let sizes = parse_du_bytes_output(du);
+        assert_eq!(sizes.len(), 2);
+        assert_eq!(sizes.get("first").map(String::as_str), Some("2 KiB"));
+        assert_eq!(sizes.get("second").map(String::as_str), Some("4 KiB"));
+    }
+
+    #[test]
+    fn qgroup_parsing_skips_headers_bad_rows_and_negative_values() {
+        let out = "\
+qgroupid rfer excl
+Qgroupid rfer excl
+---------------- ----
+0/1 not-a-number 10
+0/2 -1 10
+0/3 10
+       0/4 52428800 12
+";
+        assert_eq!(parse_btrfs_qgroup_bytes(out), Some(52_428_800));
+        assert_eq!(parse_btrfs_qgroup_bytes("1/2 -5 0\n"), None);
+        assert_eq!(parse_btrfs_qgroup_bytes("no-slash 100 0\n"), None);
+    }
+
+    #[test]
+    fn cache_insert_is_idempotent_and_apply_merges_typed_environments() {
+        let mut cache = SnapshotSizeCache::default();
+        assert!(!cache.insert_incus("box", BTreeMap::new()));
+        assert!(!cache.insert_workspace("box", BTreeMap::new()));
+
+        let mut incus_sizes = BTreeMap::new();
+        incus_sizes.insert("snap-a".to_string(), "1 MiB".to_string());
+        assert!(cache.insert_incus("box", incus_sizes.clone()));
+        assert!(!cache.insert_incus("box", incus_sizes));
+        assert!(cache
+            .missing_incus_snapshots("box", &["snap-a".to_string()])
+            .is_empty());
+        assert_eq!(
+            cache.missing_incus_snapshots("box", &["snap-b".to_string()]),
+            vec!["snap-b".to_string()]
+        );
+
+        let mut ws_sizes = BTreeMap::new();
+        ws_sizes.insert("ws-a".to_string(), "2 MiB".to_string());
+        assert!(cache.insert_workspace("box", ws_sizes));
+
+        let mut envs = crate::incus::list::parse(
+            br#"[{"name":"box","status":"Running","type":"container","snapshots":["old"]}]"#,
+            "",
+            &mut crate::incus::list::CounterState::default(),
+            0,
+            crate::incus::list::ParseDefaults::default(),
+            false,
+        );
+        let env = &mut envs[0];
+        assert!(cache.apply_to_environment(env));
+        assert!(!cache.apply_to_environment(env));
+        assert_eq!(
+            env.snapshot_sizes.get("snap-a").map(String::as_str),
+            Some("1 MiB")
+        );
+        assert_eq!(
+            env.workspace_snapshot_sizes.get("ws-a").map(String::as_str),
+            Some("2 MiB")
+        );
+
+        let mut unknown = crate::incus::list::parse(
+            br#"[{"name":"other","status":"Stopped","type":"container"}]"#,
+            "",
+            &mut crate::incus::list::CounterState::default(),
+            0,
+            crate::incus::list::ParseDefaults::default(),
+            false,
+        );
+        assert!(!cache.apply_to_environment(&mut unknown[0]));
+    }
+
+    #[test]
+    fn applying_json_cache_ignores_non_objects_and_empty_maps() {
+        let mut envs = vec![
+            serde_json::json!("not-an-object"),
+            serde_json::json!({"name":"box"}),
+            serde_json::json!({"snapshotSizes":{"old":"1 KiB"}}),
+        ];
+        let mut incus = BTreeMap::new();
+        let mut valid = BTreeMap::new();
+        valid.insert("new".to_string(), "2 MiB".to_string());
+        incus.insert("box".to_string(), valid);
+        incus.insert("other".to_string(), BTreeMap::new());
+        let mut ws = BTreeMap::new();
+        ws.insert("box".to_string(), BTreeMap::new());
+
+        assert!(apply_cached_snapshot_sizes(&mut envs, &incus, &ws));
+        assert_eq!(envs[0], serde_json::json!("not-an-object"));
+        assert_eq!(envs[1]["snapshotSizes"]["new"], "2 MiB");
+        assert!(envs[1].get("workspaceSnapshotSizes").is_none());
+        assert!(envs[2].get("snapshotSizes").is_some());
+
+        let empty = BTreeMap::new();
+        assert!(!apply_cached_snapshot_sizes(&mut envs, &empty, &empty));
+    }
+
+    #[test]
+    fn size_map_merge_prefers_cached_values_and_tolerates_broken_json() {
+        let mut existing = BTreeMap::new();
+        existing.insert("shared".to_string(), "old".to_string());
+        existing.insert("only-existing".to_string(), "1 KiB".to_string());
+        let mut cached = BTreeMap::new();
+        cached.insert("shared".to_string(), "new".to_string());
+        cached.insert("only-cached".to_string(), "2 KiB".to_string());
+
+        let merged = merge_snapshot_size_map(&existing, &cached);
+        assert_eq!(merged["shared"], "new");
+        assert_eq!(merged["only-existing"], "1 KiB");
+        assert_eq!(merged["only-cached"], "2 KiB");
+
+        let text = merge_snapshot_size_map_json(
+            &serde_json::to_string(&existing).expect("serialize"),
+            &serde_json::to_string(&cached).expect("serialize"),
+        );
+        let value: serde_json::Value = serde_json::from_str(&text).expect("valid merged JSON");
+        assert_eq!(value["shared"], "new");
+        assert_eq!(merge_snapshot_size_map_json("bad", "also bad"), "{}");
+    }
+
+    #[test]
+    fn workspace_size_computation_short_circuits_on_empty_inputs() {
+        assert!(compute_workspace_snapshot_sizes("", &["snap".to_string()]).is_empty());
+        assert!(compute_workspace_snapshot_sizes("/tmp", &[]).is_empty());
+        assert!(fetch_incus_snapshot_sizes("  ").is_empty());
+    }
 }

@@ -300,7 +300,7 @@ fn write_manifest(path: &Path, name: &str, autostart: bool, extra_network: &str)
     fs::write(path, body).expect("write manifest");
 }
 
-fn run_cli(fake: &FakeIncus, runner: &FakeRunner<'_>, io: &mut CaptureIo, argv: &[&str]) -> i32 {
+fn run_cli(fake: &FakeIncus, runner: &dyn CommandRunner, io: &mut CaptureIo, argv: &[&str]) -> i32 {
     execute_with(&parse_args(&svec(argv)), io, runner, &cwd(fake))
 }
 
@@ -1312,4 +1312,527 @@ fn completions_and_help_cover_every_documented_option() {
     assert!(bad_flag_io
         .stderr_str()
         .contains("--dry-run is only supported for 'up'"));
+}
+
+// ---------------------------------------------------------------------------
+// Session 27: env/snapshot/backup-schedule dispatch edges
+// ---------------------------------------------------------------------------
+
+#[test]
+fn start_stop_and_list_cover_idle_missing_and_busy_paths() {
+    let fake = FakeIncus::new();
+    let _env = EnvGuard::isolate(&fake);
+    let _system = project_config(&fake);
+    seed_default_environment(&fake, "dev", false);
+    let runner = FakeRunner::new(&fake);
+
+    let mut start_io = CaptureIo::new();
+    assert_eq!(run_cli(&fake, &runner, &mut start_io, &["start", "dev"]), 0);
+    assert_eq!(fake.instance_status("dev").as_deref(), Some("RUNNING"));
+
+    let mut again_io = CaptureIo::new();
+    assert_eq!(run_cli(&fake, &runner, &mut again_io, &["start", "dev"]), 0);
+    assert!(again_io.stdout_str().contains("already running"));
+
+    let mut stop_io = CaptureIo::new();
+    assert_eq!(run_cli(&fake, &runner, &mut stop_io, &["stop", "dev"]), 0);
+    assert_eq!(fake.instance_status("dev").as_deref(), Some("STOPPED"));
+    let mut stopped_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(&fake, &runner, &mut stopped_io, &["stop", "dev"]),
+        0
+    );
+    assert!(stopped_io.stdout_str().contains("already stopped"));
+
+    let mut list_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(&fake, &runner, &mut list_io, &["list", "--json"]),
+        0
+    );
+    let rows: serde_json::Value =
+        serde_json::from_str(&list_io.stdout_str()).expect("valid list JSON");
+    assert!(rows
+        .as_array()
+        .is_some_and(|arr| arr.iter().any(|row| row["name"] == "dev")));
+
+    let mut missing_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(&fake, &runner, &mut missing_io, &["start", "missing"]),
+        4
+    );
+    assert!(missing_io.stderr_str().contains("was not found"));
+
+    let task_pid = Path::new(&cwd(&fake)).join("aibox/state/task.pid");
+    fs::write(&task_pid, format!("{}\n", std::process::id())).expect("write task lock");
+    let mut busy_io = CaptureIo::new();
+    assert_eq!(run_cli(&fake, &runner, &mut busy_io, &["start", "dev"]), 3);
+    assert!(busy_io.stderr_str().contains("background task"));
+    let mut busy_stop_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(&fake, &runner, &mut busy_stop_io, &["stop", "dev"]),
+        3
+    );
+    assert!(busy_stop_io.stderr_str().contains("background task"));
+    fs::remove_file(&task_pid).expect("remove task lock");
+}
+
+#[test]
+fn snapshots_and_restore_report_missing_names_and_scopes() {
+    let fake = FakeIncus::new();
+    let _env = EnvGuard::isolate(&fake);
+    let _system = project_config(&fake);
+    seed_environment(
+        &fake,
+        "dev",
+        false,
+        &fake.workspace_base().join("dev"),
+        &[("user.aibox.wssnap", "false")],
+    );
+    let runner = FakeRunner::new(&fake);
+
+    let mut empty_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(&fake, &runner, &mut empty_io, &["snapshots", "dev"]),
+        0
+    );
+    assert!(empty_io.stdout_str().contains("No snapshots for 'dev'."));
+
+    let mut missing_env_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(&fake, &runner, &mut missing_env_io, &["snapshots", "nope"]),
+        4
+    );
+
+    let mut ws_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(
+            &fake,
+            &runner,
+            &mut ws_io,
+            &["restore", "dev", "nope", "--workspace-only"]
+        ),
+        1
+    );
+    assert!(ws_io
+        .stderr_str()
+        .contains("Workspace snapshot 'nope' was not found"));
+
+    let mut both_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(&fake, &runner, &mut both_io, &["restore", "dev", "nope"]),
+        1
+    );
+    assert!(both_io
+        .stderr_str()
+        .contains("Snapshot 'nope' was not found."));
+
+    let mut no_stdin_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(
+            &fake,
+            &runner,
+            &mut no_stdin_io,
+            &["snapshot", "dev", "snap-a"]
+        ),
+        0
+    );
+    let mut abort_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(&fake, &runner, &mut abort_io, &["restore", "dev", "snap-a"]),
+        1
+    );
+    assert!(abort_io.stderr_str().contains("Aborted."));
+
+    let mut diff_missing_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(&fake, &runner, &mut diff_missing_io, &["diff", "dev"]),
+        1
+    );
+    assert!(diff_missing_io
+        .stderr_str()
+        .contains("No workspace snapshots found"));
+
+    let mut diff_unsafe_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(
+            &fake,
+            &runner,
+            &mut diff_unsafe_io,
+            &["diff", "dev", "../escape"]
+        ),
+        1
+    );
+    assert!(diff_unsafe_io.stderr_str().contains("not found"));
+}
+
+/// Answers Incus size queries and `du` while delegating every other command to
+/// the fake host, so size rendering is exercised without a real daemon.
+struct SnapshotSizeRunner<'a> {
+    inner: FakeRunner<'a>,
+}
+
+impl CommandRunner for SnapshotSizeRunner<'_> {
+    fn run(&self, program: &str, args: &[&str]) -> CommandOutput {
+        if program == "incus" && args.first() == Some(&"query") {
+            return ok_output(
+                r#"[{"name":"snap-a","size":1048576},{"name":"both","size":2097152}]"#,
+            );
+        }
+        if program == "du" {
+            return ok_output(
+                "1048576\t/path/.snapshots/dev/snap-a\n\
+                 2097152\t/path/.snapshots/dev/both\n\
+                 2048\t/path/.snapshots/dev/ws-orphan\n",
+            );
+        }
+        self.inner.run(program, args)
+    }
+
+    fn socket_writable(&self, path: &str) -> bool {
+        self.inner.socket_writable(path)
+    }
+}
+
+#[test]
+fn snapshots_render_system_and_workspace_sizes_and_orphans() {
+    let fake = FakeIncus::new();
+    let _env = EnvGuard::isolate(&fake);
+    let _system = project_config(&fake);
+    let workspace = fake.workspace_base().join("dev");
+    seed_default_environment(&fake, "dev", false);
+    let snap_parent = fake.workspace_base().join(".snapshots/dev");
+    for name in ["both", "ws-orphan"] {
+        fs::create_dir_all(snap_parent.join(name)).expect("create workspace snapshot");
+    }
+    let runner = SnapshotSizeRunner {
+        inner: FakeRunner::new(&fake),
+    };
+
+    for name in ["snap-a", "both"] {
+        let mut io = CaptureIo::new();
+        assert_eq!(
+            run_cli(&fake, &runner, &mut io, &["snapshot", "dev", name]),
+            0
+        );
+    }
+
+    let mut list_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(&fake, &runner, &mut list_io, &["snapshots", "dev"]),
+        0
+    );
+    let text = list_io.stdout_str();
+    assert!(text.contains("NAME"), "{text}");
+    assert!(text.contains("both"), "{text}");
+    assert!(text.contains("workspace-only"), "{text}");
+    assert!(text.contains("1 MiB"), "{text}");
+
+    let mut json_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(
+            &fake,
+            &runner,
+            &mut json_io,
+            &["snapshots", "dev", "--json"]
+        ),
+        0
+    );
+    let rows: serde_json::Value =
+        serde_json::from_str(&json_io.stdout_str()).expect("valid snapshots JSON");
+    let orphan = rows
+        .as_array()
+        .expect("array")
+        .iter()
+        .find(|row| row["name"] == "ws-orphan")
+        .expect("orphan row");
+    assert_eq!(orphan["isOrphanWorkspace"], true);
+    assert_eq!(orphan["systemSize"], "");
+    assert_eq!(orphan["workspaceSize"], "2 KiB");
+    let both = rows
+        .as_array()
+        .expect("array")
+        .iter()
+        .find(|row| row["name"] == "both")
+        .expect("both row");
+    assert_eq!(both["hasSystem"], true);
+    assert_eq!(both["workspaceSize"], "2 MiB");
+    let _ = workspace;
+}
+
+#[test]
+fn exec_summary_reports_state_or_a_probe_warning() {
+    let fake = FakeIncus::new();
+    let _env = EnvGuard::isolate(&fake);
+    let _system = project_config(&fake);
+    seed_default_environment(&fake, "dev", true);
+    let probe_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let calls = std::sync::Arc::clone(&probe_calls);
+    let runner = FakeRunner::new(&fake).with_bash_hook(move |script| {
+        if script.contains("__PKGS__") {
+            let call = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let packages = if call == 0 {
+                "curl 8.0"
+            } else {
+                "curl 8.0\nvim 9.1"
+            };
+            Some(ok_output(&format!(
+                "__PKGS__\n{packages}\n__SVCS__\n__PORTS__\n"
+            )))
+        } else {
+            None
+        }
+    });
+    let mut io = CaptureIo::new();
+    assert_eq!(
+        run_cli(
+            &fake,
+            &runner,
+            &mut io,
+            &["exec", "--summary", "dev", "--", "true"]
+        ),
+        0
+    );
+    assert!(io.stderr_str().contains("=== System Changes (dev) ==="));
+    assert!(io.stderr_str().contains("+ Packages: vim 9.1"));
+
+    let failing_runner = FakeRunner::new(&fake).with_bash_hook(|script| {
+        if script.contains("__PKGS__") {
+            Some(CommandOutput {
+                exit_code: 1,
+                std_out: String::new(),
+                std_err: String::new(),
+            })
+        } else {
+            None
+        }
+    });
+    let mut warn_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(
+            &fake,
+            &failing_runner,
+            &mut warn_io,
+            &["exec", "--summary", "dev", "--", "true"]
+        ),
+        0
+    );
+    assert!(warn_io
+        .stderr_str()
+        .contains("Could not capture pre-execution system state"));
+}
+
+#[test]
+fn enter_uses_a_recorded_session_when_recording_is_enabled() {
+    let fake = FakeIncus::new();
+    let _env = EnvGuard::isolate(&fake);
+    let _system = project_config(&fake);
+    seed_environment(
+        &fake,
+        "dev",
+        true,
+        &fake.workspace_base().join("dev"),
+        &[("user.aibox.record", "true")],
+    );
+    let runner = FakeRunner::new(&fake);
+    let mut io = CaptureIo::new();
+    assert_eq!(run_cli(&fake, &runner, &mut io, &["enter", "dev"]), 0);
+    assert!(io.exec_calls.is_empty());
+    assert_eq!(io.forwarded.len(), 1);
+    assert_eq!(io.forwarded[0].0, "script");
+    assert!(io.forwarded[0]
+        .1
+        .iter()
+        .any(|arg| arg == "--log-out" || arg.contains("timing")));
+    assert!(io.forwarded[0].1.iter().any(|arg| arg.contains("incus")));
+}
+
+#[test]
+fn exec_reports_a_busy_task_before_forwarding() {
+    let fake = FakeIncus::new();
+    let _env = EnvGuard::isolate(&fake);
+    let _system = project_config(&fake);
+    seed_default_environment(&fake, "dev", true);
+    let runner = FakeRunner::new(&fake);
+    let task_pid = Path::new(&cwd(&fake)).join("aibox/state/task.pid");
+    fs::write(&task_pid, format!("{}\n", std::process::id())).expect("write task lock");
+
+    let mut io = CaptureIo::new();
+    assert_eq!(
+        run_cli(&fake, &runner, &mut io, &["exec", "dev", "--", "true"]),
+        3
+    );
+    assert!(io.forwarded.is_empty());
+    assert!(io.stderr_str().contains("background task"));
+    fs::remove_file(&task_pid).expect("remove task lock");
+}
+
+/// Returns canned rsync itemize output so workspace diffs can be exercised
+/// without depending on the host's rsync version or file timestamps.
+struct DiffRunner<'a> {
+    inner: FakeRunner<'a>,
+    exit_code: i32,
+    stderr: String,
+}
+
+impl CommandRunner for DiffRunner<'_> {
+    fn run(&self, program: &str, args: &[&str]) -> CommandOutput {
+        if program == "rsync" {
+            return CommandOutput {
+                exit_code: self.exit_code,
+                std_out: "\
+                    .d..t...... 40 ./\n\
+                    *deleting   0 gone.txt\n\
+                    >f+++++++++ 128 added.txt\n\
+                    >f.s....... 42 changed.txt\n"
+                    .to_string(),
+                std_err: self.stderr.clone(),
+            };
+        }
+        self.inner.run(program, args)
+    }
+
+    fn socket_writable(&self, path: &str) -> bool {
+        self.inner.socket_writable(path)
+    }
+}
+
+#[test]
+fn diff_renders_json_and_text_and_reports_rsync_failures() {
+    let fake = FakeIncus::new();
+    let _env = EnvGuard::isolate(&fake);
+    let _system = project_config(&fake);
+    let workspace = fake.workspace_base().join("dev");
+    let snap_dir = fake.workspace_base().join(".snapshots/dev/snap-a");
+    fs::create_dir_all(&snap_dir).expect("create workspace snapshot");
+    seed_environment(&fake, "dev", false, &workspace, &[]);
+    let runner = DiffRunner {
+        inner: FakeRunner::new(&fake),
+        exit_code: 24,
+        stderr: String::new(),
+    };
+
+    let mut json_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(
+            &fake,
+            &runner,
+            &mut json_io,
+            &["diff", "dev", "snap-a", "--json"]
+        ),
+        0
+    );
+    let diff: serde_json::Value =
+        serde_json::from_str(&json_io.stdout_str()).expect("valid diff JSON");
+    assert_eq!(diff["summary"]["totalCount"], 3);
+    assert_eq!(diff["summary"]["addedCount"], 1);
+    assert_eq!(diff["summary"]["deletedCount"], 1);
+    assert_eq!(diff["entries"].as_array().expect("entries").len(), 3);
+
+    let mut text_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(&fake, &runner, &mut text_io, &["diff", "dev", "snap-a"]),
+        0
+    );
+    let text = text_io.stdout_str();
+    assert!(text.contains("Snapshot: snap-a"), "{text}");
+    assert!(
+        text.contains("added.txt") && text.contains("gone.txt"),
+        "{text}"
+    );
+    assert!(text.contains("A ") && text.contains("D "), "{text}");
+
+    let failing = DiffRunner {
+        inner: FakeRunner::new(&fake),
+        exit_code: 1,
+        stderr: "rsync: permission denied".to_string(),
+    };
+    let mut fail_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(&fake, &failing, &mut fail_io, &["diff", "dev", "snap-a"]),
+        1
+    );
+    assert!(fail_io.stderr_str().contains("rsync: permission denied"));
+
+    let silent = DiffRunner {
+        inner: FakeRunner::new(&fake),
+        exit_code: 1,
+        stderr: String::new(),
+    };
+    let mut silent_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(&fake, &silent, &mut silent_io, &["diff", "dev", "snap-a"]),
+        1
+    );
+    assert!(silent_io
+        .stderr_str()
+        .contains("Failed to compare workspace with snapshot."));
+}
+
+#[test]
+fn restore_falls_back_to_workspace_only_when_no_system_snapshot_exists() {
+    let fake = FakeIncus::new();
+    let _env = EnvGuard::isolate(&fake);
+    let _system = project_config(&fake);
+    let workspace = fake.workspace_base().join("dev");
+    let snap_dir = fake.workspace_base().join(".snapshots/dev/ws-only");
+    fs::create_dir_all(&snap_dir).expect("create workspace snapshot");
+    seed_environment(&fake, "dev", false, &workspace, &[]);
+    let runner = FakeRunner::new(&fake);
+
+    let mut io = CaptureIo::new();
+    assert_eq!(
+        run_cli(
+            &fake,
+            &runner,
+            &mut io,
+            &["restore", "dev", "ws-only", "--yes"]
+        ),
+        0
+    );
+    assert!(io.stdout_str().contains("[100%] Restored."));
+    let script = runner
+        .calls()
+        .into_iter()
+        .find(|(program, args)| {
+            program == "/bin/bash" && args.first().map(String::as_str) == Some("-c")
+        })
+        .map(|(_, args)| args.get(1).cloned().unwrap_or_default())
+        .expect("restore script");
+    assert!(script.contains("ws-only"));
+    assert!(script.contains("workspace"));
+}
+
+#[test]
+fn backup_schedule_cli_dispatch_reports_cadence_errors() {
+    let fake = FakeIncus::new();
+    let _env = EnvGuard::isolate(&fake);
+    let _system = project_config(&fake);
+    seed_default_environment(&fake, "dev", false);
+    let runner = FakeRunner::new(&fake);
+
+    let mut bad_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(
+            &fake,
+            &runner,
+            &mut bad_io,
+            &["backup-schedule", "dev", "hourly"]
+        ),
+        2
+    );
+    assert!(bad_io.stderr_str().contains("Cadence must be"));
+    assert_eq!(runner.bash_script_count(), 0);
+
+    let mut ok_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(
+            &fake,
+            &runner,
+            &mut ok_io,
+            &["backup-schedule", "dev", "off"]
+        ),
+        0
+    );
+    assert!(ok_io.stdout_str().contains("Disabled scheduled backup"));
+    assert_eq!(runner.bash_script_count(), 1);
 }

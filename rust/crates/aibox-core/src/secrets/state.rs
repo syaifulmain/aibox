@@ -784,3 +784,285 @@ pub fn build_set_environment_secrets_script(env_name: &str, clean_names: &[Strin
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(tag: &str) -> Self {
+            static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "aibox-secrets-state-{tag}-{}-{seq}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&path).expect("create scratch dir");
+            Self(path)
+        }
+
+        fn store(&self) -> String {
+            self.0.join("secrets.json").to_string_lossy().into_owned()
+        }
+
+        fn environment_store(&self, env: &str) -> String {
+            environment_secrets_store_path(&self.store(), env)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn write_store(path: &str, pairs: &[(&str, &str)], hidden: &[&str], disabled: &[&str]) {
+        let pairs: Vec<(String, String)> = pairs
+            .iter()
+            .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
+            .collect();
+        save_secrets_store(
+            path,
+            &pairs,
+            &disabled
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect::<Vec<_>>(),
+            &hidden.iter().map(|s| (*s).to_string()).collect::<Vec<_>>(),
+        )
+        .expect("seed store");
+    }
+
+    #[test]
+    fn reload_recovers_hidden_names_from_a_corrupt_store() {
+        let scratch = Scratch::new("reload");
+        let store = scratch.store();
+        let mut state = SecretsState::new(store.clone());
+
+        state.reload_secrets(false);
+        assert!(state.secrets.is_empty());
+        assert!(
+            state.secrets_error.is_empty(),
+            "a missing store is an empty store"
+        );
+
+        fs::write(&store, b"{not json").expect("write invalid JSON");
+        state.reload_secrets(false);
+        assert!(state.secrets.is_empty());
+        assert!(!state.secrets_error.is_empty());
+
+        fs::write(
+            &store,
+            r#"{"secrets":"broken","hiddenInInstances":["HIDDEN"]}"#,
+        )
+        .expect("write partially valid store");
+        fs::set_permissions(
+            &store,
+            <fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o600),
+        )
+        .expect("restrict store");
+        state.reload_secrets(false);
+        assert_eq!(state.hidden_global_secrets, vec!["HIDDEN"]);
+        assert!(state.secrets.is_empty());
+        assert!(state.secrets_error.is_empty());
+
+        write_store(
+            &store,
+            &[("TOKEN", "canary-value"), ("HIDDEN", "hidden-value")],
+            &["HIDDEN"],
+            &[],
+        );
+        state.reload_secrets(false);
+        assert!(state.secrets_error.is_empty());
+        assert_eq!(state.secrets.len(), 2);
+        assert_eq!(state.hidden_global_secrets, vec!["HIDDEN"]);
+        let rows = state.secrets_list();
+        assert!(rows[0].masked_value.starts_with('\u{2022}'));
+        assert!(!rows[1].visible_in_environments);
+    }
+
+    #[test]
+    fn environment_value_cache_dedupes_across_stores() {
+        let scratch = Scratch::new("cache");
+        write_store(
+            &scratch.store(),
+            &[("GLOBAL", "global-value"), ("HIDDEN", "hidden-value")],
+            &["HIDDEN"],
+            &[],
+        );
+        write_store(
+            &scratch.environment_store("box"),
+            &[("LOCAL", "local-value"), ("DUPLICATE", "global-value")],
+            &[],
+            &[],
+        );
+        let mut state = SecretsState::new(scratch.store());
+        state.reload_secrets(false);
+
+        assert!(state
+            .environment_secret_values
+            .contains(&"local-value".to_string()));
+        assert_eq!(
+            state
+                .environment_secret_values
+                .iter()
+                .filter(|value| *value == "global-value")
+                .count(),
+            1
+        );
+        let all = state.all_secret_values();
+        assert_eq!(
+            all.iter().filter(|value| **value == "global-value").count(),
+            1
+        );
+        assert!(all.contains(&"hidden-value".to_string()));
+    }
+
+    #[test]
+    fn demo_secrets_transition_to_real_stores_and_resolution_honours_scopes() {
+        let scratch = Scratch::new("transition");
+        let store = scratch.store();
+        let env_store = scratch.environment_store("box");
+        let mut state = SecretsState::new(store.clone());
+
+        state
+            .save_secret("GLOBAL", "demo-global", true)
+            .expect("demo global");
+        state
+            .save_environment_secret("box", "LOCAL", "demo-local", &[], true)
+            .expect("demo local");
+        state.reload_environment_secrets("box", &["GLOBAL".to_string()], true);
+        assert!(
+            !Path::new(&store).exists(),
+            "demo mode must not write a store"
+        );
+        assert_eq!(
+            state
+                .resolve_environment_secrets("box", &["GLOBAL".to_string()], true)
+                .expect("demo resolve"),
+            vec![("GLOBAL".to_string(), "demo-global".to_string())],
+            "demo mode has no on-disk environment store to resolve"
+        );
+        assert!(!state.update_environment_secret_assignments("other", &["GLOBAL".to_string()]));
+        assert!(state.update_environment_secret_assignments("box", &[]));
+        assert!(state
+            .environment_secrets
+            .iter()
+            .any(|row| row.name == "GLOBAL" && !row.assigned));
+
+        state
+            .save_secret("GLOBAL", "real-global", false)
+            .expect("real global");
+        state
+            .save_environment_secret("box", "LOCAL", "real-local", &[], false)
+            .expect("real local");
+        assert!(Path::new(&store).exists());
+        assert!(Path::new(&env_store).exists());
+        state.reload_secrets(false);
+        assert_eq!(
+            state
+                .resolve_environment_secrets("box", &["GLOBAL".to_string()], false)
+                .expect("real resolve"),
+            vec![
+                ("GLOBAL".to_string(), "real-global".to_string()),
+                ("LOCAL".to_string(), "real-local".to_string()),
+            ]
+        );
+
+        state
+            .set_global_secret_environment_visible("GLOBAL", false, false)
+            .expect("hide global");
+        assert!(state
+            .resolve_environment_secrets("box", &["GLOBAL".to_string()], false)
+            .expect("hidden global")
+            .iter()
+            .all(|(name, _)| name != "GLOBAL"));
+        state
+            .set_environment_local_secret_enabled("box", "LOCAL", false, &[], false)
+            .expect("disable local");
+        assert!(state
+            .resolve_environment_secrets("box", &[], false)
+            .expect("disabled local")
+            .is_empty());
+
+        state
+            .delete_environment_secret("box", "LOCAL", &[], false)
+            .expect("delete local");
+        state.delete_secret("GLOBAL", false).expect("delete global");
+        assert!(state.secrets.is_empty());
+    }
+
+    #[test]
+    fn state_mutators_return_typed_errors_for_invalid_input() {
+        let scratch = Scratch::new("errors");
+        write_store(&scratch.store(), &[("GLOBAL", "value")], &[], &[]);
+        let mut state = SecretsState::new(scratch.store());
+        state.reload_secrets(false);
+
+        assert!(matches!(
+            state.save_secret("bad name", "value", false),
+            Err(SecretsError::InvalidSecretNameFormat)
+        ));
+        assert!(matches!(
+            state.save_environment_secret("", "LOCAL", "value", &[], false),
+            Err(SecretsError::NoEnvironmentSelected { .. })
+        ));
+        assert!(matches!(
+            state.save_environment_secret("box", "bad", "value", &[], false),
+            Err(SecretsError::InvalidSecretNameFormat)
+        ));
+        assert!(matches!(
+            state.save_environment_secret("box", "GLOBAL", "value", &[], false),
+            Err(SecretsError::GlobalSecretReadOnly { .. })
+        ));
+        write_store(
+            &scratch.environment_store("box"),
+            &[("LOCAL", "value")],
+            &[],
+            &[],
+        );
+        let delete_err = state
+            .delete_environment_secret("box", "MISSING", &[], false)
+            .expect_err("missing environment secret");
+        assert!(
+            matches!(delete_err, SecretsError::SecretNotFound { .. }),
+            "unexpected delete error: {delete_err:?}"
+        );
+        assert!(matches!(
+            state.set_environment_local_secret_enabled("box", "MISSING", true, &[], false),
+            Err(SecretsError::SecretNotFound { .. })
+        ));
+        assert!(matches!(
+            state.set_global_secret_environment_visible("GLOBAL", false, true),
+            Ok(())
+        ));
+        assert!(matches!(
+            state.set_global_secret_environment_visible("MISSING", false, true),
+            Err(SecretsError::SecretNotFound { .. })
+        ));
+        assert!(matches!(
+            state.set_global_secret_environment_visible("bad name", false, true),
+            Err(SecretsError::InvalidSecretName { .. })
+        ));
+    }
+
+    #[test]
+    fn secret_binding_scripts_clear_and_set_bindings() {
+        let clear = build_clear_global_secret_script(&[
+            ("box".to_string(), Vec::new()),
+            ("other".to_string(), vec!["A".to_string(), "B".to_string()]),
+        ]);
+        assert!(clear.contains("incus config unset 'box' user.aibox.secrets"));
+        assert!(clear.contains("user.aibox.secrets='A,B'"));
+
+        let unset = build_set_environment_secrets_script("box", &[]);
+        assert!(unset.contains("Clearing environment secret bindings"));
+        assert!(unset.contains("config unset 'box'"));
+        let set = build_set_environment_secrets_script("box", &["A".to_string()]);
+        assert!(set.contains("Updating environment secret bindings"));
+        assert!(set.contains("user.aibox.secrets='A'"));
+    }
+}

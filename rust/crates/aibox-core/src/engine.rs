@@ -1096,4 +1096,61 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn resolved_paths_and_history_cache_are_consistent() {
+        let dir = temp_dir("resolved-paths");
+        let dir_text = dir.to_string_lossy();
+        let project = ResolvedPaths::resolve(Some(&dir_text), true, "/base");
+        let expected_system = crate::util::paths::clean_path(&format!("{dir_text}/aibox"));
+        assert_eq!(project.system_path, expected_system);
+        assert_eq!(
+            project.project_dir,
+            crate::util::paths::clean_path(&dir_text)
+        );
+        assert_eq!(project.state_dir, format!("{}/state", project.system_path));
+        assert_eq!(
+            project.config_file_path,
+            format!("{}/config.json", project.system_path)
+        );
+        assert_eq!(
+            project.workspace_base,
+            format!("{}/workspaces", project.system_path)
+        );
+
+        let global = ResolvedPaths::resolve(None, false, "/base");
+        assert_eq!(global.project_dir, "");
+        assert!(global.state_dir.ends_with("/.state"));
+
+        let mut engine = Engine::new(Some(&dir_text), true, "/base");
+        assert!(engine.selected_environment(-1).is_none());
+        assert!(engine.selected_environment(0).is_none());
+        assert_eq!(engine.environments_json(), "[]");
+
+        engine.set_history_cache(vec![
+            serde_json::json!({"id":"newest","status":"failed"}),
+            serde_json::json!({"id":"older","status":"success"}),
+        ]);
+        assert_eq!(engine.operation_history().len(), 2);
+        assert_eq!(engine.recent_failed_history_count(), 1);
+        assert_eq!(engine.acknowledge_history().as_deref(), Some("newest"));
+        assert_eq!(engine.history_seen_id(), "newest");
+        assert_eq!(engine.recent_failed_history_count(), 0);
+
+        engine.invalidate_history();
+        assert!(!engine.history_cache.loaded);
+        engine.clear_history();
+        assert!(engine.cached_operation_history().is_empty());
+        assert!(engine.history_seen_id().is_empty());
+        assert!(engine.operation_history().is_empty());
+
+        let from_parts = Engine::from_parts(project, engine.config.clone(), engine.secrets.clone());
+        assert_eq!(
+            from_parts.paths.state_dir,
+            format!("{expected_system}/state")
+        );
+        assert!(from_parts.os_catalog.is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

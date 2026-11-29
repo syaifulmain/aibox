@@ -1291,4 +1291,107 @@ mod tests {
         let idx2 = load_session_index(&idx_path).expect("index reloaded");
         assert_eq!(idx2.envs.get("beta").map(|e| e.entries.len()), Some(2));
     }
+
+    #[test]
+    fn recording_overrides_normalize_and_build_the_right_scripts() {
+        for (raw, expected) in [
+            ("ON", "true"),
+            ("true", "true"),
+            ("1", "true"),
+            ("Off", "false"),
+            ("FALSE", "false"),
+            ("0", "false"),
+            ("inherit", "inherit"),
+            ("garbage", "inherit"),
+        ] {
+            assert_eq!(normalize_session_record_override(raw), expected);
+        }
+        let off = build_set_session_recording_script("box", "false");
+        assert!(off.contains("user.aibox.record=false"));
+        let inherit = build_set_session_recording_script("box", "inherit");
+        assert!(inherit.contains("config unset 'box' user.aibox.record"));
+    }
+
+    #[test]
+    fn session_view_caps_tail_and_strips_ansi_and_partial_utf8() {
+        assert_eq!(format_recorded_session_text(b"", 2048), "");
+        assert_eq!(
+            format_recorded_session_text(b"\x1b[31mred\x1b[0m text", 2048),
+            "red text"
+        );
+        assert_eq!(strip_ansi_sequences("a\x1b[1;32mb\x1b[0mc"), "abc");
+
+        let long = format!("first-line\n{}", "x".repeat(4096));
+        let capped = format_recorded_session_text(long.as_bytes(), 1024);
+        assert!(capped.starts_with("[... truncated to last 200 KB ...]\n"));
+        assert!(capped.ends_with(&"x".repeat(1024)));
+
+        let mut bytes = "prefix\n".repeat(200).into_bytes();
+        bytes.extend_from_slice("é".as_bytes());
+        let cut = format_recorded_session_text(&bytes, 1024);
+        assert!(cut.starts_with("[... truncated to last 200 KB ...]"));
+        assert!(!cut.contains('\u{fffd}'));
+    }
+
+    #[test]
+    fn recorded_log_reader_handles_demo_empty_and_large_files() {
+        assert_eq!(read_recorded_session_log("", false).as_deref(), Some(""));
+        assert!(read_recorded_session_log("demo://stub", true).is_some_and(|text| !text.is_empty()));
+        assert!(read_recorded_session_log("demo://stub", false).is_none());
+
+        let dir = TempDir::new("reader");
+        let log = dir.path.join("session.log");
+        fs::write(&log, b"").expect("write empty log");
+        assert_eq!(
+            read_recorded_session_log(&log.to_string_lossy(), false).as_deref(),
+            Some("")
+        );
+        fs::write(&log, b"\x1b[32mhello\x1b[0m").expect("write log");
+        assert_eq!(
+            read_recorded_session_log(&log.to_string_lossy(), false).as_deref(),
+            Some("hello")
+        );
+        let body = format!("header\n{}", "z".repeat(500_000));
+        fs::write(&log, body.as_bytes()).expect("write large log");
+        let viewed = read_recorded_session_log(&log.to_string_lossy(), false).expect("view");
+        assert!(viewed.contains("[... truncated to last 200 KB ...]"));
+
+        let replay = build_replay_command("a b.log", "t b.timing");
+        assert!(replay.contains("'t b.timing'"));
+        assert!(replay.contains("'a b.log'"));
+    }
+
+    #[test]
+    fn deleting_sessions_refuses_paths_outside_the_root() {
+        let dir = TempDir::new("delete-session");
+        let root = dir.path.join("sessions");
+        let inside = root.join("env");
+        fs::create_dir_all(&inside).expect("mkdir");
+        let log = inside.join("one.log");
+        let timing = inside.join("one.timing");
+        fs::write(&log, b"log").expect("write log");
+        fs::write(&timing, b"timing").expect("write timing");
+        let outside = dir.path.join("outside.log");
+        fs::write(&outside, b"outside").expect("write outside");
+
+        let root_str = root.to_string_lossy();
+        assert_eq!(
+            delete_recorded_session(&root_str, &outside.to_string_lossy(), ""),
+            Err(root_str.to_string())
+        );
+        assert_eq!(
+            delete_recorded_session(&root_str, "", ""),
+            Err(root_str.to_string())
+        );
+        assert!(outside.exists());
+
+        assert!(delete_recorded_session(
+            &root_str,
+            &log.to_string_lossy(),
+            &timing.to_string_lossy()
+        )
+        .is_ok());
+        assert!(!log.exists());
+        assert!(!timing.exists());
+    }
 }

@@ -287,6 +287,7 @@ pub fn prepare_prefetch_os_image(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn live_resource_editing_and_shrink_guard_match_qt_test() {
@@ -460,5 +461,197 @@ mod tests {
         assert!(plan.title.contains("archlinux"));
         assert!(plan.script.contains("incus image copy"));
         assert!(plan.script.contains("incus image export"));
+    }
+
+    fn valid_request<'a>(name: &'a str, cpu_cores: i32) -> UpdateResourcesRequest<'a> {
+        UpdateResourcesRequest {
+            environment_name: name,
+            is_busy: false,
+            quotas: ResourceQuotasSpec {
+                cpu_cores,
+                ram_limit_spec: "4GiB",
+                disk_quota_spec: "20GiB",
+                process_limit: "1024",
+                io_limit: "100MB",
+                swap_limit: "Off",
+            },
+            has_existing_environment: true,
+            used_bytes: 0,
+            disk_usage_label: "",
+            is_vm: false,
+        }
+    }
+
+    #[test]
+    fn resource_validation_rejects_every_invalid_quotas_combination() {
+        assert_eq!(
+            prepare_update_resources(&valid_request("", 2)).unwrap_err(),
+            ProvisionError::EmptySelection
+        );
+        let busy = UpdateResourcesRequest {
+            is_busy: true,
+            ..valid_request("box", 2)
+        };
+        assert_eq!(
+            prepare_update_resources(&busy).unwrap_err(),
+            ProvisionError::Busy
+        );
+        for cpu in [0, -1, MAX_CPU_CORES + 1] {
+            assert_eq!(
+                prepare_update_resources(&valid_request("box", cpu)).unwrap_err(),
+                ProvisionError::InvalidCpuCores,
+                "CPU count {cpu} must be rejected"
+            );
+        }
+        for invalid in ["0GiB", "-1GiB", "99999999999999999999GiB", "4"] {
+            let mut bad_ram = valid_request("box", 2);
+            bad_ram.quotas.ram_limit_spec = invalid;
+            assert_eq!(
+                prepare_update_resources(&bad_ram).unwrap_err(),
+                ProvisionError::InvalidRamLimit,
+                "RAM {invalid:?} must be rejected"
+            );
+            let mut bad_disk = valid_request("box", 2);
+            bad_disk.quotas.disk_quota_spec = invalid;
+            assert_eq!(
+                prepare_update_resources(&bad_disk).unwrap_err(),
+                ProvisionError::InvalidDiskQuota,
+                "disk {invalid:?} must be rejected"
+            );
+        }
+        let mut bad_process = valid_request("box", 2);
+        bad_process.quotas.process_limit = "-5";
+        assert_eq!(
+            prepare_update_resources(&bad_process).unwrap_err(),
+            ProvisionError::InvalidProcessLimit
+        );
+        let mut bad_io = valid_request("box", 2);
+        bad_io.quotas.io_limit = "bogus";
+        assert_eq!(
+            prepare_update_resources(&bad_io).unwrap_err(),
+            ProvisionError::InvalidIoLimit
+        );
+        let mut bad_swap = valid_request("box", 2);
+        bad_swap.quotas.swap_limit = "bogus";
+        assert_eq!(
+            prepare_update_resources(&bad_swap).unwrap_err(),
+            ProvisionError::InvalidSwapLimit
+        );
+        let mut missing = valid_request("box", 2);
+        missing.has_existing_environment = false;
+        assert_eq!(
+            prepare_update_resources(&missing).unwrap_err(),
+            ProvisionError::NotFound("box".to_string())
+        );
+    }
+
+    #[test]
+    fn resource_script_covers_unlimited_host_and_vm_paths() {
+        let mut request = valid_request("box", 2);
+        request.quotas.process_limit = "UNLIMITED";
+        request.quotas.io_limit = "Unlimited";
+        request.quotas.swap_limit = "HOST";
+        request.quotas.cpu_cores = 0;
+        request.is_vm = false;
+        let script = prepare_update_resources(&request)
+            .expect_err("CPU 0 is invalid")
+            .to_string();
+        assert!(!script.is_empty());
+
+        request.quotas.cpu_cores = 2;
+        let plan = prepare_update_resources(&request).expect("valid host swap request");
+        assert!(plan.script.contains("config unset 'box' limits.processes"));
+        assert!(plan
+            .script
+            .contains("config unset 'box' limits.memory.swap"));
+        assert!(plan.script.contains("device unset 'box' root limits.read"));
+        assert!(plan.script.contains("device unset 'box' root limits.write"));
+        assert!(plan.script.contains("limits.cpu='2'"));
+
+        request.is_vm = true;
+        let vm_plan = prepare_update_resources(&request).expect("valid VM request");
+        assert!(!vm_plan.script.contains("limits.processes"));
+        assert!(!vm_plan.script.contains("limits.memory.swap"));
+
+        let direct = build_update_resources_script(
+            "box",
+            &ResourceQuotasSpec {
+                cpu_cores: 4,
+                ram_limit_spec: "8GiB",
+                disk_quota_spec: "40GiB",
+                process_limit: "512",
+                io_limit: "50MB",
+                swap_limit: "4GiB",
+            },
+            false,
+        );
+        assert!(direct.contains("limits.cpu='4'"));
+        assert!(direct.contains("limits.memory.swap='4GiB'"));
+        assert!(direct.contains("root size='40GiB'"));
+        assert!(direct.contains("limits.read='50MB' limits.write='50MB'"));
+        assert!(direct.contains("@@STAGE:25") && direct.contains("@@STAGE:100"));
+    }
+
+    #[test]
+    fn os_image_plans_cover_download_remove_and_disk_cache_states() {
+        let catalog = vec![OsEntry {
+            id: "archlinux".into(),
+            alias: "archlinux/latest".into(),
+            name: "Arch Linux".into(),
+            badge: "Rolling".into(),
+            description: String::new(),
+        }];
+
+        let locked = prepare_download_os_image("archlinux", &catalog, "/tmp/os", true);
+        assert_eq!(
+            locked.unwrap_err(),
+            "Another AIBox task is currently running."
+        );
+        assert!(
+            prepare_download_os_image("unknown", &catalog, "/tmp/os", false)
+                .unwrap_err()
+                .contains("Unknown OS catalog entry")
+        );
+
+        let (id, plan) = prepare_download_os_image("archlinux", &catalog, "/tmp/os", false)
+            .expect("download plan");
+        assert_eq!(id, "archlinux");
+        assert!(plan.script.contains("images:archlinux/latest"));
+        assert!(plan.script.contains("incus image import"));
+        assert!(plan.script.contains("incus image export"));
+
+        let remove = prepare_remove_os_image("archlinux", "/tmp/os");
+        assert!(remove.title.contains("archlinux"));
+        assert!(remove
+            .script
+            .contains("incus image delete 'aibox-archlinux'"));
+        assert!(remove
+            .script
+            .contains("rm -f '/tmp/os/archlinux' '/tmp/os/archlinux.root'"));
+
+        let scratch = std::env::temp_dir().join(format!(
+            "aibox-os-cached-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        fs::create_dir_all(&scratch).expect("mkdir");
+        assert!(!is_os_image_cached_on_disk(
+            &scratch.to_string_lossy(),
+            "archlinux"
+        ));
+        fs::write(scratch.join("archlinux"), b"meta").expect("write meta");
+        assert!(!is_os_image_cached_on_disk(
+            &scratch.to_string_lossy(),
+            "archlinux"
+        ));
+        fs::write(scratch.join("archlinux.root"), b"root").expect("write root");
+        assert!(is_os_image_cached_on_disk(
+            &scratch.to_string_lossy(),
+            "archlinux"
+        ));
+        let _ = fs::remove_dir_all(&scratch);
     }
 }

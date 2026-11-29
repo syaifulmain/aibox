@@ -253,3 +253,172 @@ pub(crate) fn compute_net_rates(
     next_net_snapshot.insert(name.to_string(), (net_rx_bytes, net_tx_bytes));
     (rx_rate, tx_rate)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    const STARTED_MS: i64 = 1_795_947_630_000;
+
+    fn context(
+        elapsed_ns: i64,
+        now_ms: i64,
+        track: bool,
+        state: &CounterState,
+    ) -> MetricPollContext<'_> {
+        MetricPollContext {
+            elapsed_wall_ns: elapsed_ns,
+            now_utc_ms: now_ms,
+            track_cpu_and_net: track,
+            prev_state: state,
+        }
+    }
+
+    #[test]
+    fn cpu_count_accepts_direct_and_ranged_specs() {
+        let all = parse_cpu_count("All").max(1);
+        assert!(all >= 1);
+        assert_eq!(parse_cpu_count(""), all);
+        assert_eq!(parse_cpu_count("4"), 4);
+        assert_eq!(parse_cpu_count("  2  "), 2);
+        assert_eq!(parse_cpu_count("1-3"), 3);
+        assert_eq!(parse_cpu_count("2,5-6,9"), 4);
+        for invalid in ["0", "-1", "3-1", "x", ","] {
+            assert_eq!(parse_cpu_count(invalid), 1, "invalid spec {invalid:?}");
+        }
+    }
+
+    #[test]
+    fn percentages_are_clamped_and_usage_handles_bad_totals() {
+        assert_eq!(format_percent(-5), "0%");
+        assert_eq!(format_percent(50), "50%");
+        assert_eq!(format_percent(500), "100%");
+        assert_eq!(compute_usage_percent(10, 100), 10);
+        assert_eq!(compute_usage_percent(500, 100), 100);
+        assert_eq!(compute_usage_percent(-1, 100), 0);
+        assert_eq!(compute_usage_percent(10, 0), 0);
+        assert_eq!(compute_usage_percent(10, -5), 0);
+    }
+
+    #[test]
+    fn per_core_percentages_sum_to_the_target_and_handle_idle_vms() {
+        assert_eq!(build_cpu_core_percents(4, 80, false, &[]), vec![0; 4]);
+        assert_eq!(build_cpu_core_percents(4, 0, true, &[]), vec![0; 4]);
+        assert_eq!(build_cpu_core_percents(100, 50, true, &[]).len(), 64);
+
+        let values = build_cpu_core_percents(4, 37, true, &[20, 40, 0, 0]);
+        assert_eq!(values.iter().sum::<i32>(), 37 * 4);
+        assert!(values.iter().all(|v| (0..=100).contains(v)));
+        let saturated = build_cpu_core_percents(2, 400, true, &[]);
+        assert!(saturated.iter().all(|v| *v <= 100));
+    }
+
+    #[test]
+    fn started_at_parsing_accepts_rfc3339_and_naive_timestamps() {
+        assert_eq!(parse_started_at_ms(""), None);
+        assert_eq!(parse_started_at_ms("not-a-date"), None);
+        assert_eq!(
+            parse_started_at_ms("2026-11-29T10:20:30Z"),
+            Some(STARTED_MS)
+        );
+        assert_eq!(
+            parse_started_at_ms("2026-11-29T10:20:30.500"),
+            Some(STARTED_MS + 500)
+        );
+        assert_eq!(
+            parse_started_at_ms("1969-12-31T23:59:59Z"),
+            None,
+            "pre-epoch timestamps are unusable"
+        );
+    }
+
+    #[test]
+    fn cpu_percent_uses_previous_counters_and_falls_back_to_uptime() {
+        let mut state = CounterState::default();
+        state
+            .cpu_snapshot_ns
+            .insert("box".to_string(), 1_000_000_000);
+        let ctx = context(1_000_000_000, STARTED_MS, true, &state);
+        let mut next = HashMap::new();
+        assert_eq!(
+            compute_cpu_percent("box", false, 2_000_000_000, "", 1, &ctx, &mut next),
+            0
+        );
+        assert_eq!(
+            compute_cpu_percent("box", true, -1, "", 1, &ctx, &mut next),
+            0
+        );
+        assert_eq!(
+            compute_cpu_percent("box", true, 1_500_000_000, "", 1, &ctx, &mut next),
+            50
+        );
+        assert_eq!(next["box"], 1_500_000_000);
+        assert_eq!(
+            compute_cpu_percent("box", true, 500_000_000, "", 1, &ctx, &mut next),
+            0,
+            "counter resets must not produce negative usage"
+        );
+
+        let fresh = CounterState::default();
+        let ctx = context(0, STARTED_MS + 1000, true, &fresh);
+        assert_eq!(
+            compute_cpu_percent(
+                "box",
+                true,
+                500_000_000,
+                "2026-11-29T10:20:30Z",
+                1,
+                &ctx,
+                &mut next
+            ),
+            50,
+            "with no previous counters, uptime supplies the capacity"
+        );
+        let too_recent = context(0, STARTED_MS + 100, true, &fresh);
+        assert_eq!(
+            compute_cpu_percent(
+                "box",
+                true,
+                500_000_000,
+                "2026-11-29T10:20:30Z",
+                1,
+                &too_recent,
+                &mut next
+            ),
+            0,
+            "uptime under 500 ms is not enough for a reliable average"
+        );
+    }
+
+    #[test]
+    fn net_rates_ignore_tracking_off_counter_resets_and_zero_elapsed() {
+        let mut state = CounterState::default();
+        state.net_counters.insert("box".to_string(), (100, 200));
+        let mut next = HashMap::new();
+        let off = context(1_000_000_000, 0, false, &state);
+        assert_eq!(
+            compute_net_rates("box", true, 300, 400, &off, &mut next),
+            (0, 0)
+        );
+        assert!(next.is_empty());
+
+        let zero = context(0, 0, true, &state);
+        assert_eq!(
+            compute_net_rates("box", true, 300, 400, &zero, &mut next),
+            (0, 0)
+        );
+        assert_eq!(next["box"], (300, 400));
+
+        let ctx = context(1_000_000_000, 0, true, &state);
+        assert_eq!(
+            compute_net_rates("box", true, 1_100_000_000, 400, &ctx, &mut next),
+            (1_099_999_900, 200)
+        );
+        assert_eq!(
+            compute_net_rates("box", true, 50, 50, &ctx, &mut next),
+            (0, 0),
+            "counter resets are clamped to zero"
+        );
+    }
+}
