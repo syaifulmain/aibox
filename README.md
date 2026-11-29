@@ -199,14 +199,30 @@ either tool.
 the golden fixtures in sync without Qt: it parses every `#[qinvokable]` in
 `src/qt_backend*.rs` (using `#[cxx_name]` when present), every top-level golden
 dispatcher arm, and every `.jsonl` row. It fails when an invokable has no golden
-dispatcher, no reference from an integration test or C++ shim, and no allowlist
-entry with a reason; when a dispatcher has no row; when a row has no dispatcher;
-or when an allowlist entry is stale or points at a missing dispatcher. The
-report lists every uncovered name instead of stopping at the first one:
+dispatcher, no reference from an integration test, C++ shim, or the invokable
+harness, and no allowlist entry with a reason; when a dispatcher has no row; when
+a row has no dispatcher; or when an allowlist entry is stale or points at a
+missing dispatcher. References must be call-shaped (`.<name>(` / `-><name>(`),
+so an unrelated string literal cannot mask an untested method, and the allowlist
+count has a hard ceiling that may only shrink. The report lists every
+uncovered name instead of stopping at the first one:
 
 ```bash
 QT_QPA_PLATFORM=offscreen cargo test --manifest-path rust/Cargo.toml \
   -p aibox-app --release --locked --test backend_contract -- --nocapture
+```
+
+`rust/crates/aibox-app/tests/backend_invokables.rs` drives the actual invokable
+bodies. It configures a real `Backend` against a temporary project plus a
+stateful fake `incus` in `PATH`, then calls methods through the generic
+`aibox_test_backend_invoke` C++ shim with JSON arguments and asserts the
+resulting properties, JSON, or error message. It covers invalid input, unknown
+environments, duplicate names (including demo mode), history, recordings,
+backups, sealed OS images, clipboard helpers, and detached task effects:
+
+```bash
+QT_QPA_PLATFORM=offscreen cargo test --manifest-path rust/Cargo.toml \
+  -p aibox-app --release --locked --test backend_invokables -- --nocapture
 ```
 
 Mutation testing is an opt-in check that proves the tests react to logic

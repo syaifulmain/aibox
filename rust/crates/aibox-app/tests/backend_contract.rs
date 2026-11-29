@@ -1,10 +1,11 @@
 //! Contract test for the `Backend` QObject surface and the golden dispatchers.
 //!
 //! Every `#[qinvokable]` must have a trace: a golden dispatcher that replays its
-//! pure logic, a reference from an integration test (Rust test or C++ shim), or
-//! an explicit allowlist entry with a reason. Every golden dispatcher must have
-//! at least one `.jsonl` row, and every row must resolve to a dispatcher, so a
-//! fixture that no test can run is caught here instead of at runtime.
+//! pure logic, a call from an integration test or C++ shim, a name driven by the
+//! `backend_invokables` harness, or an explicit allowlist entry with a reason.
+//! Every golden dispatcher must have at least one `.jsonl` row, and every row
+//! must resolve to a dispatcher, so a fixture that no test can run is caught
+//! here instead of at runtime.
 //!
 //! Everything is plain text parsing, so the test needs no Qt, display, or Incus
 //! daemon.
@@ -42,16 +43,6 @@ const ALLOWLIST: &[(&str, &str, Option<&str>)] = &[
         Some("Backend::redactSessionLogFile"),
     ),
     (
-        "clearOperationHistory",
-        "Deletes the operation history file; no pure function to replay.",
-        None,
-    ),
-    (
-        "acknowledgeOperationHistory",
-        "Persists the history seen marker; no pure function to replay.",
-        None,
-    ),
-    (
         "deleteSecret",
         "Deletes a secret and rewrites the host store replayed by golden.",
         Some("Backend::saveSecretsStore"),
@@ -82,84 +73,14 @@ const ALLOWLIST: &[(&str, &str, Option<&str>)] = &[
         Some("Backend::redactSessionLogFile"),
     ),
     (
-        "deleteRecordedSession",
-        "Deletes recording files from disk; no pure function to replay.",
-        None,
-    ),
-    (
-        "setSelectedIndex",
-        "QML list selection setter: writes selected_index and derived properties only.",
-        None,
-    ),
-    (
-        "setWindowActive",
-        "QML window-focus flag used to throttle background refresh.",
-        None,
-    ),
-    (
-        "cancelTask",
-        "Signals the detached task process group; cancellation itself is covered by the task-lock tests.",
-        None,
-    ),
-    (
-        "createEnvironment",
-        "Spawns a detached task; the generated script is replayed by the golden dispatcher.",
-        Some("Backend::createEnvironmentScript"),
-    ),
-    (
-        "cloneEnvironment",
-        "Spawns a detached task; the generated script is replayed by the golden dispatcher.",
-        Some("Backend::cloneEnvironmentScript"),
-    ),
-    (
-        "pathToUrl",
-        "Qt URL conversion with no domain logic.",
-        None,
-    ),
-    (
-        "localPath",
-        "Qt URL conversion with no domain logic.",
-        None,
-    ),
-    (
         "openWorkspaceFolder",
-        "Launches the host file manager through Qt.",
+        "Spawns xdg-open for the workspace path; no backend state or return value to assert.",
         None,
-    ),
-    (
-        "toggleStartStop",
-        "Chooses start or stop from the current state; both scripts are replayed by golden.",
-        Some("Backend::startEnvironmentScript"),
-    ),
-    (
-        "createSnapshot",
-        "Spawns a detached task; the generated script is replayed by golden.",
-        Some("Backend::createSnapshotScript"),
-    ),
-    (
-        "restoreSnapshot",
-        "Spawns a detached task; the generated script is replayed by golden.",
-        Some("Backend::restoreSnapshotScript"),
-    ),
-    (
-        "deleteSnapshot",
-        "Spawns a detached task; the generated script is replayed by golden.",
-        Some("Backend::deleteSnapshotScript"),
     ),
     (
         "setEnvironmentWorkspaceSnapshot",
         "Persists a per-environment flag; the snapshot snippet is replayed by golden.",
         Some("Backend::workspaceSnapshotSnippet"),
-    ),
-    (
-        "convertWorkspaceToSubvolume",
-        "Spawns a detached task; the generated script is replayed by golden.",
-        Some("Backend::convertWorkspaceToSubvolumeScript"),
-    ),
-    (
-        "deletePreSubvolBackup",
-        "Deletes a host directory tree; no pure function to replay.",
-        None,
     ),
     (
         "loadWorkspaceDiff",
@@ -172,29 +93,9 @@ const ALLOWLIST: &[(&str, &str, Option<&str>)] = &[
         Some("Backend::capDiffLines"),
     ),
     (
-        "wipeEnvironment",
-        "Spawns a detached task; the generated script is replayed by golden.",
-        Some("Backend::wipeEnvironmentScript"),
-    ),
-    (
-        "setEnvironmentTemplate",
-        "Persists a per-environment flag; no pure function to replay.",
-        None,
-    ),
-    (
-        "setEnvironmentAutoSnapshot",
-        "Persists a flag and rewrites the scheduler hook replayed by golden.",
-        Some("Backend::autoSnapshotShellSnippet"),
-    ),
-    (
         "setEnvironmentAutoStop",
         "Persists a flag; the idle decision it feeds is replayed by golden.",
         Some("Backend::evaluateIdleDecision"),
-    ),
-    (
-        "setEnvironmentAutostart",
-        "Persists autostart metadata; no pure function to replay.",
-        None,
     ),
     (
         "setEnvironmentDesktop",
@@ -207,29 +108,9 @@ const ALLOWLIST: &[(&str, &str, Option<&str>)] = &[
         Some("Backend::buildSessionWrapCommand"),
     ),
     (
-        "testEnvironmentAudio",
-        "Runs a device probe inside the environment; no pure function to replay.",
-        None,
-    ),
-    (
-        "testEnvironmentGpu",
-        "Runs a device probe inside the environment; no pure function to replay.",
-        None,
-    ),
-    (
         "setEnvironmentDbus",
         "Persists an integration flag; the session wrapper it feeds is replayed by golden.",
         Some("Backend::buildSessionWrapCommand"),
-    ),
-    (
-        "testEnvironmentDbus",
-        "Runs a bus probe inside the environment; no pure function to replay.",
-        None,
-    ),
-    (
-        "setEnvironmentExtraDevice",
-        "Persists a device flag; no pure function to replay.",
-        None,
     ),
     (
         "setEnvironmentIdleStop",
@@ -267,18 +148,13 @@ const ALLOWLIST: &[(&str, &str, Option<&str>)] = &[
         Some("Backend::addPortForwardScript"),
     ),
     (
-        "localDomainSetupCommand",
-        "Renders host DNS instructions for the clipboard; no pure function to replay.",
-        None,
-    ),
-    (
         "removePortForward",
         "Removes an Incus proxy device; device naming is replayed by golden.",
         Some("Backend::proxyDeviceName"),
     ),
     (
         "openForwardedPort",
-        "Opens a URL through Qt.",
+        "Spawns xdg-open for the localhost URL; no backend state or return value to assert.",
         None,
     ),
     (
@@ -307,44 +183,14 @@ const ALLOWLIST: &[(&str, &str, Option<&str>)] = &[
         Some("Backend::hasSufficientDiskSpace"),
     ),
     (
-        "deleteBackup",
-        "Deletes archive files from disk; no pure function to replay.",
-        None,
-    ),
-    (
         "copyAiCommand",
         "Renders the enter command for the clipboard; the command is replayed by golden.",
         Some("Backend::buildEnterCommand"),
     ),
     (
-        "copyText",
-        "Writes text to the Qt clipboard.",
-        None,
-    ),
-    (
-        "pasteImageToWorkspace",
-        "Decodes clipboard image data and writes it into the workspace.",
-        None,
-    ),
-    (
-        "copySecret",
-        "Writes a secret value to the Qt clipboard without logging it.",
-        None,
-    ),
-    (
         "setEnvironmentSecrets",
         "Persists the selected secret names; parsing is replayed by golden.",
         Some("Backend::parseEnvSecretNames"),
-    ),
-    (
-        "copyEnvironmentSecret",
-        "Writes an environment secret to the Qt clipboard without logging it.",
-        None,
-    ),
-    (
-        "setGlobalSecretInstanceVisible",
-        "Persists a per-instance visibility flag.",
-        None,
     ),
     (
         "resizeStoragePool",
@@ -363,7 +209,7 @@ const ALLOWLIST: &[(&str, &str, Option<&str>)] = &[
     ),
     (
         "openOrphanFolder",
-        "Launches the host file manager through Qt.",
+        "Spawns xdg-open for the orphan path; no backend state or return value to assert.",
         None,
     ),
     (
@@ -385,21 +231,6 @@ const ALLOWLIST: &[(&str, &str, Option<&str>)] = &[
         "replayRecordedSession",
         "Feeds a recording to the terminal; its formatter is replayed by golden.",
         Some("Backend::formatRecordedSessionText"),
-    ),
-    (
-        "downloadOsImage",
-        "Spawns a detached image download; the image script has no pure dispatcher.",
-        None,
-    ),
-    (
-        "removeOsImage",
-        "Deletes cached image files; no pure function to replay.",
-        None,
-    ),
-    (
-        "prefetchOsImage",
-        "Starts a background prefetch; no pure function to replay.",
-        None,
     ),
 ];
 
@@ -720,23 +551,33 @@ fn trace_corpus() -> String {
 }
 
 fn mentions(corpus: &str, name: &str) -> bool {
-    let quoted = format!("\"{name}\"");
-    if corpus.contains(&quoted) {
-        return true;
-    }
+    // Only call-shaped references count. A bare string literal that happens to
+    // share the invokable name (a JSON key, a log message) must not hide an
+    // untested method.
     let mut from = 0;
     while let Some(found) = corpus[from..].find(name) {
         let start = from + found;
         let before = corpus[..start].chars().next_back();
         let after = &corpus[start + name.len()..];
         let is_call = (before == Some('.') || before == Some('>') || before.is_none())
-            && after.trim_start().starts_with('(');
+            && after.starts_with('(');
         if is_call {
             return true;
         }
         from = start + name.len();
     }
     false
+}
+
+/// The invokable harness names each method it drives as a JSON string argument.
+/// Restricting the string match to that file keeps the trace honest without
+/// letting unrelated literals in the core or QML sources count.
+fn invokable_harness_corpus() -> String {
+    read_file(&repo_root().join("rust/crates/aibox-app/tests/backend_invokables.rs"))
+}
+
+fn harness_mentions(corpus: &str, name: &str) -> bool {
+    corpus.contains(&format!("\"{name}\""))
 }
 
 struct Coverage {
@@ -749,6 +590,7 @@ struct Coverage {
 fn coverage() -> Vec<Coverage> {
     let (dispatchers, _) = golden_docs();
     let corpus = trace_corpus();
+    let harness = invokable_harness_corpus();
     let allowlist: BTreeMap<&str, (&str, Option<&str>)> = ALLOWLIST
         .iter()
         .map(|(name, reason, dispatcher)| (*name, (*reason, *dispatcher)))
@@ -761,6 +603,10 @@ fn coverage() -> Vec<Coverage> {
                 || has_dispatcher(&dispatchers, &invokable.rust_name)
             {
                 Some("golden dispatcher".to_string())
+            } else if harness_mentions(&harness, &invokable.public_name)
+                || harness_mentions(&harness, &invokable.rust_name)
+            {
+                Some("invokable harness".to_string())
             } else if mentions(&corpus, &invokable.public_name)
                 || mentions(&corpus, &invokable.rust_name)
             {
@@ -850,6 +696,7 @@ fn every_golden_row_has_a_dispatcher() {
 fn allowlist_entries_are_real_and_not_stale() {
     let (dispatchers, rows) = golden_docs();
     let corpus = trace_corpus();
+    let harness = invokable_harness_corpus();
     let invokables = invokables();
     let by_public: BTreeMap<&str, Vec<&Invokable>> = invokables
         .iter()
@@ -874,6 +721,7 @@ fn allowlist_entries_are_real_and_not_stale() {
             problems.push(format!("`{name}` has an empty allowlist reason"));
         }
         let already_tested = has_dispatcher(&dispatchers, name)
+            || harness_mentions(&harness, name)
             || by_public.get(name).is_some_and(|matches| {
                 matches.iter().any(|invokable| {
                     mentions(&corpus, &invokable.public_name)
@@ -905,6 +753,18 @@ fn allowlist_entries_are_real_and_not_stale() {
         "allowlist contract failed ({} problem(s)):\n{}",
         problems.len(),
         problems.join("\n")
+    );
+}
+
+/// The allowlist is a debt ledger: entries must be removed when the invokable
+/// gains a real trace, and this ceiling stops new entries from slipping in.
+#[test]
+fn allowlist_does_not_grow() {
+    const MAX_ALLOWLIST_ENTRIES: usize = 42;
+    assert!(
+        ALLOWLIST.len() <= MAX_ALLOWLIST_ENTRIES,
+        "allowlist grew to {} entries (max {MAX_ALLOWLIST_ENTRIES}); test the invokable instead",
+        ALLOWLIST.len()
     );
 }
 

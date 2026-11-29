@@ -8,8 +8,12 @@
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonValue>
 #include <QKeyEvent>
+#include <QMetaMethod>
 #include <QMetaObject>
+#include <QMetaType>
 #include <QMouseEvent>
 #include <QMutex>
 #include <QQmlApplicationEngine>
@@ -26,6 +30,7 @@
 #include <cmath>
 #include <cstring>
 #include <memory>
+#include <vector>
 
 #include "aibox-app/src/qt_backend.cxxqt.h"
 #include "aibox-app/src/qt_theme.cxxqt.h"
@@ -62,6 +67,102 @@ int copy_to_buf(const QString &text, char *buf, int buf_len) {
         buf[n] = '\0';
     }
     return static_cast<int>(utf8.size());
+}
+
+QByteArray compact_json(const QJsonObject &object) {
+    return QJsonDocument(object).toJson(QJsonDocument::Compact);
+}
+
+int write_invoke_error(const QString &error, char *buf, int buf_len) {
+    QJsonObject envelope;
+    envelope.insert(QStringLiteral("ok"), false);
+    envelope.insert(QStringLiteral("error"), error);
+    copy_to_buf(QString::fromUtf8(compact_json(envelope)), buf, buf_len);
+    return 1;
+}
+
+int write_invoke_value(const QJsonValue &value, char *buf, int buf_len) {
+    QJsonObject envelope;
+    envelope.insert(QStringLiteral("ok"), true);
+    envelope.insert(QStringLiteral("value"), value);
+    copy_to_buf(QString::fromUtf8(compact_json(envelope)), buf, buf_len);
+    return 0;
+}
+
+/// Maps one JSON argument onto a `QMetaMethod` parameter type. Only the types
+/// the Backend surface declares are supported; anything else fails loudly so a
+/// new invokable signature cannot be silently skipped.
+bool json_arg_to_variant(const QJsonValue &value, const QByteArray &type, QVariant &out, QString &error) {
+    if (type == "QString") {
+        if (!value.isString()) {
+            error = QStringLiteral("expected a string for parameter type QString");
+            return false;
+        }
+        out = QVariant(value.toString());
+    } else if (type == "int" || type == "qint32" || type.endsWith("int32_t")) {
+        if (!value.isDouble()) {
+            error = QStringLiteral("expected a number for parameter type int");
+            return false;
+        }
+        out = QVariant(value.toInt());
+    } else if (type == "bool") {
+        if (!value.isBool()) {
+            error = QStringLiteral("expected a boolean for parameter type bool");
+            return false;
+        }
+        out = QVariant(value.toBool());
+    } else if (type == "QStringList") {
+        if (!value.isArray()) {
+            error = QStringLiteral("expected an array for parameter type QStringList");
+            return false;
+        }
+        QStringList list;
+        for (const QJsonValue &item : value.toArray()) {
+            if (!item.isString()) {
+                error = QStringLiteral("QStringList entries must be strings");
+                return false;
+            }
+            list.append(item.toString());
+        }
+        out = QVariant(list);
+    } else if (type == "QUrl") {
+        if (!value.isString()) {
+            error = QStringLiteral("expected a string for parameter type QUrl");
+            return false;
+        }
+        out = QVariant(QUrl(value.toString()));
+    } else if (type == "double" || type == "qreal") {
+        if (!value.isDouble()) {
+            error = QStringLiteral("expected a number for parameter type double");
+            return false;
+        }
+        out = QVariant(value.toDouble());
+    } else if (type == "QVariant") {
+        out = value.toVariant();
+    } else {
+        error = QStringLiteral("unsupported parameter type '%1'").arg(QString::fromLatin1(type));
+        return false;
+    }
+    return true;
+}
+
+QJsonValue variant_to_json(const QVariant &value) {
+    if (value.userType() == QMetaType::QString)
+        return QJsonValue(value.toString());
+    if (value.userType() == QMetaType::QUrl)
+        return QJsonValue(value.toUrl().toString());
+    return QJsonValue::fromVariant(value);
+}
+
+/// cxx-qt spells `i32` as `::std::int32_t` in the meta-object signature, which
+/// `QMetaType` does not know by that name. Map it to the canonical type name
+/// that resolves to the same meta type id.
+QByteArray canonical_meta_type(const QByteArray &type) {
+    if (type == "int" || type == "qint32" || type.endsWith("int32_t"))
+        return QByteArrayLiteral("int");
+    if (type.endsWith("qreal") || type == "double")
+        return QByteArrayLiteral("double");
+    return type;
 }
 
 bool verify_control_heights(QQuickItem *item, const QString &ctx, QString &err_out) {
@@ -600,6 +701,102 @@ int aibox_test_backend_selected_env_json(void *ptr, char *buf, int buf_len) {
 void aibox_test_backend_refresh(void *ptr) {
     auto *b = static_cast<Backend *>(ptr);
     b->refresh();
+}
+
+int aibox_test_backend_invoke(void *ptr, const char *method_name, const char *args_json, char *buf, int buf_len) {
+    auto *b = static_cast<Backend *>(ptr);
+    if (!b || !method_name)
+        return write_invoke_error(QStringLiteral("missing backend or method name"), buf, buf_len);
+
+    const QByteArray payload =
+        (args_json && args_json[0] != '\0') ? QByteArray(args_json) : QByteArrayLiteral("[]");
+    QJsonParseError parse_error{};
+    const QJsonDocument document = QJsonDocument::fromJson(payload, &parse_error);
+    if (parse_error.error != QJsonParseError::NoError || !document.isArray()) {
+        return write_invoke_error(
+            QStringLiteral("arguments must be a JSON array: %1").arg(parse_error.errorString()),
+            buf,
+            buf_len);
+    }
+    const QJsonArray arguments = document.array();
+
+    const QMetaObject *meta = b->metaObject();
+    QMetaMethod method;
+    bool found = false;
+    for (int index = 0; index < meta->methodCount(); ++index) {
+        const QMetaMethod candidate = meta->method(index);
+        if (candidate.name() != method_name)
+            continue;
+        const QMetaMethod::MethodType type = candidate.methodType();
+        if (type == QMetaMethod::Signal || type == QMetaMethod::Constructor)
+            continue;
+        if (candidate.parameterCount() != arguments.size())
+            continue;
+        method = candidate;
+        found = true;
+        break;
+    }
+    if (!found) {
+        return write_invoke_error(
+            QStringLiteral("no invokable '%1' with %2 argument(s)")
+                .arg(QString::fromUtf8(method_name))
+                .arg(arguments.size()),
+            buf,
+            buf_len);
+    }
+
+    QVariantList values;
+    values.reserve(arguments.size());
+    const QList<QByteArray> parameter_types = method.parameterTypes();
+    for (int index = 0; index < arguments.size(); ++index) {
+        QVariant value;
+        QString error;
+        if (!json_arg_to_variant(arguments.at(index), parameter_types.at(index), value, error))
+            return write_invoke_error(error, buf, buf_len);
+        values.append(value);
+    }
+
+    const QByteArray return_type = method.typeName();
+    const bool returns_value = !return_type.isEmpty() && return_type != "void";
+    const QByteArray canonical_return = canonical_meta_type(return_type);
+    QVariant return_value;
+    if (returns_value) {
+        const QMetaType meta_type = QMetaType::fromName(canonical_return);
+        if (!meta_type.isValid()) {
+            return write_invoke_error(
+                QStringLiteral("unsupported return type '%1'").arg(QString::fromLatin1(return_type)),
+                buf,
+                buf_len);
+        }
+        return_value = QVariant(meta_type);
+    }
+
+    // `QMetaMethod::invoke` is capped at ten arguments and rejects cxx-qt's
+    // `::std::int32_t` spelling, so dispatch through `metacall`, which has no
+    // argument cap and uses the meta type ids moc already registered. The
+    // method and every argument type were matched above, so the call cannot
+    // fail for an argument mismatch.
+    std::vector<void *> argv;
+    argv.reserve(static_cast<size_t>(values.size()) + 1);
+    argv.push_back(returns_value ? return_value.data() : nullptr);
+    for (QVariant &value : values)
+        argv.push_back(value.data());
+    QMetaObject::metacall(b, QMetaObject::InvokeMetaMethod, method.methodIndex(), argv.data());
+
+    return write_invoke_value(
+        returns_value ? variant_to_json(return_value) : QJsonValue(QJsonValue::Null), buf, buf_len);
+}
+
+int aibox_test_backend_property(void *ptr, const char *name, char *buf, int buf_len) {
+    auto *b = static_cast<Backend *>(ptr);
+    if (!b || !name)
+        return write_invoke_error(QStringLiteral("missing backend or property name"), buf, buf_len);
+    const QVariant value = b->property(name);
+    if (!value.isValid()) {
+        return write_invoke_error(
+            QStringLiteral("no property '%1'").arg(QString::fromUtf8(name)), buf, buf_len);
+    }
+    return write_invoke_value(variant_to_json(value), buf, buf_len);
 }
 
 struct BackendEnvsChangedSpy {
