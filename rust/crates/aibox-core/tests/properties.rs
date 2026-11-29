@@ -9,10 +9,14 @@
 use std::collections::HashSet;
 use std::env;
 use std::ffi::OsString;
+use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 
 use chrono::{Local, TimeZone};
+use serde_json::{json, Value};
 
+use aibox_core::backup::export::entries_from_values;
+use aibox_core::backup::{manifest_path_for, BackupManifest};
 use aibox_core::config::settings::parse_diff_excludes;
 use aibox_core::network::allowlist::parse_allowlist_entries;
 use aibox_core::secrets::redact::{redact_secrets, redact_secrets_bytes};
@@ -32,6 +36,7 @@ const SEED_RSYNC: u64 = 0x94D0_49BB_1331_11EB;
 const SEED_EXCLUDES: u64 = 0xC0FF_EE00_1234_5678;
 const SEED_ALLOWLIST: u64 = 0x853C_49E6_748F_EA9B;
 const SEED_REDACT: u64 = 0x2F8A_1C4D_6B9E_0375;
+const SEED_MANIFEST: u64 = 0x1F83_D9AB_5BE0_CD19;
 
 /// Shell metacharacters, whitespace, Unicode, and NUL weighted heavily.
 const HOSTILE_ALPHABET: &str = "'\"\\$`!*?[]{}();&|<>~#%=/.-_:, \t\n\raZuto09\u{e9}\u{1F600}\0";
@@ -45,6 +50,9 @@ const SIZE_ALPHABET: &str = "0123456789. \t\n\rBKMTibkgtm-+ex,'\"$\\\u{e9}\u{1F6
 
 /// Relative-path characters only: no `/`, NUL, or line breaks.
 const PATH_ALPHABET: &str = "aZ09 .-_~$'\"\\`!*?[]{}();&|<>#%=,:\u{e9}\u{1F600}";
+
+/// Path separators, quotes, control characters, and NUL all appear in JSON.
+const MANIFEST_ALPHABET: &str = "aZ09 /._-\"'\\\t\n\r\u{e9}\u{1F600}\0";
 
 fn alphabet(source: &str) -> Vec<char> {
     source.chars().collect()
@@ -534,4 +542,164 @@ fn redact_secrets_removes_every_value_and_overlaps() {
         redact_secrets_bytes(sample.as_bytes(), &[]),
         sample.as_bytes()
     );
+}
+
+fn random_sha256(rng: &mut Rng) -> String {
+    let mut digest = String::with_capacity(64);
+    for _ in 0..4 {
+        digest.push_str(&format!("{:016x}", rng.next_u64()));
+    }
+    digest
+}
+
+fn random_manifest(rng: &mut Rng, chars: &[char]) -> BackupManifest {
+    let has_workspace = rng.below(2) == 0;
+    BackupManifest {
+        version: 1,
+        env_name: rng.string(chars, 16),
+        created_at: rng.string(chars, 24),
+        compression: if rng.below(2) == 0 {
+            "gzip".to_string()
+        } else {
+            "zstd".to_string()
+        },
+        archive_file: rng.string(chars, 24),
+        archive_sha256: random_sha256(rng),
+        archive_size_bytes: rng.next_u64(),
+        workspace_archive_file: has_workspace.then(|| rng.string(chars, 16)),
+        workspace_archive_sha256: has_workspace.then(|| random_sha256(rng)),
+        workspace_archive_size_bytes: has_workspace.then(|| rng.next_u64()),
+    }
+}
+
+#[test]
+fn backup_manifest_json_round_trips_stably() {
+    let seed = SEED_MANIFEST;
+    let manifest_chars = alphabet(MANIFEST_ALPHABET);
+    let mut rng = Rng::new(seed);
+
+    for case in 0..CASES {
+        let manifest = random_manifest(&mut rng, &manifest_chars);
+        let first = serde_json::to_string(&manifest).expect("serialize manifest");
+        let parsed: BackupManifest = serde_json::from_str(&first).expect("parse manifest");
+        assert_eq!(
+            parsed, manifest,
+            "seed={seed:#x} case={case}: manifest did not round-trip"
+        );
+
+        let second = serde_json::to_string(&parsed).expect("reserialize manifest");
+        assert_eq!(
+            second, first,
+            "seed={seed:#x} case={case}: manifest serialization is not stable"
+        );
+
+        let value: Value = serde_json::from_str(&first).expect("manifest JSON value");
+        assert!(
+            value.get("archiveSha256").is_some(),
+            "seed={seed:#x} case={case}: missing camelCase archiveSha256"
+        );
+        assert!(
+            value.get("archive_sha256").is_none(),
+            "seed={seed:#x} case={case}: snake_case key leaked"
+        );
+        assert_eq!(
+            manifest_path_for(&manifest.archive_file),
+            PathBuf::from(format!("{}.manifest.json", manifest.archive_file)),
+            "seed={seed:#x} case={case}: sidecar path changed"
+        );
+    }
+
+    // Optional workspace fields stay absent from the wire when unset.
+    let manifest = BackupManifest {
+        version: 1,
+        env_name: "dev".to_string(),
+        created_at: "2026-11-29T00:00:00Z".to_string(),
+        compression: "gzip".to_string(),
+        archive_file: "dev.tar.gz".to_string(),
+        archive_sha256: "a".repeat(64),
+        archive_size_bytes: 12,
+        workspace_archive_file: None,
+        workspace_archive_sha256: None,
+        workspace_archive_size_bytes: None,
+    };
+    let value: Value =
+        serde_json::from_str(&serde_json::to_string(&manifest).expect("serialize")).expect("parse");
+    for key in [
+        "workspaceArchiveFile",
+        "workspaceArchiveSha256",
+        "workspaceArchiveSizeBytes",
+    ] {
+        assert!(value.get(key).is_none(), "{key} must be omitted when unset");
+    }
+}
+
+fn random_scan_value(rng: &mut Rng, chars: &[char]) -> Value {
+    match rng.below(8) {
+        0 => Value::Null,
+        1 => json!(rng.next_u64() as i64),
+        2 => json!(rng.below(2) == 0),
+        3 => json!(rng.string(chars, 20)),
+        4 => json!([rng.string(chars, 8), rng.next_u64() as i64]),
+        5 => json!({ "fileName": rng.string(chars, 8) }),
+        6 => json!({
+            "filePath": rng.string(chars, 8),
+            "envName": rng.string(chars, 8),
+        }),
+        _ => json!({
+            "fileName": rng.string(chars, 8),
+            "filePath": rng.string(chars, 8),
+            "envName": rng.string(chars, 8),
+            "sizeBytes": rng.next_u64() as i64,
+            "sizeDisplay": rng.string(chars, 8),
+            "createdAt": rng.string(chars, 8),
+            "mtimeSecs": rng.next_u64() as i64,
+            "hasWorkspaceArchive": rng.below(2) == 0,
+            "workspaceArchivePath": rng.string(chars, 8),
+            "workspaceArchiveSizeDisplay": rng.string(chars, 8),
+        }),
+    }
+}
+
+#[test]
+fn entries_from_values_ignores_malformed_rows_without_panicking() {
+    let seed = SEED_MANIFEST ^ 0x5DEE_CE66_D1B5_4A32;
+    let manifest_chars = alphabet(MANIFEST_ALPHABET);
+    let mut rng = Rng::new(seed);
+
+    for case in 0..CASES {
+        let values: Vec<Value> = (0..rng.below(12))
+            .map(|_| random_scan_value(&mut rng, &manifest_chars))
+            .collect();
+        let first = entries_from_values(&values);
+        let second = entries_from_values(&values);
+        assert_eq!(
+            first, second,
+            "seed={seed:#x} case={case}: conversion is not deterministic"
+        );
+        assert!(
+            first.len() <= values.len(),
+            "seed={seed:#x} case={case}: more entries than inputs"
+        );
+    }
+
+    // Non-vacuity: a complete camelCase row converts and keeps its payload.
+    let valid = json!({
+        "fileName": "env-20261129-120000.tar.gz",
+        "filePath": "/backups/env-20261129-120000.tar.gz",
+        "envName": "env",
+        "sizeBytes": 4096,
+        "sizeDisplay": "4 KiB",
+        "createdAt": "2026-11-29 12:00",
+        "mtimeSecs": 42,
+        "hasWorkspaceArchive": true,
+        "workspaceArchivePath": "/backups/env-20261129-120000-workspace.tar.gz",
+        "workspaceArchiveSizeDisplay": "1 KiB",
+    });
+    let entries = entries_from_values(&[valid]);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].file_name, "env-20261129-120000.tar.gz");
+    assert_eq!(entries[0].env_name, "env");
+    assert_eq!(entries[0].size_bytes, 4096);
+    assert_eq!(entries[0].mtime_secs, 42);
+    assert!(entries[0].has_workspace_archive);
 }
