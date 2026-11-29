@@ -217,4 +217,12 @@ mod tests {
         assert!(disable.contains("systemctl --user disable --now"));
         assert!(disable.contains("rm -f"));
     }
+
+    #[test]
+    fn systemd_quote_escapes_quote_and_backslash_and_drops_line_breaks() {
+        // systemd unit values are double-quoted: embedded quotes and backslashes
+        // need escaping, line breaks would corrupt the unit, and `%` is an
+        // expansion marker that must be doubled.
+        assert_eq!(systemd_quote("a\"b\\c\nd\re%f"), "\"a\\\"b\\\\cde%%f\"");
+    }
 }
