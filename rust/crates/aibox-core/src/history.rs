@@ -731,6 +731,12 @@ mod tests {
     }
 
     #[test]
+    // Coverage instrumentation multiplies CPU time, so the budget only makes
+    // sense in a normal build; the coverage job skips these guards.
+    #[cfg_attr(
+        coverage,
+        ignore = "coverage instrumentation distorts CPU-time performance guards"
+    )]
     fn list_and_count_1000_entries_best_of_five_under_20ms() {
         let dir = TempDir::new("perf-1000");
         let state_dir = dir.str_path();

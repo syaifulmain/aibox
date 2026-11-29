@@ -588,6 +588,12 @@ mod tests {
     }
 
     #[test]
+    // Coverage instrumentation multiplies CPU time, so the budget only makes
+    // sense in a normal build; the coverage job skips these guards.
+    #[cfg_attr(
+        coverage,
+        ignore = "coverage instrumentation distorts CPU-time performance guards"
+    )]
     fn benchmark_parse_20_instances_best_of_five_under_2ms() {
         let fixture = include_str!("../../../tests/fixtures/incus/incus_list_20_instances.json");
         let bytes = fixture.as_bytes();

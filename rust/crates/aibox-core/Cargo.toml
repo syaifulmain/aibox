@@ -16,6 +16,12 @@ harness = false
 # Never enabled by `./bin/test` or the packaged binary.
 fuzzing = []
 
+[lints.rust]
+# cargo-llvm-cov sets `--cfg coverage`; the performance guards use it to skip
+# their CPU-time budgets under instrumentation. Declare it so `-D warnings`
+# does not reject the attribute.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage)"] }
+
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 libc = "0.2"

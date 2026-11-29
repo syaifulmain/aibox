@@ -78,6 +78,11 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### Coverage Runs Skip CPU-Time Performance Guards (`src/history.rs`, `src/incus/list/mod.rs`, `src/theme/palette/mod.rs`)
+
+- **Regression found by coverage**: `cargo llvm-cov nextest` instruments the crate and inflates thread CPU time, so the three best-of-five guards failed under the coverage job even though `./bin/test` was green. Each guard now carries `#[cfg_attr(coverage, ignore = "coverage instrumentation distorts CPU-time performance guards")]`; normal builds still enforce the 2 ms, 20 ms, and 3 ms budgets, while the coverage job skips only those three tests.
+- **Verification**: `cargo llvm-cov nextest -p aibox-core` passes with 694 tests and 5 skipped; measured line coverage is 90.35% for `aibox-core` and 50.28% for `aibox-app`.
+
 ### Mutation Triage of Backup, Snapshot, Provision, and Secrets Modules (`rust/crates/aibox-core/src/{backup,snapshot,provision,secrets}`, `README.md`)
 
 - **Bounded per-module runs**: the committed 1586-mutant scope (eight `examine_globs`) needs hours per run, so it was triaged one module at a time through a scratch `--config` outside the repository that repeats the profile keys and lists only the target files; the committed scope was not narrowed. Runs and results: `provision/templates.rs` + `snapshot/scripts.rs` 32 mutants (25 killed), `provision/autostart.rs` 13 (11), `backup/mod.rs` 9 (4), `backup/scripts.rs` 7 of 32 before the run was interrupted (all killed), and `provision/user.rs` + `secrets/{inject,error,mod}.rs` 73 (61 killed, 1 unviable). 134 mutants were tested; the 25 survivors are all closed below.

@@ -596,6 +596,12 @@ mod tests {
     }
 
     #[test]
+    // Coverage instrumentation multiplies CPU time, so the budget only makes
+    // sense in a normal build; the coverage job skips these guards.
+    #[cfg_attr(
+        coverage,
+        ignore = "coverage instrumentation distorts CPU-time performance guards"
+    )]
     fn derive_palette_best_of_five_under_three_milliseconds() {
         let dir = fixtures_dir();
         let themes: Vec<ThemeColors> = fs::read_dir(&dir)
