@@ -1,4 +1,4 @@
-use std::fs::OpenOptions;
+use std::fs::{self, OpenOptions};
 use std::os::unix::io::AsRawFd;
 use std::path::Path;
 
@@ -43,6 +43,19 @@ impl Drop for FlockGuard {
     }
 }
 
+/// True when `/proc/<pid>/stat` reports a dead corpse that has not been reaped yet.
+///
+/// `kill(pid, 0)` succeeds for zombies, so a crashed child that the caller has
+/// not `wait()`ed for would otherwise keep the task lock forever. When `/proc`
+/// cannot be read the process is treated as alive, which is the safe default.
+fn is_process_zombie(pid: i64) -> bool {
+    let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return false;
+    };
+    let after_comm = stat.rsplit_once(')').map(|(_, rest)| rest).unwrap_or("");
+    matches!(after_comm.split_whitespace().next(), Some("Z" | "X" | "x"))
+}
+
 pub fn is_pid_alive(pid: i64) -> bool {
     if pid <= 0 {
         return false;
@@ -50,7 +63,10 @@ pub fn is_pid_alive(pid: i64) -> bool {
     let Ok(pid_t) = libc::pid_t::try_from(pid) else {
         return false;
     };
-    unsafe { libc::kill(pid_t, 0) == 0 }
+    if unsafe { libc::kill(pid_t, 0) != 0 } {
+        return false;
+    }
+    !is_process_zombie(pid)
 }
 
 pub fn send_signal_group(pid: i64, sig: i32) {

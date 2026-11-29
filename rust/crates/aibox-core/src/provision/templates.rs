@@ -90,7 +90,19 @@ fi
 echo "@@STAGE:72:Step 3/4 — Launching isolated OS container & applying quotas..."
 # `-s` makes Incus add an instance-level root disk when no profile defines one,
 # otherwise `-d root,...` fails with "Device not found in profile devices".
-script -q -e -c "incus launch \"$SOURCE_IMAGE\" \"$NAME\" -s {{STORAGE_POOL}} ${PROFILE_ARGS[*]} ${QUOTA_ARGS[*]}" /dev/null
+# A failed launch can still leave a created (but not started) instance behind,
+# e.g. when /dev/kvm, storage, or a quota is rejected after create. Record
+# whether the name was already taken so rollback only removes our own instance.
+INSTANCE_EXISTED=0
+if incus info "$NAME" >/dev/null 2>&1; then
+    INSTANCE_EXISTED=1
+fi
+if ! script -q -e -c "incus launch \"$SOURCE_IMAGE\" \"$NAME\" -s {{STORAGE_POOL}} ${PROFILE_ARGS[*]} ${QUOTA_ARGS[*]}" /dev/null; then
+    if [ "$INSTANCE_EXISTED" = "0" ] && incus info "$NAME" >/dev/null 2>&1; then
+        ROLLBACK_INSTANCE=1
+    fi
+    exit 1
+fi
 ROLLBACK_INSTANCE=1
 
 echo "@@STAGE:86:Step 4/4 — Mounting $WS_PATH & waiting for network IP..."

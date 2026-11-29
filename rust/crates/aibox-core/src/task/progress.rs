@@ -58,10 +58,12 @@ fn process_line(state: &mut TaskProgressState, raw_line: &str) -> bool {
     let exit_re = EXIT_RE.get_or_init(|| Regex::new(r"^@@EXIT:(\d+)$").expect("valid exit regex"));
     if let Some(caps) = exit_re.captures(line) {
         state.has_exit_code = true;
+        // A marker that does not fit an exit code is corrupt output, never a
+        // success: falling back to 0 would hide a failed task.
         state.last_exit_code = caps
             .get(1)
             .and_then(|m| m.as_str().parse::<i32>().ok())
-            .unwrap_or(0);
+            .unwrap_or(1);
         return false;
     }
 

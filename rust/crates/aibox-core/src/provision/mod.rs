@@ -45,7 +45,14 @@ pub(crate) fn is_valid_size_spec(value: &str) -> bool {
     let re = RE.get_or_init(|| {
         Regex::new(r"(?i)^\d+(?:\.\d+)?(?:GiB|MiB|TiB|GB|MB|TB)$").expect("valid size regex")
     });
-    re.is_match(value.trim())
+    let trimmed = value.trim();
+    if !re.is_match(trimmed) {
+        return false;
+    }
+    // Reject zero (reported as 0 bytes) and values that overflow `i64` bytes
+    // (saturate at `i64::MAX`) before they reach an Incus command line.
+    let bytes = crate::util::size::parse_size_bytes(trimmed);
+    bytes > 0 && bytes < i64::MAX
 }
 
 pub(crate) fn clean_limit_value(value: &str) -> String {
