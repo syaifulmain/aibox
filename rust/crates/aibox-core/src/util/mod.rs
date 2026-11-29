@@ -7,6 +7,8 @@ pub mod format;
 pub mod json;
 pub mod names;
 pub mod paths;
+#[cfg(test)]
+pub(crate) mod perf;
 pub mod shell;
 pub mod size;
 pub mod time;

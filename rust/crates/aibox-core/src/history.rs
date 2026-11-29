@@ -483,8 +483,9 @@ pub fn acknowledge_operation_history(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::util::perf::best_cpu_average_duration;
     use chrono::Duration;
-    use std::time::{Instant, SystemTime, UNIX_EPOCH};
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     struct TempDir {
         path: PathBuf,
@@ -730,7 +731,7 @@ mod tests {
     }
 
     #[test]
-    fn list_and_count_1000_entries_under_20ms() {
+    fn list_and_count_1000_entries_best_of_five_under_20ms() {
         let dir = TempDir::new("perf-1000");
         let state_dir = dir.str_path();
         let hist_dir = history_dir_path(state_dir);
@@ -748,16 +749,23 @@ mod tests {
         }
         atomic_write(&Path::new(&hist_dir).join("2026-11.jsonl"), buf.as_bytes()).unwrap();
 
-        let start = Instant::now();
-        let loaded = load_operation_history(state_dir);
-        let unread = recent_failed_history_count(&loaded, "20261118-120000-0500");
-        let elapsed = start.elapsed();
+        // Warm the page cache so the guard measures parsing and counting, not
+        // the first cold read on a loaded CI runner.
+        let warm = load_operation_history(state_dir);
+        assert_eq!(warm.len(), 1000);
 
-        assert_eq!(loaded.len(), 1000);
-        assert_eq!(unread, 99);
+        // Best of five CPU-time batches: scheduler preemption cannot fail the
+        // guard, but a parsing regression slows every batch.
+        let best_elapsed = best_cpu_average_duration(5, 5, || {
+            let loaded = load_operation_history(state_dir);
+            let unread = recent_failed_history_count(&loaded, "20261118-120000-0500");
+            assert_eq!(loaded.len(), 1000);
+            assert_eq!(unread, 99);
+            std::hint::black_box((loaded, unread));
+        });
         assert!(
-            elapsed.as_millis() < 20,
-            "1000-entry list + count took {elapsed:?}, expected < 20 ms"
+            best_elapsed.as_millis() < 20,
+            "1000-entry list + count best average took {best_elapsed:?}, expected < 20 ms"
         );
     }
 
