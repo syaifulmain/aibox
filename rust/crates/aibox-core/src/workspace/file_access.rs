@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::{Read, Seek, SeekFrom};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 
@@ -421,16 +422,60 @@ pub fn write_file_access_state(
     atomic_write(Path::new(&path), &bytes).map_err(String::from)
 }
 
+/// Maximum characters surfaced from a listener failure log. The detail ends up
+/// in a GUI status message, so a runaway listener must not echo a multi-megabyte
+/// line back into the interface.
+pub const MAX_FAILURE_DETAIL_CHARS: usize = 240;
+
+/// Only the tail of the log is read; earlier output cannot contribute to the
+/// last non-empty line and must not be loaded into memory.
+const FAILURE_DETAIL_TAIL_BYTES: u64 = 64 * 1024;
+
 pub fn read_file_access_failure_detail(log_path: &str) -> String {
-    let Ok(content) = fs::read_to_string(log_path) else {
+    if log_path.trim().is_empty() {
+        return String::new();
+    }
+    let Ok(mut file) = fs::File::open(log_path) else {
         return String::new();
     };
-    content
+    let Ok(len) = file.metadata().map(|m| m.len()) else {
+        return String::new();
+    };
+    if len > FAILURE_DETAIL_TAIL_BYTES
+        && file
+            .seek(SeekFrom::End(-(FAILURE_DETAIL_TAIL_BYTES as i64)))
+            .is_err()
+    {
+        return String::new();
+    }
+    let mut bytes = Vec::new();
+    if file
+        .take(FAILURE_DETAIL_TAIL_BYTES)
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return String::new();
+    }
+    // The tail may start in the middle of a multi-byte character, so decode
+    // lossily instead of dropping a useful failure line.
+    let content = String::from_utf8_lossy(&bytes);
+    let line = content
         .split(['\r', '\n'])
-        .rfind(|s| !s.is_empty())
+        .rfind(|s| !s.trim().is_empty())
         .map(str::trim)
-        .unwrap_or_default()
-        .to_string()
+        .unwrap_or_default();
+    cap_failure_detail(line)
+}
+
+fn cap_failure_detail(line: &str) -> String {
+    if line.len() <= MAX_FAILURE_DETAIL_CHARS {
+        return line.to_string();
+    }
+    let mut end = MAX_FAILURE_DETAIL_CHARS;
+    while end > 0 && !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &line[..end])
 }
 
 #[cfg(test)]

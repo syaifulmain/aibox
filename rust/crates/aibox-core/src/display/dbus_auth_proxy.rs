@@ -132,8 +132,17 @@ pub fn parse_bus_path(address: &str) -> Result<String, String> {
                 saw_abstract = true;
             }
         }
-        if let Some(path) = path.filter(|path| !path.is_empty()) {
-            return Ok(path);
+        if let Some(path) = path {
+            // A decoded NUL cannot name a socket file and would be truncated by
+            // the `connect(2)` call, so reject it instead of retargeting.
+            if path.contains('\0') {
+                return Err(format!(
+                    "unsupported D-Bus address '{address}': path contains a NUL byte"
+                ));
+            }
+            if !path.is_empty() {
+                return Ok(path);
+            }
         }
     }
     if saw_abstract {

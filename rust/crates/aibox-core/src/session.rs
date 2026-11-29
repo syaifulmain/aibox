@@ -323,11 +323,21 @@ pub fn strip_ansi_sequences(raw_text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Drops leading UTF-8 continuation bytes so a cut that lands inside a
+/// multi-byte character cannot turn into a replacement character.
+fn trim_partial_utf8_start(bytes: &[u8]) -> &[u8] {
+    let mut start = 0;
+    while start < bytes.len() && (bytes[start] & 0b1100_0000) == 0b1000_0000 {
+        start += 1;
+    }
+    &bytes[start..]
+}
+
 fn finalize_truncated_session_text(mut clean: String, cap: usize, mut truncated: bool) -> String {
     let utf8 = clean.as_bytes();
     if utf8.len() > cap {
         truncated = true;
-        let mut tail = &utf8[utf8.len() - cap..];
+        let mut tail = trim_partial_utf8_start(&utf8[utf8.len() - cap..]);
         if let Some(nl) = tail.iter().position(|&b| b == b'\n') {
             if nl < 256 {
                 tail = &tail[nl + 1..];
@@ -353,7 +363,7 @@ pub fn format_recorded_session_text(raw_bytes: &[u8], max_bytes: i32) -> String 
     let raw_budget = cap * 2;
     let slice = if raw_bytes.len() > raw_budget {
         truncated = true;
-        &raw_bytes[raw_bytes.len() - raw_budget..]
+        trim_partial_utf8_start(&raw_bytes[raw_bytes.len() - raw_budget..])
     } else {
         raw_bytes
     };
@@ -455,6 +465,28 @@ fn remove_session_pair_files(pair: &SessionFilePair) {
     }
 }
 
+/// True when `path` resolves inside `clean_root` (lexically and after resolving
+/// the parent directory). The session index is a plain JSON file, so a tampered
+/// or corrupt entry must never make pruning delete an unrelated host file.
+fn session_path_within_root(clean_root: &str, canon_root: &Path, path: &str) -> bool {
+    let clean = clean_path(path.trim());
+    if clean.is_empty() || !clean.starts_with(&format!("{clean_root}/")) {
+        return false;
+    }
+    let Some(parent) = Path::new(&clean).parent() else {
+        return false;
+    };
+    fs::canonicalize(parent)
+        .map(|canon_parent| canon_parent.starts_with(canon_root))
+        .unwrap_or(false)
+}
+
+fn session_pair_within_root(clean_root: &str, canon_root: &Path, pair: &SessionFilePair) -> bool {
+    session_path_within_root(clean_root, canon_root, &pair.log_path)
+        && (pair.timing_path.is_empty()
+            || session_path_within_root(clean_root, canon_root, &pair.timing_path))
+}
+
 fn file_mtime_ns(meta: &fs::Metadata) -> i128 {
     meta.modified()
         .ok()
@@ -533,12 +565,21 @@ pub fn prune_recorded_sessions(sessions_dir: &str, max_per_env: i32, max_total_b
     let Ok(env_entries) = fs::read_dir(root) else {
         return 0;
     };
+    let clean_root = clean_path(sessions_dir);
+    let Ok(canon_root) = fs::canonicalize(&clean_root) else {
+        return 0;
+    };
 
     let mut env_dirs: Vec<(String, PathBuf)> = env_entries
         .flatten()
         .filter_map(|e| {
             let p = e.path();
-            if p.is_dir() {
+            // `symlink_metadata` keeps a symlinked environment directory from
+            // pulling files outside the sessions root into the deletion set.
+            if fs::symlink_metadata(&p)
+                .map(|m| m.is_dir())
+                .unwrap_or(false)
+            {
                 let name = p.file_name()?.to_str()?.to_string();
                 Some((name, p))
             } else {
@@ -598,6 +639,13 @@ pub fn prune_recorded_sessions(sessions_dir: &str, max_per_env: i32, max_total_b
                 scan_env_session_pairs(&env_dir)
             }
         };
+
+        // Drop entries that point outside the sessions root (tampered index).
+        let indexed_count = pairs.len();
+        pairs.retain(|pair| session_pair_within_root(&clean_root, &canon_root, pair));
+        if pairs.len() != indexed_count {
+            index_dirty = true;
+        }
 
         // Newest first for per-env cap.
         pairs.sort_by(|a, b| {

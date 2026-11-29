@@ -43,6 +43,11 @@ pub fn validate_extra_mount_path(
     }
     let expanded = expand_tilde(trimmed);
     let path = Path::new(&expanded);
+    // A relative path would resolve against whatever working directory the GUI
+    // or CLI happens to have, so reject it before touching the filesystem.
+    if !path.is_absolute() {
+        return Err(format!("Host path '{expanded}' must be an absolute path."));
+    }
     if !path.is_dir() {
         return Err(format!(
             "Host path '{expanded}' does not exist or is not a directory."
