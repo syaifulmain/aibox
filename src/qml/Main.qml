@@ -47,6 +47,7 @@ AppState {
     }
 
     Item {
+        objectName: "windowShell"
         anchors.fill: parent
         // The root only owns focus while no modal is open; an open dialog's
         // focus scope then owns Tab navigation.

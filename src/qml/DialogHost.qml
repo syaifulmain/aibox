@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Window
 import "components"
 
 // Lazy-loads modal dialogs and overlays on demand so startup only parses and
@@ -6,10 +7,41 @@ import "components"
 Item {
     id: host
     property QtObject app: null
+    // Last focused control in the main window. A modal returns focus here when
+    // it closes, so the keyboard does not jump to the window shell.
+    property Item lastWindowFocusItem: null
     anchors.fill: parent
 
     readonly property Item createDialog: createLoader.item
     readonly property Item settingsPanel: settingsLoader.item
+
+    Connections {
+        target: host.app
+        function onActiveFocusItemChanged() {
+            if (!host.app || host.app.anyModalOpen)
+                return
+            const focused = host.app.activeFocusItem
+            if (!focused || focused.objectName === "windowShell")
+                return
+            host.lastWindowFocusItem = focused
+        }
+        function onAnyModalOpenChanged() {
+            if (!host.app || host.app.anyModalOpen || host.lastWindowFocusItem === null)
+                return
+            const origin = host.lastWindowFocusItem
+            // Defer past the shell's own focus binding, which runs for the same
+            // property change. The origin can disappear with a lazily unloaded
+            // panel, so ignore a stale reference instead of raising a QML error.
+            Qt.callLater(function () {
+                try {
+                    if (origin && origin.Window.window === host.app)
+                        origin.forceActiveFocus()
+                } catch (e) {
+                    // The triggering control was destroyed with its panel.
+                }
+            })
+        }
+    }
 
     component DialogLoader: Loader {
         property bool dialogOpen: false
