@@ -473,4 +473,38 @@ exit 0\n",
         assert!(script.starts_with("set -euo pipefail\n"));
         assert!(script.contains("\nincus delete 'dev-box' --force\n"));
     }
+
+    #[test]
+    fn setting_and_cleanup_scripts_target_the_expected_config_keys() {
+        let auto_on = build_set_auto_snapshot_script("dev-box", true);
+        assert!(auto_on.starts_with("set -euo pipefail\n"));
+        assert!(auto_on.contains("incus config set 'dev-box' user.aibox.autosnap=true"));
+        assert!(auto_on.contains("@@STAGE:50:") && auto_on.contains("@@STAGE:100:"));
+        let auto_off = build_set_auto_snapshot_script("dev-box", false);
+        assert!(auto_off.contains("incus config set 'dev-box' user.aibox.autosnap=false"));
+        assert!(!auto_off.contains("autosnap=true"));
+
+        let ws_on = build_set_workspace_snapshot_script("dev-box", true);
+        assert!(ws_on.contains("incus config set 'dev-box' user.aibox.wssnap=true"));
+        let ws_off = build_set_workspace_snapshot_script("dev-box", false);
+        assert!(ws_off.contains("incus config set 'dev-box' user.aibox.wssnap=false"));
+        assert!(!ws_off.contains("wssnap=true"));
+
+        let cleanup = build_delete_pre_subvol_backup_script("/ws/dev box.pre-subvol");
+        assert!(cleanup.contains("rm -rf '/ws/dev box.pre-subvol'"));
+        assert!(cleanup.contains("@@STAGE:40:"));
+    }
+
+    #[test]
+    fn create_snapshot_script_only_pairs_a_workspace_snapshot_when_enabled() {
+        let disabled = create_snapshot_script("dev-box", "snap-a", "/tmp/ws/dev-box", false);
+        assert!(disabled.contains("incus snapshot create 'dev-box' 'snap-a'"));
+        assert!(!disabled.contains("btrfs subvolume snapshot"));
+        assert!(!disabled.contains("@@STAGE:75:"));
+
+        let enabled = create_snapshot_script("dev-box", "snap-a", "/tmp/ws/dev-box", true);
+        assert!(enabled.contains("@@STAGE:75:Creating workspace Btrfs snapshot..."));
+        assert!(enabled.contains("btrfs subvolume snapshot"));
+        assert!(enabled.contains("Warning: workspace snapshot failed for dev-box/snap-a"));
+    }
 }

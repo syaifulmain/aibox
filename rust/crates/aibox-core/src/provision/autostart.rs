@@ -92,4 +92,39 @@ mod tests {
         assert!(!off.contains("boot.autostart.priority"));
         assert!(!off.contains("boot.autostart.delay"));
     }
+
+    #[test]
+    fn zero_priority_and_delay_are_unset_instead_of_written_as_zero() {
+        let script = build_set_autostart_script("srv-1", true, 0, 0);
+        let set_lines: Vec<&str> = script
+            .lines()
+            .filter(|line| line.starts_with("incus config set"))
+            .collect();
+        assert_eq!(
+            set_lines,
+            vec!["incus config set 'srv-1' boot.autostart=true"],
+            "zero values must not be appended to the set command: {script}"
+        );
+
+        // Each value is independent: priority alone keeps the delay unset line.
+        let priority_only = build_set_autostart_script("srv-1", true, 7, 0);
+        assert!(priority_only
+            .lines()
+            .any(|line| line
+                == "incus config set 'srv-1' boot.autostart=true boot.autostart.priority=7"));
+        assert!(priority_only
+            .lines()
+            .any(|line| line.starts_with("incus config unset 'srv-1' boot.autostart.delay")));
+        assert!(!priority_only.contains("boot.autostart.delay="));
+
+        let delay_only = build_set_autostart_script("srv-1", true, 0, 7);
+        assert!(delay_only
+            .lines()
+            .any(|line| line
+                == "incus config set 'srv-1' boot.autostart=true boot.autostart.delay=7"));
+        assert!(delay_only
+            .lines()
+            .any(|line| line.starts_with("incus config unset 'srv-1' boot.autostart.priority")));
+        assert!(!delay_only.contains("boot.autostart.priority="));
+    }
 }

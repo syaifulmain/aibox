@@ -123,6 +123,12 @@ pub fn build_incus_file_push_args_for_owner(
     args
 }
 
+/// Returns `true` when the `waitid` poll loop can stop: the child exited, or
+/// `waitid` failed with an error other than an interruption by a signal.
+pub(crate) fn waitid_is_done(rc: i32, errno: Option<i32>) -> bool {
+    rc == 0 || errno != Some(libc::EINTR)
+}
+
 pub(crate) fn wait_child_with_timeout(mut child: Child, timeout: Duration) -> Option<Output> {
     let pid = child.id() as libc::pid_t;
     let stdout_handle = child.stdout.take().map(|mut pipe| {
@@ -152,7 +158,8 @@ pub(crate) fn wait_child_with_timeout(mut child: Child, timeout: Duration) -> Op
                     libc::WEXITED | libc::WNOWAIT,
                 )
             };
-            if rc == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+            let errno = std::io::Error::last_os_error().raw_os_error();
+            if waitid_is_done(rc, errno) {
                 break;
             }
         }
@@ -295,4 +302,186 @@ fn build_inject_failure_message(
         zeroize_string(value);
     }
     message
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Instant;
+
+    #[test]
+    fn env_file_content_skips_invalid_names_and_shell_quotes_values() {
+        let content = build_secret_env_file_content(&[
+            ("GOOD".to_string(), "plain".to_string()),
+            ("bad name".to_string(), "ignored".to_string()),
+            ("EMPTY".to_string(), String::new()),
+            ("QUOTED".to_string(), "it's $HOME".to_string()),
+        ]);
+        assert_eq!(content, "GOOD='plain'\nEMPTY=''\nQUOTED='it'\\''s $HOME'\n");
+        assert_eq!(build_secret_env_file_content(&[]), "");
+    }
+
+    #[test]
+    fn remote_env_path_is_unique_and_under_dev_shm() {
+        let first = generate_remote_env_path();
+        let second = generate_remote_env_path();
+        assert!(first.starts_with("/dev/shm/aibox-"), "{first}");
+        assert!(first.ends_with(".env"), "{first}");
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn push_args_include_0400_mode_and_optional_owner() {
+        assert_eq!(
+            build_incus_file_push_args("/host.env", "box", "/dev/shm/x.env"),
+            vec![
+                "file",
+                "push",
+                "--mode",
+                "0400",
+                "/host.env",
+                "box/dev/shm/x.env"
+            ]
+        );
+        assert_eq!(
+            build_incus_file_push_args_for_owner(
+                "/host.env",
+                "box",
+                "/dev/shm/x.env",
+                Some((1000, 1001))
+            ),
+            vec![
+                "file",
+                "push",
+                "--mode",
+                "0400",
+                "--uid",
+                "1000",
+                "--gid",
+                "1001",
+                "/host.env",
+                "box/dev/shm/x.env"
+            ]
+        );
+    }
+
+    #[test]
+    fn host_temp_secret_file_is_private_and_contains_the_content() {
+        let path = create_host_temp_secret_file("AIBOX_TEST='1'\n").expect("temp file");
+        let mode = fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "temp secret file must be private");
+        assert_eq!(fs::read_to_string(&path).expect("read"), "AIBOX_TEST='1'\n");
+        fs::remove_file(&path).expect("remove temp file");
+        assert!(!Path::new(&path).exists());
+    }
+
+    #[test]
+    fn temp_secret_file_uses_a_writable_runtime_dir_and_falls_back_otherwise() {
+        let original = env::var_os("XDG_RUNTIME_DIR");
+        let runtime = std::env::temp_dir().join(format!(
+            "aibox-runtime-{}-{}",
+            std::process::id(),
+            unique_id128()
+        ));
+        fs::create_dir_all(&runtime).expect("create runtime dir");
+
+        // A writable runtime directory is used as-is.
+        std::env::set_var("XDG_RUNTIME_DIR", &runtime);
+        let inside = create_host_temp_secret_file("A=1\n").expect("runtime temp file");
+        assert_eq!(
+            Path::new(&inside).parent(),
+            Some(runtime.as_path()),
+            "writable XDG_RUNTIME_DIR must be used: {inside}"
+        );
+        fs::remove_file(&inside).expect("remove runtime file");
+
+        // `/proc/sys/kernel` is a directory that never accepts a new file, even
+        // when the suite runs as root, so it exercises the fallback without
+        // chmod (which does not remove root's write access to a normal dir).
+        std::env::set_var("XDG_RUNTIME_DIR", "/proc/sys/kernel");
+        let fallback = create_host_temp_secret_file("B=2\n").expect("fallback temp file");
+        assert_eq!(
+            Path::new(&fallback).parent(),
+            Some(std::env::temp_dir().as_path()),
+            "non-writable XDG_RUNTIME_DIR must fall back to the temp dir: {fallback}"
+        );
+        assert_eq!(fs::read_to_string(&fallback).expect("read"), "B=2\n");
+        fs::remove_file(&fallback).expect("remove fallback file");
+        let _ = fs::remove_dir_all(&runtime);
+
+        match original {
+            Some(value) => std::env::set_var("XDG_RUNTIME_DIR", value),
+            None => std::env::remove_var("XDG_RUNTIME_DIR"),
+        }
+    }
+
+    #[test]
+    fn waitid_polling_stops_on_exit_or_non_interrupted_errors() {
+        assert!(waitid_is_done(0, None));
+        assert!(waitid_is_done(0, Some(libc::EINTR)));
+        assert!(!waitid_is_done(-1, Some(libc::EINTR)));
+        assert!(waitid_is_done(-1, Some(libc::ECHILD)));
+        assert!(waitid_is_done(-1, None));
+    }
+
+    #[test]
+    fn empty_pairs_skip_injection_entirely() {
+        assert_eq!(
+            push_environment_secrets_to_container("box", &[]).expect("skip"),
+            None
+        );
+        assert_eq!(
+            push_environment_secrets_to_container_redacting("box", &[], Some((1, 2)), &[])
+                .expect("skip"),
+            None
+        );
+    }
+
+    #[test]
+    fn inject_failure_message_trims_redacts_and_falls_back_when_blank() {
+        let pairs = vec![
+            ("FIRST".to_string(), "value-one".to_string()),
+            ("SECOND".to_string(), String::new()),
+        ];
+        let known = vec![
+            "value-one".to_string(),
+            "other-secret".to_string(),
+            String::new(),
+        ];
+        let message =
+            build_inject_failure_message(b"  error: value-one and other-secret  ", &pairs, &known);
+        assert_eq!(message, "error: [REDACTED] and [REDACTED]");
+        assert_eq!(
+            build_inject_failure_message(b"   \n\t ", &pairs, &known),
+            INJECT_FAILED_MESSAGE
+        );
+    }
+
+    #[test]
+    fn wait_child_with_timeout_collects_output_and_kills_slow_children() {
+        let fast = Command::new("/bin/sh")
+            .args(["-c", "echo out; echo err >&2; exit 3"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn fast child");
+        let output = wait_child_with_timeout(fast, Duration::from_secs(10)).expect("fast output");
+        assert_eq!(output.status.code(), Some(3));
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "out");
+        assert_eq!(String::from_utf8_lossy(&output.stderr).trim(), "err");
+
+        let slow = Command::new("/bin/sh")
+            .args(["-c", "sleep 30"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn slow child");
+        let started = Instant::now();
+        assert!(wait_child_with_timeout(slow, Duration::from_millis(50)).is_none());
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "timeout path must not wait for the child"
+        );
+    }
 }

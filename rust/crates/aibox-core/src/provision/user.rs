@@ -293,4 +293,55 @@ mod tests {
         assert!(script.contains("chown -R \"$2:$3\" \"$1\""));
         assert!(script.contains("'/run/user/1000' 1000 1000"));
     }
+
+    #[test]
+    fn runtime_dir_snippet_ignores_blank_or_unrelated_session_values() {
+        let user = LoginUser {
+            name: "dev".to_string(),
+            uid: 1000,
+            gid: 1000,
+        };
+        for session_env in [
+            vec![("XDG_RUNTIME_DIR".to_string(), "   ".to_string())],
+            vec![("XDG_RUNTIME_DIR".to_string(), String::new())],
+            vec![("OTHER".to_string(), "/run/user/1000".to_string())],
+        ] {
+            assert_eq!(
+                build_runtime_dir_owner_snippet("box", &user, &session_env),
+                "",
+                "unexpected snippet for {session_env:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn derive_default_login_username_truncates_and_replaces_unsupported_characters() {
+        // Longer host names are truncated to the 32 character limit.
+        let derived = derive_default_login_username(&"A".repeat(40));
+        assert_eq!(derived, "a".repeat(MAX_LOGIN_USERNAME_LEN));
+        assert_eq!(derived.len(), MAX_LOGIN_USERNAME_LEN);
+
+        // Uppercase is lowered, unsupported characters become '-', and a name
+        // that would start with a digit or '-' gets an '_' prefix.
+        assert_eq!(
+            derive_default_login_username("Ünïcode User!"),
+            "_-n-code-user-"
+        );
+        assert_eq!(derive_default_login_username("9"), "_9");
+        assert_eq!(derive_default_login_username("  Dev  "), "dev");
+        // '_', '-', and digits survive sanitizing unchanged.
+        assert_eq!(derive_default_login_username("Saep_User-2"), "saep_user-2");
+        assert_eq!(derive_default_login_username("_-keep"), "_-keep");
+    }
+
+    #[test]
+    fn create_user_snippet_quotes_hostile_names_and_uid_zero() {
+        let snippet = build_create_user_snippet(&NewUserSpec {
+            name: "dev'x".to_string(),
+            has_sudo: false,
+            preferred_uid: 0,
+        });
+        assert!(snippet.contains("aibox-user 'dev'\\''x' 0 0"), "{snippet}");
+        assert!(snippet.contains("seq 1 60"));
+    }
 }

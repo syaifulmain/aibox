@@ -1003,4 +1003,53 @@ mod tests {
         assert_eq!(prune.len(), 1);
         assert_eq!(prune[0].0, "/b/dev-1.tar.gz");
     }
+
+    #[test]
+    fn backups_dir_path_appends_the_backups_segment() {
+        assert_eq!(backups_dir_path("/srv/aibox"), "/srv/aibox/backups");
+        // A path with a space must stay untouched; only the suffix is added.
+        assert_eq!(backups_dir_path("/srv/ai box"), "/srv/ai box/backups");
+    }
+
+    #[test]
+    fn json_wrappers_serialize_orphan_and_stale_reports() {
+        let dir = TempDir::new("json-wrappers");
+        let ws_base = dir.path().join("ws");
+        let backups_dir = dir.path().join("backups");
+        fs::create_dir_all(ws_base.join("orphan-env")).unwrap();
+        fs::create_dir_all(&backups_dir).unwrap();
+        let ws_text = ws_base.to_string_lossy().to_string();
+        let backups_text = backups_dir.to_string_lossy().to_string();
+
+        // Malformed and non-array environment JSON degrade to an empty report.
+        let empty_ws = dir.path().join("empty-ws");
+        fs::create_dir_all(&empty_ws).unwrap();
+        let empty_ws_text = empty_ws.to_string_lossy().to_string();
+        assert_eq!(
+            detect_orphans_json("not json", &empty_ws_text, &backups_text),
+            "[]"
+        );
+        assert_eq!(
+            detect_orphans_json("{\"name\":\"box\"}", &empty_ws_text, &backups_text),
+            "[]"
+        );
+
+        let orphans: Value =
+            serde_json::from_str(&detect_orphans_json("[]", &ws_text, &backups_text))
+                .expect("orphans json parses");
+        assert_eq!(orphans[0]["kind"], "workspace");
+        assert_eq!(orphans[0]["name"], "orphan-env");
+
+        let stale: Value = serde_json::from_str(&build_stale_report_json(
+            "[]",
+            &ws_text,
+            &backups_text,
+            30,
+            1_700_000_000,
+        ))
+        .expect("stale report json parses");
+        assert_eq!(stale["staleDays"], 30);
+        assert_eq!(stale["orphanCount"], 1);
+        assert_eq!(stale["orphans"][0]["name"], "orphan-env");
+    }
 }

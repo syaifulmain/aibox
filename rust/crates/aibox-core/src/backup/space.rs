@@ -176,3 +176,118 @@ pub fn check_export_space_json(
     ))
     .unwrap_or_default()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::symlink;
+    use std::path::{Path, PathBuf};
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(prefix: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "aibox-space-{prefix}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0)
+            ));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).expect("create temp dir");
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn disk_space_requires_margin_and_rejects_negative_or_overflowing_inputs() {
+        assert!(has_sufficient_disk_space(0, SAFETY_MARGIN_BYTES));
+        assert!(!has_sufficient_disk_space(0, SAFETY_MARGIN_BYTES - 1));
+        assert!(!has_sufficient_disk_space(-1, i64::MAX));
+        assert!(!has_sufficient_disk_space(1_024, -1));
+        // `required + margin` overflows for i64::MAX, so it can never fit.
+        assert!(!has_sufficient_disk_space(i64::MAX, i64::MAX));
+        assert!(has_sufficient_disk_space(
+            i64::MAX - SAFETY_MARGIN_BYTES,
+            i64::MAX
+        ));
+    }
+
+    #[test]
+    fn directory_size_sums_only_regular_files_and_skips_symlinks() {
+        let dir = TempDir::new("size");
+        let outside_dir = TempDir::new("size-outside");
+        fs::write(dir.path().join("a.bin"), [0u8; 7]).expect("write a");
+        let nested = dir.path().join("nested/deeper");
+        fs::create_dir_all(&nested).expect("create nested");
+        fs::write(nested.join("b.bin"), [0u8; 11]).expect("write b");
+        let outside = outside_dir.path().join("outside.bin");
+        fs::write(&outside, [0u8; 1_000]).expect("write outside");
+        symlink(&outside, dir.path().join("file-link")).expect("file symlink");
+        symlink(dir.path().join("nested"), dir.path().join("dir-link")).expect("dir symlink");
+        symlink(dir.path().join("missing"), dir.path().join("dangling")).expect("dangling symlink");
+
+        assert_eq!(directory_size_bytes(&dir.path().to_string_lossy()), 18);
+        assert_eq!(directory_size_bytes(&outside.to_string_lossy()), 1_000);
+        assert_eq!(directory_size_bytes(""), 0);
+        assert_eq!(
+            directory_size_bytes(&dir.path().join("missing").to_string_lossy()),
+            0
+        );
+    }
+
+    #[test]
+    fn available_disk_bytes_handles_relative_and_root_paths() {
+        let dir = TempDir::new("available");
+        assert!(available_disk_bytes(&dir.path().to_string_lossy()) > 0);
+        assert!(available_disk_bytes(&dir.path().join("not/created").to_string_lossy()) > 0);
+        // A relative path that does not exist walks up to `.` instead of failing.
+        assert!(available_disk_bytes("aibox-does-not-exist-123456") > 0);
+        // The root has no non-empty parent, so the walk stops at `/`.
+        assert!(available_disk_bytes("/") > 0);
+        assert_eq!(available_disk_bytes(""), -1);
+    }
+
+    #[test]
+    fn export_space_reports_demo_estimate_and_ignores_blank_workspace() {
+        let report = check_export_space(1024, "", "   ", true, true, "/nowhere");
+        assert_eq!(report["ok"], true);
+        assert_eq!(report["estimatedBytes"].as_i64(), Some(1024));
+        assert_eq!(report["estimatedDisplay"].as_str(), Some("1 KiB"));
+        assert_eq!(
+            report["availableBytes"].as_i64(),
+            Some(DEMO_AVAILABLE_BYTES)
+        );
+        assert_eq!(report["availableDisplay"].as_str(), Some("40.0 GiB"));
+        assert_eq!(report["message"].as_str(), Some(""));
+
+        // A negative disk usage string falls back to the display string, then
+        // to the conservative instance default when that does not parse.
+        let from_display = check_export_space(-5, "1MiB", "", false, true, "/nowhere");
+        assert_eq!(from_display["estimatedBytes"].as_i64(), Some(1024 * 1024));
+        let from_default = check_export_space(-1, "   ", "", false, true, "/nowhere");
+        assert_eq!(
+            from_default["estimatedBytes"].as_i64(),
+            Some(FALLBACK_INSTANCE_BYTES)
+        );
+
+        let json: serde_json::Value = serde_json::from_str(&check_export_space_json(
+            1024, "", "", false, true, "/nowhere",
+        ))
+        .expect("space json parses");
+        assert_eq!(json["ok"], true);
+    }
+}
