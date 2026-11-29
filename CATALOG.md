@@ -78,12 +78,12 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
-### Two-Tier Verification Workflow (`AGENTS.md`, `README.md`)
+### Targeted Verification by Default, Full Suite on Request (`AGENTS.md`, `README.md`)
 
-- **Why**: running `./bin/test` (full workspace, Qt, QML, golden, doctests) and `./bin/install` in every session dominated the cost of small changes.
-- **Session loop**: format, clippy the touched crate, and run only the relevant test file or filter; do not run the full suite, install, visual matrix, or QML matrix.
-- **Batch gate**: at the end of a batch, before merge/push, run `./bin/install`, `./bin/test`, `./bin/test --nextest`, coverage (`aibox-core` and `aibox-app`), and the visual/QML checks when relevant. Failures are fixed in a dedicated session; the batch gate is never left red.
-- **Documentation**: `temp/README.md`, `temp/PLAN-batch3.md`, and sessions 26–33 now describe targeted verification per session and a single batch gate.
+- **Default**: every feature, fix, or test change adds or updates the tests that cover it, then runs only those tests (format, the touched crate's clippy, and the relevant test file or filter). A change without related tests is not finished.
+- **Full suite only on request**: `./bin/install`, `./bin/test`, `./bin/test --nextest`, coverage (`aibox-core` and `aibox-app`), and the visual/QML matrix run only when the user explicitly asks. They are not part of the normal per-change workflow and are not run automatically at the end of a batch.
+- **Reporting**: normal changes report exactly which targeted tests ran and state that the full suite was not run. Failures found during an on-demand full run are fixed before reporting; out-of-scope issues go to `temp/NOTES.md`.
+- **Documentation**: `temp/README.md`, `temp/PLAN-batch3.md`, and sessions 26–33 now describe targeted verification per session and an on-request full run.
 
 ### Coverage Runs Skip CPU-Time Performance Guards (`src/history.rs`, `src/incus/list/mod.rs`, `src/theme/palette/mod.rs`)
 

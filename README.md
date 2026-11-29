@@ -59,7 +59,7 @@ Build and install the application into `~/.local/` (no `sudo` required):
 ./bin/install
 ```
 
-Run the test suite:
+Run the full test suite (on demand):
 
 ```bash
 ./bin/test
@@ -139,10 +139,11 @@ For headless scripting and terminal workflows, use `aibox [--project <dir>] <com
 ./bin/install   # build and install into ~/.local/ (or --system for makepkg)
 ```
 
-Verification has two tiers. While working on one area, run only the checks that
-cover it (format, the touched crate's clippy, and the relevant test file or
-filter). The full gate (`./bin/install`, `./bin/test`, coverage, and the visual
-matrix) runs once at the end of a batch, before merge or push:
+Verification is targeted by default. A feature or fix must add or update the
+tests that cover it and run only those tests (format, the touched crate's
+clippy, and the relevant test file or filter). The full suite
+(`./bin/install`, `./bin/test`, coverage, visual matrix) runs only when you
+explicitly ask for it:
 
 ```bash
 cargo fmt --all --check
@@ -150,7 +151,8 @@ cargo clippy -p aibox-core --all-targets -- -D warnings
 cargo test -p aibox-core --release --locked --test backup_integrity
 ```
 
-See `AGENTS.md` for the exact session-loop and batch-gate checklist.
+See `AGENTS.md` for the targeted-verification checklist and the on-demand full
+verification commands.
 
 `rust/fuzz` is a standalone Cargo workspace with seven `cargo-fuzz` targets for
 external input: `incus_list_parse` (`incus list` JSON), `cli_parse_args`

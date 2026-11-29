@@ -8,13 +8,13 @@ truth.
 
 ## Verification workflow
 
-AIBox uses two verification tiers. A **session** (one feature, bug fix, or test
-batch) runs only the checks that cover its touched area. The **batch gate** runs
-the full suite once, at the end of a batch, before merge, push, or release.
-Running `./bin/test` and `./bin/install` in every session is wasteful; keep the
-session loop targeted.
+AIBox uses targeted verification by default. Every feature, UI change, behaviour
+change, bug fix, or test session must add or update the tests that cover the
+change and run **only those tests**. The full workspace suite is run **only when
+the user explicitly asks for it** (for example "run the full test suite" or
+"test semuanya"); never run it automatically at the end of a session or batch.
 
-### Session loop (every change)
+### Default: targeted verification (every change)
 
 1. Format and lint the touched crate(s):
 
@@ -26,7 +26,10 @@ session loop targeted.
 
    Use `--workspace` only when the change crosses crate boundaries.
 
-2. Run only the tests that cover the change:
+2. Add or update the tests that cover the change. A feature or behaviour change
+   without a related test is not finished.
+
+3. Run only the tests that cover the change:
 
    ```bash
    # One integration test file
@@ -43,21 +46,22 @@ session loop targeted.
    cargo nextest run -p aibox-core -E 'test(backup_integrity)'
    ```
 
-   Run `--test golden` only when the change affects golden output. Do **not**
-   run `./bin/test`, `./bin/install`, the full QML matrix, or the visual
-   regression in a normal session; those belong to the batch gate. Add the
-   smallest related test file to the run when shared behaviour is touched.
+   Run `--test golden` only when the change affects golden output, and run the
+   visual/QML matrix only when the change touches UI or theme. Do **not** run
+   `./bin/test` or `./bin/install` unless the user asked for full verification.
 
-3. Update documentation in the same change:
+4. Update documentation in the same change:
 
    - Add a changelog entry in [CATALOG.md](CATALOG.md).
    - Update [README.md](README.md) when a feature, shortcut, dependency, or
      option changes.
 
-4. If a targeted test passes but the full suite is not run, say so explicitly
-   in the session summary. Never claim the batch is finished.
+5. Report exactly which tests ran. If the full suite was not run (the normal
+   case), say so explicitly.
 
-### Batch gate (end of a batch, before merge/push/release)
+### Full verification (only on explicit user request)
+
+When the user asks for the full suite, run:
 
 1. `./bin/install`
 2. `./bin/test`
@@ -65,12 +69,13 @@ session loop targeted.
 4. `./bin/coverage` (and `./bin/coverage -p aibox-app` when app Rust changed).
 5. UI/theme changes: `theme_visual_diff -- --ignored`, `qml_lint`, and
    `theme_matrix`.
-6. Fix every failure before declaring the batch done. If a failure is outside
-   the batch scope, record it in `temp/NOTES.md` and fix it in a dedicated
-   session; never leave the batch gate red.
 
-`./bin/build` remains the compile-only fast loop. `./bin/install` is a batch
-gate step, not a per-session step.
+Fix every failure before reporting completion. If a failure is outside the
+scope of the request, record it in `temp/NOTES.md` and fix it in a dedicated
+change; never leave the full verification red.
+
+`./bin/build` remains the compile-only fast loop. `./bin/install` and
+`./bin/test` are on-demand verification steps, not per-change steps.
 
 ## Repository layout
 
@@ -243,10 +248,10 @@ alias that matches its import path.
 
 ## Definition of done
 
-- Session loop: targeted tests for the touched area pass, with no new compiler
-  warnings.
-- Batch gate: `./bin/install` and `./bin/test` pass, plus coverage/visual checks
-  when relevant.
+- The change adds or updates the tests that cover it, and those targeted tests
+  pass with no new compiler warnings.
+- The full suite is run only when the user explicitly asks; a normal change
+  reports which targeted tests ran instead.
 - No new compiler warnings and no QML warnings (binding loops, undefined
   references, type errors).
 - Changelog and README are updated.
