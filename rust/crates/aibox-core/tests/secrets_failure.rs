@@ -9,7 +9,7 @@ mod common;
 use std::env;
 use std::ffi::OsString;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -554,4 +554,123 @@ fn failed_store_write_keeps_previous_file_byte_identical() {
     // Reloading must still see only the persisted value.
     state.reload_secrets(false);
     assert!(state.secrets.iter().all(|(name, _)| name != "NEW_KEY"));
+}
+
+fn loose_environment_store(dir: &Path, contents: &[u8]) -> PathBuf {
+    let secrets_dir = dir.join("secrets.d");
+    fs::create_dir_all(&secrets_dir).expect("create secrets.d");
+    let store = secrets_dir.join("alpha.json");
+    fs::write(&store, contents).expect("write environment store");
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o640))
+        .expect("set insecure permissions");
+    store
+}
+
+#[test]
+fn environment_store_permissions_are_repaired_before_values_are_read() {
+    let _guard = EnvGuard::acquire();
+    let dir = common::TempDir::new("secrets-env-permission-repair");
+    let old_canary = canary();
+    let new_canary = canary();
+    let original = format!("{{\"secrets\":[{{\"name\":\"OLD_KEY\",\"value\":\"{old_canary}\"}}]}}");
+    let store = loose_environment_store(dir.path(), original.as_bytes());
+    let secrets_path = text_path(&dir.path().join("secrets.json"));
+
+    let mut state = SecretsState::new(secrets_path);
+    state
+        .save_environment_secret("alpha", "NEW_KEY", &new_canary, &[], false)
+        .expect("save must repair 0640 and preserve the existing value");
+
+    let mode = fs::metadata(&store)
+        .expect("stat repaired store")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600, "repaired store must be private");
+    let persisted = fs::read_to_string(&store).expect("read repaired store");
+    assert!(persisted.contains(&old_canary), "old value was lost");
+    assert!(persisted.contains(&new_canary), "new value was not written");
+    assert!(!persisted.contains("\"disabled\"") || persisted.contains("\"disabled\":[]"));
+
+    // The other two mutators use the same repair path.
+    state
+        .set_environment_local_secret_enabled("alpha", "NEW_KEY", false, &[], false)
+        .expect("disabling must also repair permissions");
+    state
+        .delete_environment_secret("alpha", "NEW_KEY", &[], false)
+        .expect("deleting must also repair permissions");
+    let mode = fs::metadata(&store)
+        .expect("stat store")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600);
+}
+
+#[test]
+fn rejected_environment_store_write_keeps_loose_file_byte_identical() {
+    let _guard = EnvGuard::acquire();
+    let dir = common::TempDir::new("secrets-env-rejected");
+    let canary_value = canary();
+    let original =
+        format!("{{\"secrets\":[{{\"name\":\"OLD_KEY\",\"value\":\"{canary_value}\"}}]}}");
+    let store = loose_environment_store(dir.path(), original.as_bytes());
+    let mut state = SecretsState::new(text_path(&dir.path().join("secrets.json")));
+
+    // An invalid name is rejected before any chmod or write is attempted.
+    let err = state
+        .save_environment_secret("alpha", "bad name", &canary(), &[], false)
+        .expect_err("invalid secret name must be rejected");
+    assert!(!err.to_string().is_empty());
+    assert_eq!(fs::read(&store).expect("read store"), original.as_bytes());
+    assert_eq!(
+        fs::metadata(&store).unwrap().permissions().mode() & 0o777,
+        0o640,
+        "a rejected write must not silently change permissions"
+    );
+}
+
+#[test]
+fn fallback_secret_file_uses_private_aibox_directory_and_cleans_up() {
+    let _guard = EnvGuard::acquire();
+    let dir = common::TempDir::new("secrets-fallback-dir");
+    let tmp_dir = dir.path().join("tmp");
+    fs::create_dir_all(&tmp_dir).expect("create tmp dir");
+    let runtime_file = dir.path().join("runtime-file");
+    fs::write(&runtime_file, b"not a directory").expect("write runtime blocker");
+
+    env::set_var("XDG_RUNTIME_DIR", &runtime_file);
+    env::set_var("TMPDIR", &tmp_dir);
+
+    let path = create_host_temp_secret_file("AIBOX_CANARY='1'\n").expect("fallback temp file");
+    let fallback_dir = tmp_dir.join("aibox");
+    assert_eq!(
+        Path::new(&path).parent(),
+        Some(fallback_dir.as_path()),
+        "fallback must land in a private aibox/ subdirectory: {path}"
+    );
+    assert_eq!(
+        fs::metadata(&fallback_dir)
+            .expect("stat fallback dir")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    fs::remove_file(&path).expect("remove fallback file");
+
+    // A symlinked fallback directory is an attack surface, not a usable temp dir.
+    fs::remove_dir(&fallback_dir).expect("remove empty fallback dir");
+    symlink(dir.path().join("outside"), &fallback_dir).expect("symlink fallback dir");
+    let err = create_host_temp_secret_file("AIBOX_CANARY='2'\n")
+        .expect_err("symlinked fallback directory must be refused");
+    assert!(matches!(err, SecretsError::TempFile(_)), "got: {err}");
+}
+
+fn text_path(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
 }

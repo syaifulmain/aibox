@@ -3,8 +3,8 @@
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::path::Path;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc;
 use std::thread;
@@ -34,8 +34,44 @@ pub fn build_secret_env_file_content(secrets: &[(String, String)]) -> String {
     out
 }
 
+/// Private `aibox/` directory used when `$XDG_RUNTIME_DIR` is missing or
+/// unusable. The dedicated `0700` directory makes the fallback visible and
+/// keeps it isolated from unrelated files in the shared temp dir.
+fn fallback_secret_dir() -> Result<PathBuf, SecretsError> {
+    let dir = env::temp_dir().join("aibox");
+    match fs::symlink_metadata(&dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(SecretsError::TempFile(
+                    "Temporary secret directory is unsafe.",
+                ));
+            }
+            if meta.permissions().mode() & 0o077 != 0 {
+                fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).map_err(|_| {
+                    SecretsError::TempFile("Could not secure temporary secret directory.")
+                })?;
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&dir)
+                .map_err(|_| {
+                    SecretsError::TempFile("Could not create temporary secret directory.")
+                })?;
+        }
+        Err(_) => {
+            return Err(SecretsError::TempFile(
+                "Could not inspect temporary secret directory.",
+            ));
+        }
+    }
+    Ok(dir)
+}
+
 /// Creates a `0600` (`O_CREAT | O_EXCL`) temporary `.env` file in `$XDG_RUNTIME_DIR`
-/// (falling back to `std::env::temp_dir()`) and writes `content` to it.
+/// (falling back to a private `aibox/` directory under `std::env::temp_dir()`)
+/// and writes `content` to it.
 pub fn create_host_temp_secret_file(content: &str) -> Result<String, SecretsError> {
     let runtime_dir = match env::var("XDG_RUNTIME_DIR") {
         Ok(val) => {
@@ -44,10 +80,10 @@ pub fn create_host_temp_secret_file(content: &str) -> Result<String, SecretsErro
             if !trimmed.is_empty() && p.is_dir() && is_writable_dir(p) {
                 trimmed.to_string()
             } else {
-                env::temp_dir().to_string_lossy().into_owned()
+                fallback_secret_dir()?.to_string_lossy().into_owned()
             }
         }
-        Err(_) => env::temp_dir().to_string_lossy().into_owned(),
+        Err(_) => fallback_secret_dir()?.to_string_lossy().into_owned(),
     };
 
     let path = clean_path(&format!("{runtime_dir}/aibox-{}.env", unique_id128()));
@@ -401,13 +437,23 @@ mod tests {
         // chmod (which does not remove root's write access to a normal dir).
         std::env::set_var("XDG_RUNTIME_DIR", "/proc/sys/kernel");
         let fallback = create_host_temp_secret_file("B=2\n").expect("fallback temp file");
+        let fallback_dir = std::env::temp_dir().join("aibox");
         assert_eq!(
             Path::new(&fallback).parent(),
-            Some(std::env::temp_dir().as_path()),
-            "non-writable XDG_RUNTIME_DIR must fall back to the temp dir: {fallback}"
+            Some(fallback_dir.as_path()),
+            "fallback must use the private aibox/ subdirectory: {fallback}"
+        );
+        assert_eq!(
+            fs::metadata(&fallback_dir)
+                .expect("stat fallback dir")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
         );
         assert_eq!(fs::read_to_string(&fallback).expect("read"), "B=2\n");
         fs::remove_file(&fallback).expect("remove fallback file");
+        let _ = fs::remove_dir(&fallback_dir);
         let _ = fs::remove_dir_all(&runtime);
 
         match original {

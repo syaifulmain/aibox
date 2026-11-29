@@ -21,7 +21,8 @@ use common::{nul_separated_argv, set_mtime, TempDir};
 use aibox_core::snapshot::workspace::workspace_snapshot_dir;
 use aibox_core::workspace::diff::{
     cap_diff_lines, has_intermediate_symlink_escape, is_likely_binary_data, is_safe_relative_path,
-    prepare_file_diff, shape_file_diff_output, FileDiffPrep, DEFAULT_MAX_DIFF_LINES,
+    prepare_file_diff, restore_single_file, shape_file_diff_output, FileDiffPrep,
+    DEFAULT_MAX_DIFF_LINES,
 };
 use aibox_core::workspace::file_access::{
     apply_file_access_state, build_file_access_mount_script, choose_file_access_port,
@@ -256,6 +257,34 @@ fn apply_file_access_state_drops_dead_and_missing_environments() {
 
     assert_eq!(stop_file_access_process(&state, "alpha"), None);
     assert_eq!(stop_file_access_process(&state, ""), None);
+}
+
+#[test]
+fn file_access_state_pointing_at_another_live_process_is_never_trusted() {
+    let dir = TempDir::new("fa-other-pid");
+    let state = text(dir.path());
+    let own_pid = std::process::id() as i64;
+
+    // The state claims our PID, but no test runner is an `incus file mount`
+    // listener, so the guard must refuse to signal or keep it active.
+    write_state(&state, "alpha", own_pid, 2233);
+    assert!(!file_access_process_alive(own_pid, "alpha"));
+    let result = apply_file_access_state(
+        &state,
+        &[FileAccessEnvInput {
+            name: "alpha".to_string(),
+            running: true,
+        }],
+    );
+    assert!(!result.envs[0].active);
+    assert_eq!(result.envs[0].port, 0);
+    assert!(result.pending_kills.is_empty());
+    kill_file_access_if_alive(own_pid, "alpha", 9);
+    assert_eq!(
+        std::process::id() as i64,
+        own_pid,
+        "a foreign PID was signalled"
+    );
 }
 
 #[test]
@@ -870,4 +899,42 @@ fn diff_capping_and_exit_shaping_are_exact() {
     late_nul.push(0);
     assert!(!is_likely_binary_data(&late_nul));
     assert!(is_likely_binary_data(b"PK\x03\x04\x00"));
+}
+
+#[test]
+fn restore_rejects_snapshot_symlinks_that_escape_the_workspace() {
+    let dir = TempDir::new("restore-symlink-policy");
+    let outside = dir.path().join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("sentinel.txt"), "untouched\n").unwrap();
+
+    let ws = dir.path().join("workspaces/box1");
+    fs::create_dir_all(ws.join("sub")).unwrap();
+    let snap_root = PathBuf::from(workspace_snapshot_dir(&text(&ws), "box1")).join("s1");
+    fs::create_dir_all(snap_root.join("sub")).unwrap();
+
+    symlink("/etc", snap_root.join("absolute")).unwrap();
+    symlink("../../etc", snap_root.join("sub/parent_escape")).unwrap();
+    symlink("sibling.txt", snap_root.join("safe")).unwrap();
+
+    for relative in ["absolute", "sub/parent_escape"] {
+        let err = restore_single_file("box1", "s1", &text(&ws), relative)
+            .expect_err("escaping snapshot symlink must be refused");
+        assert!(err.contains("outside workspace"), "unexpected error: {err}");
+        assert!(
+            !ws.join(relative).exists(),
+            "no link may be planted for {relative}"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(outside.join("sentinel.txt")).unwrap(),
+        "untouched\n"
+    );
+
+    // A relative target that resolves inside the workspace stays restorable.
+    restore_single_file("box1", "s1", &text(&ws), "safe").unwrap();
+    assert_eq!(
+        fs::read_link(ws.join("safe")).unwrap(),
+        PathBuf::from("sibling.txt")
+    );
 }

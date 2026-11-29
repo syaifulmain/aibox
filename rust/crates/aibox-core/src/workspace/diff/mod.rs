@@ -11,7 +11,7 @@ pub use file::{
 };
 pub use restore::restore_single_file;
 pub use rsync::{
-    build_rsync_exclude_args, build_workspace_diff_args, parse_rsync_itemize,
+    build_rsync_exclude_args, build_workspace_diff_args, is_safe_itemize_path, parse_rsync_itemize,
     process_workspace_diff_output, workspace_root_mtime_nanos, DiffEntry, DiffSummary,
     ParsedRsyncItemize, StreamingRsyncParser, WorkspaceDiffCache, WorkspaceDiffResult,
     DEFAULT_MAX_DIFF_ENTRIES,

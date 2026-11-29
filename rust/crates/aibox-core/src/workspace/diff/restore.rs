@@ -245,6 +245,14 @@ pub fn restore_single_file(
         let Ok(target) = fs::read_link(src_path) else {
             return Err(format!("Could not restore symlink: {relative_path}"));
         };
+        // Decision A (session 28): a snapshot symlink whose target resolves
+        // outside the workspace is refused, so restore cannot plant an escape
+        // route in the workspace for a later operation to follow.
+        if symlink_escapes_root(&ws_root_canon, &parent_canon, &target) {
+            return Err(format!(
+                "Refusing to restore symlink pointing outside workspace: {relative_path}"
+            ));
+        }
         let c_target = to_cstring(&target.to_string_lossy())?;
         // SAFETY: `c_target`, `cur_fd`, and `c_tmp` are valid.
         let sym_rc =
@@ -473,11 +481,13 @@ mod tests {
             );
         }
 
-        // A snapshot symlink to an outside directory is recreated as a link;
-        // restoring it must never touch the outside target.
+        // Session 28 decision A: a snapshot symlink resolving outside the
+        // workspace is refused, so no escape route is planted in the workspace.
         symlink(&outside, snap.join("dir_link")).unwrap();
-        restore_single_file("box1", "s1", ws_str, "dir_link").unwrap();
-        assert_eq!(fs::read_link(ws.join("dir_link")).unwrap(), outside);
+        let err = restore_single_file("box1", "s1", ws_str, "dir_link")
+            .expect_err("snapshot symlink escaping the workspace must be rejected");
+        assert!(err.contains("outside workspace"), "unexpected err: {err}");
+        assert!(!ws.join("dir_link").exists());
         assert_eq!(
             fs::read_to_string(outside.join("sentinel.txt")).unwrap(),
             "unchanged\n"

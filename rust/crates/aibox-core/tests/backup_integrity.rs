@@ -317,6 +317,60 @@ fn shell_generated_manifest_round_trips_through_rust_parser() {
     verify_backup_archive(&text(&instance), &text(&workspace)).expect("shell manifest verifies");
 }
 
+#[test]
+fn shell_generated_manifest_escapes_hostile_env_names() {
+    let dir = common::TempDir::new("shell-manifest-hostile-names");
+    let bin_dir = dir.path().join("bin");
+    fs::create_dir_all(&bin_dir).expect("create stub bin dir");
+    let incus = bin_dir.join("incus");
+    fs::write(
+        &incus,
+        "#!/bin/sh\nif [ \"$1\" = \"export\" ]; then printf 'instance-export-bytes' > \"$3\"; fi\nexit 0\n",
+    )
+    .expect("write incus stub");
+    fs::set_permissions(&incus, fs::Permissions::from_mode(0o755)).expect("chmod incus stub");
+    let path_var = format!(
+        "{}:{}",
+        bin_dir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+
+    // Quotes, backslashes, newlines and non-ASCII all have to survive the
+    // shell-to-manifest hop as a single valid JSON string.
+    let hostile_names = ["a\"b", "a\\b", "line1\nline2", "café-日本"];
+    for (index, name) in hostile_names.iter().enumerate() {
+        let backup = dir.path().join(format!("hostile-{index}.tar.gz"));
+        let script = aibox_core::backup::export_environment_script_with_options(
+            name,
+            &text(&backup),
+            "",
+            "",
+            CompressionCodec::Gzip,
+            true,
+        );
+        let output = Command::new("/bin/bash")
+            .args(["-c", &script])
+            .env("PATH", &path_var)
+            .output()
+            .expect("run export script");
+        assert!(
+            output.status.success(),
+            "export failed for {name:?}: {}",
+            stderr_text(&output)
+        );
+
+        let raw = fs::read_to_string(manifest_path_for(&text(&backup))).expect("read manifest");
+        let parsed: serde_json::Value = serde_json::from_str(&raw)
+            .unwrap_or_else(|err| panic!("manifest is not valid JSON for {name:?}: {err}\n{raw}"));
+        assert_eq!(parsed["envName"].as_str(), Some(*name));
+        let manifest = read_backup_manifest(&text(&backup))
+            .expect("parse manifest")
+            .expect("manifest exists");
+        assert_eq!(manifest.env_name, *name);
+        assert_eq!(manifest.archive_sha256, sha256_file(&backup).unwrap());
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Export request validation
 // ---------------------------------------------------------------------------
@@ -707,6 +761,33 @@ fn validate_orphan_path_rejects_outside_paths_and_symlinks() {
         prepare_delete_orphan_as_admin("workspace", &vanished, &ws, &backups, &text(&state), true)
             .unwrap_err();
     assert!(err.contains("no longer exists"), "{err}");
+}
+
+#[test]
+fn validate_orphan_path_rejects_symlinked_parent_directories() {
+    let dir = common::TempDir::new("orphan-parent-link");
+    let ws = dir.path().join("ws");
+    fs::create_dir_all(&ws).expect("create workspace");
+    let outside = dir.path().join("outside");
+    fs::create_dir_all(&outside).expect("create outside dir");
+    fs::write(outside.join("victim-snap"), b"keep").expect("write outside sentinel");
+
+    // The snapshot root itself is a symlink, so the final component looks like
+    // a perfectly valid direct child even though the parent resolves outside.
+    symlink(&outside, ws.join(".snapshots")).expect("symlink snapshot root");
+    let candidate = text(&ws.join(".snapshots/victim-snap"));
+    let err = validate_orphan_path(
+        "workspace-snapshot",
+        &candidate,
+        &text(&ws),
+        &text(&dir.path().join("backups")),
+    )
+    .expect_err("a symlinked parent directory must be refused");
+    assert!(err.contains("symlink"), "unexpected error: {err}");
+    assert_eq!(
+        fs::read(outside.join("victim-snap")).expect("read sentinel"),
+        b"keep"
+    );
 }
 
 #[test]

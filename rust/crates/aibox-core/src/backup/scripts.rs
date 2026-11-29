@@ -1,9 +1,18 @@
 //! Backup export, export-and-wipe, and import shell script builders.
 
+use serde_json::Value;
+
 use crate::backup::export::{manifest_path_for, CompressionCodec};
 use crate::snapshot::{wipe_environment_script, workspace_create_snippet};
 use crate::util::paths::CONTAINER_WORKSPACE_PATH;
 use crate::util::shell::shell_quote;
+
+/// Encodes a value as a complete JSON string literal, quotes included. Plain
+/// `printf '"%s"'` breaks the manifest for names with quotes, backslashes,
+/// control characters or newlines; `serde_json` escapes all of them.
+fn json_string_literal(value: &str) -> String {
+    Value::String(value.to_string()).to_string()
+}
 
 /// Shell helpers that reject unsafe archive members and escaping symlinks.
 ///
@@ -148,6 +157,7 @@ pub fn build_export_steps_with_options(
         let manifest_path = manifest_path_for(backup_file);
         let q_manifest = shell_quote(&manifest_path.to_string_lossy());
         let q_comp = shell_quote(compression.as_str());
+        let q_name_json = shell_quote(&json_string_literal(name));
         let ws_block = if !workspace_path.trim().is_empty()
             && !workspace_archive_file.trim().is_empty()
         {
@@ -176,7 +186,7 @@ pub fn build_export_steps_with_options(
              ARC_BASE_ESC=$(printf '%s' \"$ARC_BASE\" | sed 's/\\\\/\\\\\\\\/g; s/\"/\\\\\"/g')\n\
              CREATED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)\n\
              {ws_block}\n\
-             printf '{{\\n  \"version\": 1,\\n  \"envName\": \"%s\",\\n  \"createdAt\": \"%s\",\\n  \"compression\": \"%s\",\\n  \"archiveFile\": \"%s\",\\n  \"archiveSha256\": \"%s\",\\n  \"archiveSizeBytes\": %s%s\\n}}\\n' {q_name} \"$CREATED_AT\" {q_comp} \"$ARC_BASE_ESC\" \"$ARC_SHA\" \"$ARC_SIZE\" \"$WS_JSON\" > {q_manifest}"
+             printf '{{\\n  \"version\": 1,\\n  \"envName\": %s,\\n  \"createdAt\": \"%s\",\\n  \"compression\": \"%s\",\\n  \"archiveFile\": \"%s\",\\n  \"archiveSha256\": \"%s\",\\n  \"archiveSizeBytes\": %s%s\\n}}\\n' {q_name_json} \"$CREATED_AT\" {q_comp} \"$ARC_BASE_ESC\" \"$ARC_SHA\" \"$ARC_SIZE\" \"$WS_JSON\" > {q_manifest}"
         ));
     }
 
@@ -282,7 +292,7 @@ pub fn export_and_wipe_environment_script_with_options(spec: &ExportAndWipeSpec<
     }
     if spec.should_write_manifest {
         script = format!("set -o pipefail\n{script}");
-        let q_name = shell_quote(spec.environment_name);
+        let q_name_json = shell_quote(&json_string_literal(spec.environment_name));
         let manifest_path = manifest_path_for(spec.backup_file);
         let q_manifest = shell_quote(&manifest_path.to_string_lossy());
         let q_comp = shell_quote(spec.compression.as_str());
@@ -313,7 +323,7 @@ pub fn export_and_wipe_environment_script_with_options(spec: &ExportAndWipeSpec<
              ARC_BASE_ESC=$(printf '%s' \"$ARC_BASE\" | sed 's/\\\\/\\\\\\\\/g; s/\"/\\\\\"/g')\n\
              CREATED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)\n\
              {ws_block}\n\
-             printf '{{\\n  \"version\": 1,\\n  \"envName\": \"%s\",\\n  \"createdAt\": \"%s\",\\n  \"compression\": \"%s\",\\n  \"archiveFile\": \"%s\",\\n  \"archiveSha256\": \"%s\",\\n  \"archiveSizeBytes\": %s%s\\n}}\\n' {q_name} \"$CREATED_AT\" {q_comp} \"$ARC_BASE_ESC\" \"$ARC_SHA\" \"$ARC_SIZE\" \"$WS_JSON\" > {q_manifest}\n"
+             printf '{{\\n  \"version\": 1,\\n  \"envName\": %s,\\n  \"createdAt\": \"%s\",\\n  \"compression\": \"%s\",\\n  \"archiveFile\": \"%s\",\\n  \"archiveSha256\": \"%s\",\\n  \"archiveSizeBytes\": %s%s\\n}}\\n' {q_name_json} \"$CREATED_AT\" {q_comp} \"$ARC_BASE_ESC\" \"$ARC_SHA\" \"$ARC_SIZE\" \"$WS_JSON\" > {q_manifest}\n"
         ));
     }
     script.push_str(&wipe_environment_script(

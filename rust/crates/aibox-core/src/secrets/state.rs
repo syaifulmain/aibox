@@ -9,8 +9,8 @@ use crate::secrets::error::SecretsError;
 use crate::secrets::store::{
     default_secrets_store_path, environment_secrets_dir_path, environment_secrets_store_path,
     is_valid_secret_name, load_secret_name_list, load_secrets_document,
-    load_secrets_document_for_permission_fix, load_secrets_store, save_secrets_store,
-    SecretsStoreLock,
+    load_secrets_document_for_permission_fix, load_secrets_store, repair_secrets_file_permissions,
+    save_secrets_store, SecretsDocument, SecretsStoreLock,
 };
 use crate::secrets::zeroize_string;
 use crate::util::paths::clean_path;
@@ -507,7 +507,7 @@ impl SecretsState {
 
         let _store_lock = SecretsStoreLock::acquire(&store_path)?;
 
-        let doc = load_secrets_document(&store_path)?;
+        let doc = load_environment_store_for_write(&store_path)?;
         let mut next = doc.pairs;
         let disabled = doc.disabled;
         upsert_pair(&mut next, clean_name, value);
@@ -582,7 +582,7 @@ impl SecretsState {
 
         let _store_lock = SecretsStoreLock::acquire(&store_path)?;
 
-        let doc = load_secrets_document(&store_path)?;
+        let doc = load_environment_store_for_write(&store_path)?;
         let current = doc.pairs;
         let mut disabled = doc.disabled;
         let mut found = false;
@@ -649,7 +649,7 @@ impl SecretsState {
 
         let _store_lock = SecretsStoreLock::acquire(&store_path)?;
 
-        let doc = load_secrets_document(&store_path)?;
+        let doc = load_environment_store_for_write(&store_path)?;
         let pairs = doc.pairs;
         if !pairs.iter().any(|(n, _)| n == clean_name) {
             return Err(SecretsError::SecretNotFound {
@@ -714,6 +714,20 @@ impl SecretsState {
         }
 
         Ok(resolved)
+    }
+}
+
+/// Per-environment stores recover from loose permissions like the global
+/// store does, but restore `0600` first so values are never read from a
+/// group/world-accessible file.
+fn load_environment_store_for_write(store_path: &str) -> Result<SecretsDocument, SecretsError> {
+    match load_secrets_document(store_path) {
+        Ok(document) => Ok(document),
+        Err(SecretsError::InsecurePermissions { .. }) => {
+            repair_secrets_file_permissions(store_path)?;
+            load_secrets_document(store_path)
+        }
+        Err(err) => Err(err),
     }
 }
 

@@ -72,6 +72,27 @@ fn scenario_message(buf: &[u8]) -> String {
     String::from_utf8_lossy(&buf[..end]).into_owned()
 }
 
+/// Session 28: the backend status mapping and the ChangeReviewDialog glyphs are
+/// a single contract. Keep the QML side pinned so `added` stays `+` and
+/// `deleted` stays `-` after the rsync mapping fix.
+fn check_change_review_glyphs() -> Result<(), String> {
+    let qml_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../..")
+        .join("src/qml/dialogs/ChangeReviewDialog.qml");
+    let source = fs::read_to_string(&qml_path)
+        .map_err(|err| format!("read {}: {err}", qml_path.display()))?;
+    for expected in [
+        "modelData.status === \"added\" ? \"+\"",
+        "modelData.status === \"deleted\" ? \"-\" : \"~\"",
+        "+%1 Added   ~%2 Modified   -%3 Deleted",
+    ] {
+        if !source.contains(expected) {
+            return Err(format!("missing glyph contract: {expected}"));
+        }
+    }
+    Ok(())
+}
+
 fn main() {
     if support::nextest_list_only("qml_interactions") {
         return;
@@ -93,6 +114,10 @@ fn main() {
 
     let c_dir = CString::new(tmp.0.to_string_lossy().as_ref()).expect("theme path");
     let mut failures = 0;
+    if let Err(message) = check_change_review_glyphs() {
+        failures += 1;
+        eprintln!("change_review_glyph_contract failed: {message}");
+    }
 
     for scenario in SCENARIOS {
         let c_scenario = CString::new(*scenario).expect("scenario name");

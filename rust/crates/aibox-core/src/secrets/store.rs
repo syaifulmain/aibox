@@ -319,6 +319,19 @@ pub(crate) fn load_secrets_document(file_path: &str) -> Result<SecretsDocument, 
     read_and_parse_secrets_file(path, file)
 }
 
+/// Restores `0600` on an existing store without reading its contents, so no
+/// secret value is consumed while the file is group/world accessible.
+pub(crate) fn repair_secrets_file_permissions(file_path: &str) -> Result<(), SecretsError> {
+    let path = Path::new(file_path);
+    let meta =
+        fs::metadata(path).map_err(|err| IoError::new("inspect permissions on", path, err))?;
+    if meta.permissions().mode() & 0o077 != 0 {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+            .map_err(|err| IoError::new("repair permissions on", path, err))?;
+    }
+    Ok(())
+}
+
 /// Reads an existing secrets document when recovering from `InsecurePermissions` during `save_secret`.
 pub(crate) fn load_secrets_document_for_permission_fix(
     file_path: &str,

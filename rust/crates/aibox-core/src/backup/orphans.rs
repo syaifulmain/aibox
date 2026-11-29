@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
@@ -235,6 +235,35 @@ pub fn validate_orphan_path(
     let clean_ws_base = clean_path(workspace_base);
     let clean_snap_root = clean_path(&format!("{workspace_base}/.snapshots"));
     let clean_backups = clean_path(backups_dir);
+    let allowed_root = match kind {
+        "workspace" => &clean_ws_base,
+        "workspace-snapshot" => &clean_snap_root,
+        "backup-workspace" => &clean_backups,
+        _ => return Err(format!("Unknown orphan kind '{kind}'.")),
+    };
+
+    // The final component is checked above, but a symlinked ancestor can still
+    // redirect the deletion outside the allowed root. Walk only the segment
+    // chain below (and including) that root, ignoring paths that do not exist.
+    let mut cursor = PathBuf::from(allowed_root);
+    let check_symlink = |dir: &Path| -> Result<(), String> {
+        if let Ok(meta) = fs::symlink_metadata(dir) {
+            if meta.file_type().is_symlink() {
+                return Err(format!(
+                    "Refusing to delete path below symlinked directory: {}",
+                    dir.display()
+                ));
+            }
+        }
+        Ok(())
+    };
+    check_symlink(&cursor)?;
+    if let Some(remainder) = parent_dir.strip_prefix(allowed_root) {
+        for segment in remainder.split('/').filter(|part| !part.is_empty()) {
+            cursor.push(segment);
+            check_symlink(&cursor)?;
+        }
+    }
 
     match kind {
         "workspace" => {
