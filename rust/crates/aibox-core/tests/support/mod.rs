@@ -2,3 +2,4 @@
 
 pub mod cli_harness;
 pub mod fake_incus;
+pub mod stub_runner;
