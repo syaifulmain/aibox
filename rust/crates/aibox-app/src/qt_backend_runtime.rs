@@ -230,6 +230,26 @@ impl qobject::Backend {
         )
     }
 
+    /// Names used for uniqueness checks. Demo mode fills `demo_environments`
+    /// without touching `engine.environments`, so both sources must be read or
+    /// duplicate names silently pass backend validation in the demo.
+    pub(crate) fn existing_environment_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .engine
+            .environments
+            .iter()
+            .map(|environment| environment.name.clone())
+            .collect();
+        for environment in &self.demo_environments {
+            if let Some(name) = environment.get("name").and_then(|value| value.as_str()) {
+                if !names.iter().any(|existing| existing == name) {
+                    names.push(name.to_string());
+                }
+            }
+        }
+        names
+    }
+
     pub fn set_selected_index(mut self: Pin<&mut Self>, index: i32) {
         if index == self.selected_index {
             return;

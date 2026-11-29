@@ -48,12 +48,7 @@ impl qobject::Backend {
         login_user: &QString,
         user_sudo: bool,
     ) {
-        let existing_names: Vec<String> = self
-            .engine
-            .environments
-            .iter()
-            .map(|environment| environment.name.clone())
-            .collect();
+        let existing_names = self.existing_environment_names();
         let new_user = if create_user {
             Some(NewUserSpec {
                 name: login_user.to_string(),
@@ -160,12 +155,7 @@ impl qobject::Backend {
             .as_ref()
             .map(|environment| environment.workspace_path.clone())
             .unwrap_or_default();
-        let existing_names: Vec<String> = self
-            .engine
-            .environments
-            .iter()
-            .map(|environment| environment.name.clone())
-            .collect();
+        let existing_names = self.existing_environment_names();
         let raw_new_name = new_name.to_string();
         let disk_quota_spec = disk_gib.to_string();
         let ram_limit_spec = ram_gib.to_string();
