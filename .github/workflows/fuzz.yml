@@ -28,6 +28,17 @@ jobs:
       - name: Install cargo-fuzz
         run: cargo install cargo-fuzz --locked
 
+      # Stable clippy catches the `fuzzing`-gated helpers that `./bin/test`
+      # cannot see (it builds without the feature); `cargo-fuzz` stays nightly.
+      - name: Install stable clippy
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Lint the fuzzing feature
+        working-directory: rust
+        run: cargo clippy -p aibox-core --features fuzzing --all-targets -- -D warnings
+
       - name: Build fuzz targets
         working-directory: rust
         run: cargo +nightly fuzz build

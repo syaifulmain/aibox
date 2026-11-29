@@ -45,3 +45,24 @@ path = "fuzz_targets/i18n_catalog.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "backup_archive"
+path = "fuzz_targets/backup_archive.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "manifest_toml"
+path = "fuzz_targets/manifest_toml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "theme_toml"
+path = "fuzz_targets/theme_toml.rs"
+test = false
+doc = false
+bench = false

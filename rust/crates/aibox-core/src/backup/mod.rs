@@ -22,12 +22,12 @@ pub use export::{
     sha256_file, should_create_scheduled_backup, validate_export_request, write_backup_manifest,
     BackupError, BackupManifest, CompressionCodec, ScheduledBackupPlan, ScheduledBackupPolicy,
 };
-#[cfg(feature = "fuzzing")]
-pub use import::read_backup_manifest_bytes_for_fuzz;
 pub use import::{
     delete_backup_files, is_safe_archive_member, read_backup_manifest, unsafe_archive_members,
     validate_import_request, verify_backup_archive, ArchiveVerification,
 };
+#[cfg(feature = "fuzzing")]
+pub use import::{read_backup_manifest_bytes_for_fuzz, validate_legacy_archive_header_for_fuzz};
 pub use orphans::{
     admin_delete_script_text, delete_orphan_script, detect_orphans, execute_orphan_cleanup,
     plan_orphan_cleanup, prepare_delete_orphan_as_admin, validate_orphan_path,

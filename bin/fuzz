@@ -2,7 +2,7 @@
 set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
-DEFAULT_TARGETS="incus_list_parse cli_parse_args backup_manifest i18n_catalog"
+DEFAULT_TARGETS="incus_list_parse cli_parse_args backup_manifest i18n_catalog backup_archive manifest_toml theme_toml"
 FUZZ_SEED=20261128
 
 MAX_TIME=60
@@ -63,7 +63,8 @@ for target in $TARGETS; do
     rm -rf "$corpus"
     mkdir -p "$corpus"
     cp "$seeds"/* "$corpus"/
-    echo "==> fuzzing $target for ${MAX_TIME}s (seed $FUZZ_SEED)"
+    seed_count=$(find "$corpus" -maxdepth 1 -type f | wc -l | tr -d ' ')
+    echo "==> fuzzing $target for ${MAX_TIME}s (seed $FUZZ_SEED, $seed_count seed files)"
     cargo +nightly fuzz run "$target" "$corpus" -- \
         -max_total_time="$MAX_TIME" \
         -seed="$FUZZ_SEED"

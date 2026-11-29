@@ -90,6 +90,16 @@ pub fn read_backup_manifest_bytes_for_fuzz(
     parse_manifest_text(raw, Path::new("fuzz.manifest.json")).map(Some)
 }
 
+/// Byte-slice entry point for `rust/fuzz`; checks the same magic and
+/// truncation rules as `verify_legacy_archive_header` without touching disk.
+#[cfg(feature = "fuzzing")]
+pub fn validate_legacy_archive_header_for_fuzz(
+    archive_name: &str,
+    header: &[u8],
+) -> Result<(), BackupError> {
+    validate_legacy_archive_header(archive_name, header)
+}
+
 fn verify_file_against_expected(
     path_str: &str,
     expected_size: u64,
@@ -124,6 +134,34 @@ fn verify_file_against_expected(
     Ok(actual_sha)
 }
 
+/// Validates the leading bytes of a legacy archive against the magic implied by
+/// its file name. Pure so the file reader and the fuzz entry point share the
+/// exact same rules, including short (truncated) headers.
+fn validate_legacy_archive_header(path_str: &str, header: &[u8]) -> Result<(), BackupError> {
+    if header.is_empty() {
+        return Err(BackupError::ArchiveCorrupt {
+            path: path_str.to_string(),
+            reason: "archive file is empty (0 bytes)".to_string(),
+        });
+    }
+    if (path_str.ends_with(".tar.zst") || path_str.ends_with(".zst"))
+        && (header.len() < 4 || header[..4] != [0x28, 0xb5, 0x2f, 0xfd])
+    {
+        return Err(BackupError::ArchiveCorrupt {
+            path: path_str.to_string(),
+            reason: "invalid zstd archive header".to_string(),
+        });
+    } else if (path_str.ends_with(".tar.gz") || path_str.ends_with(".gz"))
+        && (header.len() < 2 || header[0] != 0x1f || header[1] != 0x8b)
+    {
+        return Err(BackupError::ArchiveCorrupt {
+            path: path_str.to_string(),
+            reason: "invalid gzip archive header".to_string(),
+        });
+    }
+    Ok(())
+}
+
 fn verify_legacy_archive_header(path_str: &str) -> Result<(), BackupError> {
     let p = Path::new(path_str);
     let meta = fs::metadata(p).map_err(|e| {
@@ -137,10 +175,8 @@ fn verify_legacy_archive_header(path_str: &str) -> Result<(), BackupError> {
         }
     })?;
     if meta.len() == 0 {
-        return Err(BackupError::ArchiveCorrupt {
-            path: path_str.to_string(),
-            reason: "archive file is empty (0 bytes)".to_string(),
-        });
+        // Fail before opening so an unreadable empty path still reports corruption.
+        return validate_legacy_archive_header(path_str, &[]);
     }
     let mut f = File::open(p).map_err(|e| BackupError::Io {
         path: path_str.to_string(),
@@ -151,22 +187,7 @@ fn verify_legacy_archive_header(path_str: &str) -> Result<(), BackupError> {
         path: path_str.to_string(),
         source: e,
     })?;
-    if (path_str.ends_with(".tar.zst") || path_str.ends_with(".zst"))
-        && (n < 4 || magic != [0x28, 0xb5, 0x2f, 0xfd])
-    {
-        return Err(BackupError::ArchiveCorrupt {
-            path: path_str.to_string(),
-            reason: "invalid zstd archive header".to_string(),
-        });
-    } else if (path_str.ends_with(".tar.gz") || path_str.ends_with(".gz"))
-        && (n < 2 || magic[0] != 0x1f || magic[1] != 0x8b)
-    {
-        return Err(BackupError::ArchiveCorrupt {
-            path: path_str.to_string(),
-            reason: "invalid gzip archive header".to_string(),
-        });
-    }
-    Ok(())
+    validate_legacy_archive_header(path_str, &magic[..n])
 }
 
 /// Verifies `backup_file` (and optional `workspace_archive_file`) against its manifest + SHA-256

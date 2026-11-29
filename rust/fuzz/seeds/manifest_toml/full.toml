@@ -1,0 +1,30 @@
+[environment]
+name = "srv-api"
+os = "archlinux"
+preset = "gui"
+packages = ["nginx", "curl"]
+
+[resources]
+cpu = 4
+memory = "8GiB"
+disk = "40GiB"
+swap = "Off"
+
+[boot]
+autostart = true
+priority = 20
+delay = 5
+
+[integration]
+desktop = false
+audio = "off"
+dbus = false
+camera = false
+usb = false
+printer = false
+
+[network]
+mode = "allowlist"
+allowlist = ["github.com", "1.1.1.1"]
+ports = ["3000:8000", "0.0.0.0:8080:80"]
+secrets = ["GITHUB_TOKEN"]

@@ -139,26 +139,32 @@ For headless scripting and terminal workflows, use `aibox [--project <dir>] <com
 ./bin/install   # build and install into ~/.local/ (or --system for makepkg)
 ```
 
-`rust/fuzz` is a standalone Cargo workspace with four `cargo-fuzz` targets for
+`rust/fuzz` is a standalone Cargo workspace with seven `cargo-fuzz` targets for
 external input: `incus_list_parse` (`incus list` JSON), `cli_parse_args`
-(NUL-separated argv), `backup_manifest` (backup manifest sidecar), and
-`i18n_catalog` (translation JSON). It never becomes a member of the main
-workspace, so `./bin/test` stays on stable and never needs nightly:
+(NUL-separated argv), `backup_manifest` (backup manifest sidecar),
+`backup_archive` (gzip/zstd magic, tar headers, and a manifest inside the
+archive), `manifest_toml` (`aibox.toml` import manifests), `theme_toml`
+(`colors.toml`), and `i18n_catalog` (translation JSON). It never becomes a
+member of the main workspace, so `./bin/test` stays on stable and never needs
+nightly:
 
 ```bash
 rustup toolchain install nightly
 cargo install cargo-fuzz
 ./bin/fuzz --seconds=60                       # all targets, fixed libFuzzer seed
 ./bin/fuzz --build --seconds=60 incus_list_parse
+./bin/fuzz --seconds=60 backup_archive manifest_toml theme_toml
 cd rust && cargo +nightly fuzz run incus_list_parse -- -max_total_time=60
 ```
 
-Committed seeds live in `rust/fuzz/seeds/<target>/` (under 120 KB total), while
+Committed seeds live in `rust/fuzz/seeds/<target>/` (about 150 KB total), while
 `rust/fuzz/corpus/`, `artifacts/`, and `target/` stay out of git. `bin/fuzz`
-rebuilds the corpus from the seeds and passes `-seed=20261128`, so each run is
-bounded by `-max_total_time` and reproducible. A weekly `Fuzz` workflow
-(`.github/workflows/fuzz.yml`) runs every target for 60 seconds and uploads
-`rust/fuzz/artifacts/` on failure; fuzzing is never a pull-request gate.
+rebuilds the corpus from the seeds, reports the seed count, and passes
+`-seed=20261128`, so each run is bounded by `-max_total_time` and reproducible.
+A weekly `Fuzz` workflow (`.github/workflows/fuzz.yml`) lints the
+`aibox-core` `fuzzing` feature with stable clippy, runs every target for 60
+seconds, and uploads `rust/fuzz/artifacts/` on failure; fuzzing is never a
+pull-request gate.
 
 `./bin/test` runs fmt and clippy, then either `cargo test` (default) or
 `cargo nextest run` plus `cargo test --doc` (`--nextest`). nextest is optional:

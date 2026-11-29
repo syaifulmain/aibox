@@ -1,0 +1,15 @@
+# Comments, single quotes, inline comments, and quoted commas must survive.
+[environment]
+name = "app-1" # trailing comment
+os = 'archlinux'
+packages = ['a,b', 'c#d', "e\\\"f"]
+
+[resources]
+cpu = 2
+memory = "4GiB" # quoted value, not a comment
+disk = '20GiB'
+swap = "Off"
+
+[network]
+mode = "online"
+ports = ["127.0.0.1:2222:22"]
