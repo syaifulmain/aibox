@@ -1292,3 +1292,8 @@ impl Drop for BackendRust {
 
 pub(crate) use crate::qt_backend_task::{launch_command_in_terminal, spawn_detached};
 pub(crate) use aibox_core::util::paths::find_executable;
+
+/// Error text shared by the guards that refuse an unknown environment name.
+pub(crate) fn environment_not_found_message(name: &str) -> String {
+    format!("Environment '{name}' was not found.")
+}

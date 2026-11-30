@@ -218,6 +218,36 @@ pub fn test_egress_log_refresh_switches_environment_and_resets_rows() {
     assert_eq!(backend.string_property("egressLogsEnvName"), "lab");
 }
 
+pub fn test_network_mutations_reject_missing_environment() {
+    let fixture = Fixture::new("small-network-missing-env");
+    let backend = BackendHandle::new();
+    backend.configure(&fixture.project, true);
+    backend.wait_for_environments(2);
+    backend.clear_error();
+
+    let before = incus_call_count(&fixture);
+    for (method, args) in [
+        ("setNetworkMode", json!(["ghost", "online", ""])),
+        (
+            "setNetworkMode",
+            json!(["ghost", "allowlist", "203.0.113.10"]),
+        ),
+        (
+            "addEgressDestinationToAllowlist",
+            json!(["ghost", "203.0.113.10"]),
+        ),
+    ] {
+        backend.invoke(method, args);
+        assert_eq!(
+            error_message(&backend),
+            "Environment 'ghost' was not found.",
+            "{method} accepted a missing environment"
+        );
+        assert!(!backend.busy());
+    }
+    assert_no_new_incus_calls(&fixture, before);
+}
+
 pub fn test_egress_destination_updates_skipped_when_busy_or_blank() {
     let fixture = Fixture::new("small-egress-destination-guards");
     fixture_set_config_value(&fixture, "lab", "user.aibox.netmode", "allowlist");

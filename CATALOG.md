@@ -88,6 +88,13 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### Environment Guards and Idempotent Egress (session 49)
+
+- **Unknown environment names are rejected before any side effect**: `setNetworkMode` and `addEgressDestinationToAllowlist` now stop with `Environment '<name>' was not found.` instead of building a task for a name the backend does not know. Both use the existing `env_exists_active` helper (which delegates to `environment_by_name`) so demo environments stay untouched.
+- **An already-allowed destination is a no-op**: `aibox_core::network::acl::add_egress_destination_allowlist` returns `None` when the destination is already present as an IP or `/32`/`/128`, so the caller neither re-applies the ACL nor starts a task. New destinations still return the extended allowlist.
+- **Environment-scoped secret writes require a known environment**: `saveEnvironmentSecret`, `deleteEnvironmentSecret`, `setEnvironmentLocalSecretEnabled`, and `setEnvironmentSecrets` refuse an unknown name before touching `secrets.d/<env>.json` or the `user.aibox.secrets` binding, so no store file or task can be created for a foreign environment. Demo mode is unchanged.
+- **Verification**: `./bin/check -p aibox-core --lib network::acl` and the linted `./bin/check -p aibox-app --test backend_small_domains` passed. The new harness scenarios failed on the pre-fix sources (an already-allowed destination started `network acl delete aibox-lab`). The full suite was not run.
+
 ### Central Size and Exclude Validation (session 48)
 
 - **One validation path for disk/RAM/CPU and diff excludes**: `validate_diff_exclude_pattern` and `validate_diff_excludes` reject absolute patterns, `..` traversal, and control characters, and `save_diff_excludes` now returns a typed `ConfigError` that surfaces in the QML save action instead of dropping the offending pattern; empty input still saves an empty list and safe globs (`node_modules/`, `*.log`, `./build`) still pass through deduplicated. `MAX_SIZE_BYTES` (64 TiB) rejects extreme specs in `parse_size_bytes` instead of saturating the `i64` cast, and `validated_size_options`/`validated_swap_options` apply the same cap, so `saveCreateOptions` and the config normalization path agree. CPU bounds now come from the shared `MIN_CPU_OPTIONS_CORES`/`MAX_CPU_OPTIONS_CORES` constants instead of a duplicated `1..=1024` literal.

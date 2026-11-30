@@ -369,6 +369,9 @@ pub fn prepare_set_egress_recording(
 }
 
 /// Appends `destination_ip` to `existing_allowlist` if not already present (as IP or `/32` / `/128`).
+///
+/// Returns `None` when there is nothing to write: an empty destination or one that is already
+/// allowed. Callers re-apply the ACL for `Some`, so a repeated destination stays a no-op.
 pub fn add_egress_destination_allowlist(
     existing_allowlist: &str,
     destination_ip: &str,
@@ -382,9 +385,13 @@ pub fn add_egress_destination_allowlist(
         Ok(IpAddr::V6(_)) => format!("{ip}/128"),
         _ => format!("{ip}/32"),
     };
-    if !entries.iter().any(|e| e == &ip || e == &ip_cidr) {
-        entries.push(ip);
+    if entries
+        .iter()
+        .any(|entry| entry == &ip || entry == &ip_cidr)
+    {
+        return None;
     }
+    entries.push(ip);
     Some(entries.join(", "))
 }
 
@@ -452,17 +459,23 @@ mod tests {
         assert!(
             prepare_set_egress_recording("box1", "offline", "", true, &empty_resolver).is_err()
         );
+        // An allowed destination is a no-op, so the ACL is never re-applied for it.
+        assert_eq!(add_egress_destination_allowlist("1.1.1.1", "1.1.1.1"), None);
         assert_eq!(
-            add_egress_destination_allowlist("1.1.1.1", "1.1.1.1"),
-            Some("1.1.1.1".to_string())
+            add_egress_destination_allowlist("8.8.8.8/32", "8.8.8.8"),
+            None
+        );
+        assert_eq!(
+            add_egress_destination_allowlist("2606:4700:4700::1111/128", "2606:4700:4700::1111"),
+            None
         );
         assert_eq!(
             add_egress_destination_allowlist("1.1.1.1", "8.8.8.8"),
             Some("1.1.1.1, 8.8.8.8".to_string())
         );
         assert_eq!(
-            add_egress_destination_allowlist("2606:4700:4700::1111/128", "2606:4700:4700::1111"),
-            Some("2606:4700:4700::1111/128".to_string())
+            add_egress_destination_allowlist("", "8.8.8.8"),
+            Some("8.8.8.8".to_string())
         );
     }
 

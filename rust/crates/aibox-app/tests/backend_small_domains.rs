@@ -466,6 +466,22 @@ fn test_network_allowlist_destination_and_recording_edges() {
     assert_no_new_incus_calls(&fixture, before);
     assert!(!backend.busy());
 
+    // A destination that is already allowed is a no-op: no ACL rewrite, no task.
+    backend.clear_error();
+    let already_allowed = incus_call_count(&fixture);
+    for destination in ["203.0.113.10", " 203.0.113.10 "] {
+        backend.invoke(
+            "addEgressDestinationToAllowlist",
+            json!(["lab", destination]),
+        );
+        assert!(
+            error_message(&backend).is_empty(),
+            "unexpected error for '{destination}'"
+        );
+        assert_no_new_incus_calls(&fixture, already_allowed);
+    }
+    assert!(!backend.busy());
+
     backend.clear_error();
     backend.invoke(
         "addEgressDestinationToAllowlist",
@@ -1164,9 +1180,37 @@ fn test_secrets_validation_and_assignment_edges() {
     assert!(fixture
         .stub_log()
         .contains("user.aibox.secrets=API_KEY,SECOND_KEY"));
-    backend.invoke("setEnvironmentSecrets", json!(["ghost", []]));
-    backend.wait_for_idle(&fixture);
-    assert!(error_message(&backend).is_empty());
+
+    // A foreign name must not gain a binding, a task, or a per-environment store.
+    let ghost_store = backend.invoke("environmentSecretsStorePath", json!(["ghost"]));
+    let ghost_store = PathBuf::from(ghost_store.as_str().unwrap_or_default());
+    let before = incus_call_count(&fixture);
+    backend.clear_error();
+    backend.invoke("setEnvironmentSecrets", json!(["ghost", ["API_KEY"]]));
+    assert_eq!(
+        error_message(&backend),
+        "Environment 'ghost' was not found."
+    );
+    assert_no_new_incus_calls(&fixture, before);
+    for (method, args) in [
+        ("saveEnvironmentSecret", json!(["ghost", "LOCAL_KEY", "v"])),
+        ("deleteEnvironmentSecret", json!(["ghost", "LOCAL_KEY"])),
+        (
+            "setEnvironmentLocalSecretEnabled",
+            json!(["ghost", "LOCAL_KEY", false]),
+        ),
+    ] {
+        assert_eq!(
+            backend.invoke(method, args),
+            json!("Environment 'ghost' was not found."),
+            "{method} accepted a missing environment"
+        );
+        assert!(
+            !ghost_store.exists(),
+            "{method} created {}",
+            ghost_store.display()
+        );
+    }
 
     assert_eq!(
         backend.invoke("saveSecret", json!(["API_KEY", "global"])),
@@ -1436,6 +1480,10 @@ fn main() {
         (
             "egress_destination_updates_skipped_when_busy_or_blank",
             backend_small_network::test_egress_destination_updates_skipped_when_busy_or_blank,
+        ),
+        (
+            "network_mutations_reject_missing_environment",
+            backend_small_network::test_network_mutations_reject_missing_environment,
         ),
         (
             "port_forward_with_bind_rejects_missing_duplicate_and_lan_confirmation",

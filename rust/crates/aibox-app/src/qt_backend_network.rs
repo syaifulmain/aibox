@@ -18,7 +18,7 @@ use aibox_core::network::ports::{
     remove_port_forward_script, validate_add_port_forward_with_bind, AddPortForwardRequest,
 };
 
-use crate::qt_backend::{qobject, spawn_detached};
+use crate::qt_backend::{environment_not_found_message, qobject, spawn_detached};
 use crate::qt_backend_task::NoopResolver;
 use crate::qt_convert::{json_array_to_qvariant_list, serialize_to_qvariant_list};
 
@@ -31,6 +31,11 @@ impl qobject::Backend {
     ) {
         let name_s = name.to_string();
         if name_s.is_empty() || *self.busy() {
+            return;
+        }
+        if !self.env_exists_active(&name_s) {
+            self.as_mut()
+                .set_error_message(&environment_not_found_message(&name_s));
             return;
         }
         let mode_s = mode.to_string();
@@ -248,7 +253,7 @@ impl qobject::Backend {
     }
 
     pub fn add_egress_destination_to_allowlist(
-        self: Pin<&mut Self>,
+        mut self: Pin<&mut Self>,
         name: &QString,
         destination_ip: &QString,
     ) {
@@ -256,9 +261,16 @@ impl qobject::Backend {
         if name_s.is_empty() || *self.busy() {
             return;
         }
+        if !self.env_exists_active(&name_s) {
+            self.as_mut()
+                .set_error_message(&environment_not_found_message(&name_s));
+            return;
+        }
         let current = environment_by_name(&self.engine.environments, &name_s)
             .map(|e| e.network_allowlist.clone())
             .unwrap_or_default();
+        // `None` covers an empty destination and one that is already allowed: both leave the
+        // ACL and the task state untouched.
         let Some(updated) = add_egress_destination_allowlist(&current, &destination_ip.to_string())
         else {
             return;

@@ -9,7 +9,7 @@ use aibox_core::secrets::state::{
 };
 use aibox_core::secrets::store::parse_env_secret_names;
 
-use crate::qt_backend::qobject;
+use crate::qt_backend::{environment_not_found_message, qobject};
 use crate::qt_convert::serialize_to_qvariant_list;
 
 impl qobject::Backend {
@@ -45,6 +45,18 @@ impl qobject::Backend {
             return env.secret_names.clone();
         }
         Vec::new()
+    }
+
+    /// Environment-scoped secret stores are written per environment name, so an unknown name must
+    /// be rejected before it creates a `<env>.json` file or rewrites the binding.
+    fn unknown_environment_error(&self, env_name: &str) -> Option<QString> {
+        let trimmed = env_name.trim();
+        if trimmed.is_empty() || self.env_exists_active(trimmed) {
+            return None;
+        }
+        Some(QString::from(
+            environment_not_found_message(trimmed).as_str(),
+        ))
     }
 
     pub fn reload_secrets(mut self: Pin<&mut Self>) {
@@ -225,6 +237,11 @@ impl qobject::Backend {
         let env_trimmed = env_s.trim().to_string();
         let assigned = self.assigned_secrets_for(&env_trimmed);
         let demo = self.demo_mode;
+        if !demo {
+            if let Some(err) = self.unknown_environment_error(&env_s) {
+                return err;
+            }
+        }
         let res = {
             let mut rust = self.as_mut().rust_mut();
             rust.engine.secrets.save_environment_secret(
@@ -256,6 +273,11 @@ impl qobject::Backend {
         let env_trimmed = env_s.trim().to_string();
         let assigned = self.assigned_secrets_for(&env_trimmed);
         let demo = self.demo_mode;
+        if !demo {
+            if let Some(err) = self.unknown_environment_error(&env_s) {
+                return err;
+            }
+        }
         let res = {
             let mut rust = self.as_mut().rust_mut();
             rust.engine.secrets.delete_environment_secret(
@@ -314,6 +336,11 @@ impl qobject::Backend {
         let env_trimmed = env_s.trim().to_string();
         let assigned = self.assigned_secrets_for(&env_trimmed);
         let demo = self.demo_mode;
+        if !demo {
+            if let Some(err) = self.unknown_environment_error(&env_s) {
+                return err;
+            }
+        }
         let res = {
             let mut rust = self.as_mut().rust_mut();
             rust.engine.secrets.set_environment_local_secret_enabled(
@@ -374,6 +401,11 @@ impl qobject::Backend {
         }
 
         if *self.busy() {
+            return;
+        }
+
+        if let Some(err) = self.unknown_environment_error(&name_s) {
+            self.as_mut().set_error_message(err.to_string().as_str());
             return;
         }
 
