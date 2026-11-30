@@ -267,6 +267,7 @@ fn test_network_rejects_empty_missing_and_busy_inputs() {
             backend.invoke("toggleStartStop", json!(["dev"]));
         },
         || {
+            fixture.wait_for_stub_idle();
             let busy_error = error_message(&backend);
             let calls = incus_call_count(&fixture);
             backend.invoke("setNetworkMode", json!(["lab", "online", ""]));
@@ -395,6 +396,7 @@ fn test_network_port_forward_validation_matrix() {
             ));
         },
         || {
+            fixture.wait_for_stub_idle();
             let calls = incus_call_count(&fixture);
             let busy_error = error_message(&backend);
             backend.invoke("removePortForward", json!(["", "fwd-1"]));
@@ -1001,6 +1003,7 @@ fn test_sessions_record_override_and_history_edges() {
             backend.invoke("toggleStartStop", json!(["dev"]));
         },
         || {
+            fixture.wait_for_stub_idle();
             let calls = incus_call_count(&fixture);
             backend.invoke("setEnvironmentRecordSessions", json!(["dev", "on"]));
             assert!(backend.busy());

@@ -197,6 +197,7 @@ fn test_backup_demo_export_and_wipe_edges() {
             );
         },
         || {
+            fixture.wait_for_stub_idle();
             let calls = incus_call_count(&fixture);
             let busy_error = error_message(&backend);
             let export = backend.invoke("exportEnvironment", json!(["dev", true]));
@@ -558,6 +559,7 @@ fn test_provision_toggle_clone_and_resources_edges() {
             backend.invoke("toggleStartStop", json!(["lab"]));
         },
         || {
+            fixture.wait_for_stub_idle();
             let calls = incus_call_count(&fixture);
             backend.invoke("toggleStartStop", json!(["dev"]));
             assert!(backend.busy());
@@ -662,6 +664,7 @@ fn test_provision_toggle_clone_and_resources_edges() {
             backend.invoke("prefetchOsImage", json!(["ubuntu-24.04"]));
         },
         || {
+            fixture.wait_for_stub_idle();
             let calls = incus_call_count(&fixture);
             backend.invoke("downloadOsImage", json!(["debian-12"]));
             assert!(backend.busy());
@@ -836,6 +839,7 @@ fn test_workspace_file_access_guards_and_demo() {
             backend.invoke("toggleStartStop", json!(["dev"]));
         },
         || {
+            fixture.wait_for_stub_idle();
             let calls = incus_call_count(&fixture);
             let result = backend.invoke("enableFileAccess", json!(["lab"]));
             assert_error_contains(
@@ -1022,6 +1026,7 @@ fn test_workspace_paste_and_mount_edges() {
             backend.invoke("toggleStartStop", json!(["dev"]));
         },
         || {
+            fixture.wait_for_stub_idle();
             let calls = incus_call_count(&fixture);
             backend.invoke("removeExtraMount", json!(["dev", "mnt-shared"]));
             assert!(backend.busy());

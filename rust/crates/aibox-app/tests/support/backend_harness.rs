@@ -262,6 +262,29 @@ exit 0
         fs::read_to_string(&self.stub_log).unwrap_or_default()
     }
 
+    /// Waits until the fake `incus` log stops growing.
+    ///
+    /// A background task blocked in the fake Incus still emits its earlier
+    /// commands, so a test that snapshots the call count while the task runs has
+    /// to wait for the log to settle first.
+    pub fn wait_for_stub_idle(&self) {
+        let mut last_len = self.stub_log().len();
+        let mut stable_samples = 0;
+        for _ in 0..40 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            let len = self.stub_log().len();
+            if len == last_len {
+                stable_samples += 1;
+                if stable_samples >= 3 {
+                    return;
+                }
+            } else {
+                last_len = len;
+                stable_samples = 0;
+            }
+        }
+    }
+
     /// Calls recorded by one of the desktop stubs (`xdg-open`, `sudo`, ...).
     pub fn stub_calls(&self, program: &str) -> String {
         fs::read_to_string(self.temp.path().join(format!("{program}.log"))).unwrap_or_default()

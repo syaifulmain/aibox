@@ -242,6 +242,7 @@ pub fn test_egress_destination_updates_skipped_when_busy_or_blank() {
             backend.invoke("toggleStartStop", json!(["dev"]));
         },
         || {
+            fixture.wait_for_stub_idle();
             let calls = incus_call_count(&fixture);
             let busy_error = error_message(&backend);
             backend.invoke(
