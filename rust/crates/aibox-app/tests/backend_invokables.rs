@@ -294,9 +294,11 @@ fn test_delete_backup_removes_archive_manifest_and_workspace() {
     let backend = BackendHandle::new();
     backend.configure(&fixture.project, true);
 
-    let backup = fixture.os_storage.join("dev-20260101.tar.gz");
+    let backups = fixture.backups_dir();
+    fs::create_dir_all(&backups).expect("create backups dir");
+    let backup = backups.join("dev-20260101.tar.gz");
     let manifest = PathBuf::from(format!("{}.manifest.json", backup.display()));
-    let workspace = fixture.os_storage.join("dev-20260101-workspace.tar.gz");
+    let workspace = backups.join("dev-20260101-workspace.tar.gz");
     for path in [&backup, &manifest, &workspace] {
         fs::write(path, "archive").unwrap();
     }

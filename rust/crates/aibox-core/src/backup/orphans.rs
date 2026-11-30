@@ -238,7 +238,7 @@ pub fn validate_orphan_path(
     let allowed_root = match kind {
         "workspace" => &clean_ws_base,
         "workspace-snapshot" => &clean_snap_root,
-        "backup-workspace" => &clean_backups,
+        "backup-workspace" | "backup-archive" => &clean_backups,
         _ => return Err(format!("Unknown orphan kind '{kind}'.")),
     };
 
@@ -293,6 +293,18 @@ pub fn validate_orphan_path(
                 ));
             }
         }
+        "backup-archive" => {
+            if parent_dir != clean_backups {
+                return Err(format!(
+                    "Refusing to delete path outside backups directory: {clean}"
+                ));
+            }
+            if !file_name.ends_with(".tar.gz") && !file_name.ends_with(".tar.zst") {
+                return Err(format!(
+                    "Refusing to delete unsupported backup archive: {clean}"
+                ));
+            }
+        }
         _ => return Err(format!("Unknown orphan kind '{kind}'.")),
     }
     Ok(())
@@ -314,6 +326,31 @@ pub fn validate_orphan_request(
     }
     validate_orphan_path(kind, &clean, workspace_base, backups_dir)?;
     Ok(clean)
+}
+
+/// Validates an explicit backup deletion request. Returns the cleaned archive paths; the
+/// manifest is always derived from the validated primary archive by `delete_backup_files`.
+pub fn validate_backup_delete_request(
+    backup_file: &str,
+    workspace_archive_file: &str,
+    backups_dir: &str,
+) -> Result<(String, String), String> {
+    let clean_backup = clean_path(backup_file.trim());
+    if clean_backup.is_empty() {
+        return Err("Backup archive path is required.".to_string());
+    }
+    validate_orphan_path("backup-archive", &clean_backup, "", backups_dir)?;
+
+    let raw_workspace = workspace_archive_file.trim();
+    let clean_workspace = if raw_workspace.is_empty() {
+        String::new()
+    } else {
+        let cleaned = clean_path(raw_workspace);
+        validate_orphan_path("backup-archive", &cleaned, "", backups_dir)?;
+        cleaned
+    };
+
+    Ok((clean_backup, clean_workspace))
 }
 
 /// Builds the shell script to delete an orphan workspace, snapshot directory, or backup tarball.
@@ -621,4 +658,169 @@ pub fn execute_orphan_cleanup(
         delete_scripts,
         reclaimed_bytes,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backup::export::manifest_path_for;
+    use std::os::unix::fs::symlink;
+    use std::time::UNIX_EPOCH;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(prefix: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "aibox-backup-orphans-{prefix}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0)
+            ));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).expect("create temp dir");
+            Self(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn backup_archive_kind_accepts_archives_directly_in_backups_dir() {
+        let scratch = TempDir::new("valid");
+        let backups = scratch.path().join("backups");
+        fs::create_dir_all(&backups).expect("create backups dir");
+        let gzip = backups.join("dev-20260101.tar.gz");
+        let zstd = backups.join("dev-20260101-workspace.tar.zst");
+        fs::write(&gzip, b"payload").expect("write gzip archive");
+        fs::write(&zstd, b"payload").expect("write zstd archive");
+        let backups_text = backups.to_string_lossy();
+
+        for archive in [&gzip, &zstd] {
+            assert_eq!(
+                validate_orphan_path(
+                    "backup-archive",
+                    &archive.to_string_lossy(),
+                    "",
+                    &backups_text,
+                ),
+                Ok(())
+            );
+        }
+
+        let (primary, companion) = validate_backup_delete_request(
+            &gzip.to_string_lossy(),
+            &zstd.to_string_lossy(),
+            &backups_text,
+        )
+        .expect("validate delete request");
+        assert_eq!(primary, clean_path(&gzip.to_string_lossy()));
+        assert_eq!(companion, clean_path(&zstd.to_string_lossy()));
+        assert_eq!(
+            manifest_path_for(&primary).to_string_lossy(),
+            format!("{primary}.manifest.json")
+        );
+        assert_eq!(
+            validate_backup_delete_request("", "", &backups_text).expect_err("empty path accepted"),
+            "Backup archive path is required."
+        );
+    }
+
+    #[test]
+    fn backup_archive_kind_rejects_wrong_suffix_and_symlink_ancestors() {
+        let scratch = TempDir::new("rejected");
+        let backups = scratch.path().join("backups");
+        fs::create_dir_all(&backups).expect("create backups dir");
+        let backups_text = backups.to_string_lossy();
+
+        let wrong_suffix = backups.join("notes.txt");
+        fs::write(&wrong_suffix, b"payload").expect("write note");
+        let wrong = validate_orphan_path(
+            "backup-archive",
+            &wrong_suffix.to_string_lossy(),
+            "",
+            &backups_text,
+        )
+        .expect_err("wrong suffix was accepted");
+        assert!(wrong.contains("Refusing to delete"), "{wrong}");
+
+        let outside = scratch.path().join("outside");
+        fs::create_dir_all(&outside).expect("create outside dir");
+        let outside_archive = outside.join("dev.tar.gz");
+        fs::write(&outside_archive, b"payload").expect("write outside archive");
+        let link = backups.join("linked");
+        symlink(&outside, &link).expect("link outside dir");
+        let through_link = link.join("dev.tar.gz");
+        let escaped = validate_orphan_path(
+            "backup-archive",
+            &through_link.to_string_lossy(),
+            "",
+            &backups_text,
+        )
+        .expect_err("symlinked ancestor was accepted");
+        assert!(escaped.contains("Refusing to delete"), "{escaped}");
+
+        let linked_backups = scratch.path().join("linked-backups");
+        symlink(&backups, &linked_backups).expect("link backups dir");
+        let via_linked_root = linked_backups.join("dev.tar.gz");
+        let root_link = validate_orphan_path(
+            "backup-archive",
+            &via_linked_root.to_string_lossy(),
+            "",
+            &linked_backups.to_string_lossy(),
+        )
+        .expect_err("symlinked backups root was accepted");
+        assert!(root_link.contains("symlinked directory"), "{root_link}");
+
+        let archive_link = backups.join("alias.tar.gz");
+        symlink(&outside_archive, &archive_link).expect("link archive");
+        let symlink_file = validate_orphan_path(
+            "backup-archive",
+            &archive_link.to_string_lossy(),
+            "",
+            &backups_text,
+        )
+        .expect_err("symlink archive was accepted");
+        assert!(
+            symlink_file.contains("Refusing to delete symlink path"),
+            "{symlink_file}"
+        );
+
+        let delete_request =
+            validate_backup_delete_request(&outside_archive.to_string_lossy(), "", &backups_text)
+                .expect_err("outside delete request was accepted");
+        assert!(
+            delete_request.contains("Refusing to delete") || delete_request.contains("unsupported"),
+            "{delete_request}"
+        );
+    }
+
+    #[test]
+    fn backup_archive_kind_is_not_an_orphan_delete_route() {
+        let scratch = TempDir::new("kind-whitelist");
+        let backups = scratch.path().join("backups");
+        fs::create_dir_all(&backups).expect("create backups dir");
+        let archive = backups.join("dev.tar.gz");
+        fs::write(&archive, b"payload").expect("write archive");
+        let backups_text = backups.to_string_lossy();
+
+        let direct = validate_orphan_request(
+            "backup-archive",
+            &archive.to_string_lossy(),
+            "",
+            &backups_text,
+        )
+        .expect_err("backup-archive became an orphan delete route");
+        assert_eq!(direct, "Unknown orphan kind 'backup-archive'.");
+    }
 }

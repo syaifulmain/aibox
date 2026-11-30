@@ -7,7 +7,8 @@ use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::{QMap, QMapPair_QString_QVariant, QString};
 
 use aibox_core::backup::orphans::{
-    delete_orphan_script, prepare_delete_orphan_as_admin, validate_orphan_request,
+    delete_orphan_script, prepare_delete_orphan_as_admin, validate_backup_delete_request,
+    validate_orphan_request,
 };
 use aibox_core::backup::scripts::{
     export_and_wipe_environment_script_with_options, export_environment_script_with_options,
@@ -505,14 +506,30 @@ impl qobject::Backend {
         backup_file: &QString,
         workspace_archive_file: &QString,
     ) {
+        if *self.busy() {
+            self.as_mut()
+                .set_error_message("Another operation is currently running.");
+            self.as_mut().set_status_message("Backup deletion blocked.");
+            return;
+        }
         if self.demo_mode {
             self.as_mut().set_status_message("[Demo] Backup deleted.");
             return;
         }
-        delete_backup_files(
+        let backups_dir = backups_dir_path(&self.engine.config.os_storage_path);
+        let (clean_backup, clean_workspace) = match validate_backup_delete_request(
             &backup_file.to_string(),
             &workspace_archive_file.to_string(),
-        );
+            &backups_dir,
+        ) {
+            Ok(paths) => paths,
+            Err(err) => {
+                self.as_mut().set_error_message(&err);
+                self.as_mut().set_status_message("Backup deletion refused.");
+                return;
+            }
+        };
+        delete_backup_files(&clean_backup, &clean_workspace);
         self.as_mut().refresh_backups();
         self.as_mut().set_status_message("Backup archive deleted.");
     }
@@ -576,6 +593,10 @@ impl qobject::Backend {
         let ws_base = self.engine.config.workspace_base.clone();
         let bdir = backups_dir_path(&self.engine.config.os_storage_path);
 
+        if *self.busy() {
+            return QString::from("Another operation is currently running.");
+        }
+
         let clean = match validate_orphan_request(&kind_s, &path_s, &ws_base, &bdir) {
             Ok(c) => c,
             Err(e) => return QString::from(e.as_str()),
@@ -607,10 +628,6 @@ impl qobject::Backend {
             self.as_mut()
                 .set_status_message(&format!("Removed orphan archive '{file_name}'."));
             return QString::default();
-        }
-
-        if *self.busy() {
-            return QString::from("Another operation is currently running.");
         }
 
         let script = delete_orphan_script(&kind_s, &clean);

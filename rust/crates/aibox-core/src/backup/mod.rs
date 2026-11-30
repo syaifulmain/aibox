@@ -30,9 +30,9 @@ pub use import::{
 pub use import::{read_backup_manifest_bytes_for_fuzz, validate_legacy_archive_header_for_fuzz};
 pub use orphans::{
     admin_delete_script_text, delete_orphan_script, detect_orphans, execute_orphan_cleanup,
-    plan_orphan_cleanup, prepare_delete_orphan_as_admin, validate_orphan_path,
-    validate_orphan_request, OrphanCleanupMode, OrphanCleanupPlan, OrphanCleanupReport,
-    OrphanPlanItem,
+    plan_orphan_cleanup, prepare_delete_orphan_as_admin, validate_backup_delete_request,
+    validate_orphan_path, validate_orphan_request, OrphanCleanupMode, OrphanCleanupPlan,
+    OrphanCleanupReport, OrphanPlanItem,
 };
 pub use scripts::{
     build_archive_guard_snippet, build_export_steps, build_export_steps_with_options,

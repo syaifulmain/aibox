@@ -5,6 +5,8 @@
 //! and a private secrets store. No real Incus, network, btrfs, or desktop
 //! session is touched.
 
+#[path = "support/backend_backup_edges.rs"]
+mod backup_edges;
 #[path = "support/backend_harness.rs"]
 mod harness;
 mod support;
@@ -278,6 +280,7 @@ fn test_backup_import_and_orphan_edges() {
     backend.configure(&fixture.project, true);
     backend.wait_for_environments(2);
 
+    let backups = fixture.backups_dir();
     let calls_before = incus_call_count(&fixture);
     assert_error_contains(
         &backend.invoke("importEnvironment", json!(["archive.tar.gz", "", ""])),
@@ -301,7 +304,7 @@ fn test_backup_import_and_orphan_edges() {
     assert_no_new_incus_calls(&fixture, calls_before);
 
     // A corrupt manifest is reported by the verification preflight.
-    let corrupt_archive = fixture.temp.path().join("corrupt.tar.gz");
+    let corrupt_archive = backups.join("corrupt.tar.gz");
     write_file(&corrupt_archive, "payload");
     write_file(
         &PathBuf::from(format!("{}.manifest.json", corrupt_archive.display())),
@@ -322,8 +325,8 @@ fn test_backup_import_and_orphan_edges() {
 
     // A valid manifest with a missing workspace companion is refused before
     // any import task starts.
-    let paired_archive = fixture.temp.path().join("paired.tar.gz");
-    let paired_workspace = fixture.temp.path().join("paired-workspace.tar.gz");
+    let paired_archive = backups.join("paired.tar.gz");
+    let paired_workspace = backups.join("paired-workspace.tar.gz");
     write_file(&paired_archive, "payload");
     write_file(&paired_workspace, "workspace payload");
     write_backup_manifest(
@@ -353,7 +356,7 @@ fn test_backup_import_and_orphan_edges() {
     backend.clear_error();
 
     // A legacy archive without a manifest must have the gzip magic bytes.
-    let invalid_archive = fixture.temp.path().join("invalid.tar.gz");
+    let invalid_archive = backups.join("invalid.tar.gz");
     write_file(&invalid_archive, "not gzip bytes");
     assert_eq!(
         backend.invoke(
@@ -370,23 +373,23 @@ fn test_backup_import_and_orphan_edges() {
     backend.clear_error();
 
     // Deleting a missing backup is a silent no-op with the normal status.
-    backend.invoke(
-        "deleteBackup",
-        json!([fixture.temp.path().join("gone.tar.gz"), ""]),
-    );
+    backend.invoke("deleteBackup", json!([backups.join("gone.tar.gz"), ""]));
     assert_eq!(
         backend.string_property("statusMessage"),
         "Backup archive deleted."
     );
     backend.invoke("refreshBackups", json!([]));
     backend.wait_for("missing delete refresh", || {
-        !backend
+        backend
             .property("backupArchives")
             .as_array()
             .is_some_and(|rows| {
                 rows.iter().any(|row| {
                     row.get("filePath").and_then(Value::as_str)
-                        == Some(paired_archive.to_string_lossy().as_ref())
+                        == Some(corrupt_archive.to_string_lossy().as_ref())
+                }) && !rows.iter().any(|row| {
+                    row.get("filePath").and_then(Value::as_str)
+                        == Some(backups.join("gone.tar.gz").to_string_lossy().as_ref())
                 })
             })
     });
@@ -1128,6 +1131,26 @@ fn main() {
         (
             "backup_import_and_orphan_edges",
             test_backup_import_and_orphan_edges,
+        ),
+        (
+            "backup_delete_path_containment_edges",
+            backup_edges::test_backup_delete_path_containment_edges,
+        ),
+        (
+            "backup_delete_busy_edges",
+            backup_edges::test_backup_delete_busy_edges,
+        ),
+        (
+            "backup_orphan_busy_ordering_edges",
+            backup_edges::test_backup_orphan_busy_ordering_edges,
+        ),
+        (
+            "backup_import_checksum_and_gzip_edges",
+            backup_edges::test_backup_import_checksum_and_gzip_edges,
+        ),
+        (
+            "backup_export_wipe_workspace_archive_edges",
+            backup_edges::test_backup_export_wipe_workspace_archive_edges,
         ),
         (
             "provision_toggle_clone_and_resources_edges",
