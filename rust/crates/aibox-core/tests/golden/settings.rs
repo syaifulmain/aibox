@@ -310,10 +310,15 @@ fn dispatch_settings(
             json!({ "error": "", "configJson": saved })
         }
         "Backend::saveDiffExcludes" => {
-            *cfg = config::settings::save_diff_excludes(cfg, args["raw"].as_str().unwrap());
-            config::save(cfg_path, cfg).expect("save");
-            let saved = fs::read_to_string(&*cfg_path).unwrap_or_default();
-            json!({ "error": "", "configJson": saved })
+            match config::settings::save_diff_excludes(cfg, args["raw"].as_str().unwrap()) {
+                Ok(next) => {
+                    *cfg = next;
+                    config::save(cfg_path, cfg).expect("save");
+                    let saved = fs::read_to_string(&*cfg_path).unwrap_or_default();
+                    json!({ "error": "", "configJson": saved })
+                }
+                Err(err) => json!({ "error": err.to_string() }),
+            }
         }
         other => panic!("unregistered settings golden function: {other}"),
     }

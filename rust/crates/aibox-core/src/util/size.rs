@@ -6,8 +6,15 @@ use std::sync::OnceLock;
 use regex::Regex;
 use serde_json::Value;
 
-const MIN_CPU_OPTIONS_CORES: i32 = 1;
-const MAX_CPU_OPTIONS_CORES: i32 = 1024;
+/// Lower bound for a CPU core count in an option list.
+pub const MIN_CPU_OPTIONS_CORES: i32 = 1;
+/// Upper bound for a CPU core count in an option list.
+pub const MAX_CPU_OPTIONS_CORES: i32 = 1024;
+
+/// Largest size a single spec may describe (64 TiB). Larger values are
+/// rejected instead of saturating the `i64` conversion, because a quota or
+/// limit that silently truncates is worse than a rejected input.
+pub const MAX_SIZE_BYTES: i64 = 64 * 1024 * 1024 * 1024 * 1024;
 
 fn size_parse_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -57,16 +64,28 @@ pub fn parse_size_bytes(size_text: &str) -> i64 {
         _ => 1.0,
     };
 
-    (value * scale).round() as i64
+    let bytes = (value * scale).round();
+    if !bytes.is_finite() || bytes > MAX_SIZE_BYTES as f64 {
+        return 0;
+    }
+    bytes as i64
+}
+
+/// True for a size spec the settings and create paths both accept.
+fn is_valid_size_spec(value: &str) -> bool {
+    if !size_option_regex().is_match(value) {
+        return false;
+    }
+    let bytes = parse_size_bytes(value);
+    bytes > 0 && bytes <= MAX_SIZE_BYTES
 }
 
 /// Validates and deduplicates size option strings (case-insensitively).
 pub fn validated_size_options(values: &[String]) -> Vec<String> {
-    let re = size_option_regex();
     let mut result: Vec<String> = Vec::new();
     for raw in values {
         let value = raw.trim();
-        if value.is_empty() || !re.is_match(value) {
+        if value.is_empty() || !is_valid_size_spec(value) {
             continue;
         }
         if !result
@@ -84,7 +103,6 @@ pub fn validated_size_options(values: &[String]) -> Vec<String> {
 /// Boolean aliases are mapped to the UI labels so the configuration stays
 /// readable. Duplicates are removed case-insensitively.
 pub fn validated_swap_options(values: &[String]) -> Vec<String> {
-    let re = size_option_regex();
     let mut result: Vec<String> = Vec::new();
     for raw in values {
         let value = raw.trim();
@@ -101,7 +119,7 @@ pub fn validated_swap_options(values: &[String]) -> Vec<String> {
             || value.eq_ignore_ascii_case("true")
         {
             "Host".to_string()
-        } else if re.is_match(value) {
+        } else if is_valid_size_spec(value) {
             value.to_string()
         } else {
             continue;
@@ -162,6 +180,31 @@ mod tests {
         assert_eq!(parse_size_bytes("100"), 100 * 1024 * 1024);
         assert_eq!(parse_size_bytes(" 1.5 GiB "), 1_610_612_736);
         assert_eq!(parse_size_bytes("0.5 B"), 1);
+    }
+
+    #[test]
+    fn parse_size_rejects_values_above_the_cap_and_non_finite() {
+        assert_eq!(parse_size_bytes("64TiB"), MAX_SIZE_BYTES);
+        assert_eq!(parse_size_bytes("65TiB"), 0);
+        assert_eq!(parse_size_bytes("999999TiB"), 0);
+        assert_eq!(parse_size_bytes("inf"), 0);
+        assert_eq!(parse_size_bytes("NaN"), 0);
+        assert_eq!(parse_size_bytes(&format!("{}TiB", u64::MAX)), 0);
+        assert_eq!(parse_size_bytes(&"9".repeat(40)), 0);
+    }
+
+    #[test]
+    fn validated_size_options_drop_specs_above_the_cap() {
+        let sizes = vec![
+            "35GiB".to_string(),
+            "100000TiB".to_string(),
+            "512MiB".to_string(),
+        ];
+        assert_eq!(validated_size_options(&sizes), vec!["35GiB", "512MiB"]);
+        assert_eq!(
+            validated_swap_options(&["128TiB".to_string(), "4GiB".to_string()]),
+            vec!["4GiB"]
+        );
     }
 
     #[test]

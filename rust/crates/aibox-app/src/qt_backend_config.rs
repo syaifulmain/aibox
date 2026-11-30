@@ -697,7 +697,10 @@ impl qobject::Backend {
         if *self.busy() {
             return QString::from(BUSY_CONFIG_MSG);
         }
-        let next_cfg = save_diff_excludes(&self.engine.config, &raw_excludes.to_string());
+        let next_cfg = match save_diff_excludes(&self.engine.config, &raw_excludes.to_string()) {
+            Ok(config) => config,
+            Err(err) => return QString::from(err.to_string().as_str()),
+        };
         if let Err(err) = self.save_config_value(&next_cfg) {
             return QString::from(err.as_str());
         }

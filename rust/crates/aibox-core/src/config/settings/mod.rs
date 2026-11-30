@@ -12,7 +12,8 @@ pub use locations::{complete_first_run, save_settings, FirstRunPaths, FirstRunRe
 pub use safety::{
     parse_diff_excludes, save_appearance_settings, save_auto_snapshot_settings, save_diff_excludes,
     save_idle_stop_settings, save_session_recording_settings, save_stale_settings,
-    save_watchdog_settings, stale_day_options,
+    save_watchdog_settings, stale_day_options, validate_diff_exclude_pattern,
+    validate_diff_excludes,
 };
 
 use crate::config::error::ConfigError;

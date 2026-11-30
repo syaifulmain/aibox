@@ -772,6 +772,41 @@ fn test_config_os_catalog_and_presets_validate() {
         Some(&json!(["node_modules/", ".DS_Store"]))
     );
 
+    // Unsafe exclude patterns are reported, not silently dropped.
+    assert_error_contains(
+        &backend.invoke("saveDiffExcludes", json!(["/etc/passwd"])),
+        "must be relative to the workspace",
+    );
+    assert_error_contains(
+        &backend.invoke("saveDiffExcludes", json!(["node_modules/, ../outside"])),
+        "must not leave the workspace",
+    );
+    assert_eq!(
+        config_json(&fixture).get("diffExcludes"),
+        Some(&json!(["node_modules/", ".DS_Store"]))
+    );
+
+    // The same size rule guards the settings path, so an oversized quota is
+    // rejected there too.
+    assert_error_contains(
+        &backend.invoke(
+            "saveCreateOptions",
+            json!(["35GiB,999999TiB", "4GiB,6GiB", "Off,Host,4GiB", "2,4"]),
+        ),
+        "Disk quota values must look like",
+    );
+    assert_error_contains(
+        &backend.invoke(
+            "saveCreateOptions",
+            json!(["35GiB", "4GiB", "Off,Host", "2048"]),
+        ),
+        "between 1 and 1024",
+    );
+    assert_eq!(
+        config_json(&fixture).get("defaultDisk"),
+        Some(&json!("35GiB"))
+    );
+
     assert_eq!(
         backend.invoke("saveAppearanceSettings", json!([" dark ", true, true])),
         json!("")

@@ -125,10 +125,41 @@ pub fn parse_diff_excludes(raw_text: &str) -> Vec<String> {
     out
 }
 
-pub fn save_diff_excludes(config: &Config, raw_excludes: &str) -> Config {
+/// Rejects exclude patterns that could reach outside the workspace.
+pub fn validate_diff_exclude_pattern(pattern: &str) -> Result<(), String> {
+    if pattern.chars().any(char::is_control) {
+        return Err(format!(
+            "Diff exclude '{pattern}' must not contain control characters."
+        ));
+    }
+    if pattern.starts_with('/') {
+        return Err(format!(
+            "Diff exclude '{pattern}' must be relative to the workspace."
+        ));
+    }
+    if pattern.split('/').any(|segment| segment == "..") {
+        return Err(format!(
+            "Diff exclude '{pattern}' must not leave the workspace with '..'."
+        ));
+    }
+    Ok(())
+}
+
+/// Splits and deduplicates excludes, then rejects unsafe patterns instead of
+/// dropping them silently.
+pub fn validate_diff_excludes(raw_text: &str) -> Result<Vec<String>, String> {
+    let excludes = parse_diff_excludes(raw_text);
+    for pattern in &excludes {
+        validate_diff_exclude_pattern(pattern)?;
+    }
+    Ok(excludes)
+}
+
+pub fn save_diff_excludes(config: &Config, raw_excludes: &str) -> Result<Config, ConfigError> {
     let mut next = config.clone();
-    next.diff_excludes = parse_diff_excludes(raw_excludes);
-    next
+    next.diff_excludes = validate_diff_excludes(raw_excludes)
+        .map_err(|message| ConfigError::invalid("diffExcludes", message))?;
+    Ok(next)
 }
 
 #[cfg(test)]
@@ -169,7 +200,45 @@ mod tests {
         let rec = save_session_recording_settings(&cfg, true);
         assert!(rec.record_sessions);
 
-        let exc = save_diff_excludes(&cfg, "*.log, .git;\nnode_modules\n*.log");
+        let exc = save_diff_excludes(&cfg, "*.log, .git;\nnode_modules\n*.log").expect("excludes");
         assert_eq!(exc.diff_excludes, vec!["*.log", ".git", "node_modules"]);
+    }
+
+    #[test]
+    fn diff_excludes_reject_absolute_traversal_and_control_patterns() {
+        let safe = validate_diff_excludes("node_modules/, *.log, build/, node_modules/")
+            .expect("safe patterns");
+        assert_eq!(safe, vec!["node_modules/", "*.log", "build/"]);
+
+        for (raw, expected) in [
+            ("/etc", "must be relative to the workspace"),
+            ("../outside", "must not leave the workspace"),
+            ("cache/../../etc", "must not leave the workspace"),
+            ("bad\u{7}name", "must not contain control characters"),
+        ] {
+            let err = validate_diff_excludes(raw).expect_err("unsafe pattern accepted");
+            assert!(
+                err.contains(expected),
+                "unexpected message for '{raw}': {err}"
+            );
+        }
+
+        // Names that merely contain dots stay valid.
+        assert!(validate_diff_exclude_pattern("a..b/c").is_ok());
+        assert!(validate_diff_exclude_pattern("./build").is_ok());
+    }
+
+    #[test]
+    fn save_diff_excludes_returns_typed_errors_instead_of_dropping_patterns() {
+        let cfg = Config::new_defaults("/tmp/ws", "/tmp/os");
+
+        let err = save_diff_excludes(&cfg, "node_modules/, /etc/passwd").expect_err("absolute");
+        assert_eq!(
+            err.to_string(),
+            "Diff exclude '/etc/passwd' must be relative to the workspace."
+        );
+
+        let saved = save_diff_excludes(&cfg, "").expect("empty list is valid");
+        assert!(saved.diff_excludes.is_empty());
     }
 }
