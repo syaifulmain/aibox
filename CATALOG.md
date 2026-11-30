@@ -101,6 +101,35 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 - **Ratchet**: `rust/coverage-baseline.txt` moved from 86.67 to **92.89** and `rust/coverage-app-baseline.txt` from 50.30 to **79.36**, so future regressions fail the gate instead of passing silently. The 0.5-point tolerance is unchanged.
 - **Mutation testing deferred**: the weekly `mutants.yml` workflow and `bin/mutants` stay documented, but mutation triage is no longer part of the active plan. It rebuilds the crate and re-runs the whole suite per mutant (~2 minutes each, 1653 mutants), which is too slow to finish alongside coverage work; remaining survivors will be handled by the scheduled weekly shards rather than an interactive session.
 
+### Engine, Config, Provision, Backup and Secret Store Coverage (session 35)
+
+- **Engine**: unit tests now exercise the parallel snapshot fetcher (all
+  catalog/pool flag combinations, fallback queries, and both daemon-error
+  messages), incremental parsing with disk alert levels and catalog fallback,
+  stderr-bearing failed script history, and lazy history loads.
+- **Config and provisioning**: manifest tests cover VM/GUI/headless detection,
+  port bindings, malformed and duplicate TOML, scalar/array escape paths, and
+  reconcile branches for allowlists, secrets and new port forwards. Config
+  tests pin default repair, tolerant number/string parsing, clamping and
+  fallback paths. Lifecycle tests cover template start rejection, start/stop
+  rollback ordering, template marking/teardown, and display/env fallbacks.
+- **Backup and secrets**: new inline tests cover compression codec variants and
+  the gzip fallback in a fresh process, manifest write pre-flight errors,
+  scheduled-backup decisions, SHA-256 chunk boundaries, store lock contention,
+  permission repair, and invalid-path/name rejection.
+- **Measured coverage**: `aibox-core` **94.54%** line coverage (35072 LH /
+  37097 LF), up from 93.64%. Missed lines in the target files went from
+  100/57/43/69/61/38 to 25/18/18/2/23/27 for `engine.rs`,
+  `config/manifest.rs`, `config/model.rs`, `provision/lifecycle.rs`,
+  `backup/export.rs`, and `secrets/store.rs`. No golden rows or public
+  state/archive formats changed.
+- **Ratchet**: `rust/coverage-baseline.txt` moved from 93.64 to **94.54**
+  (gain ≥ 0.5 points) and passed `--check`. Verification was targeted:
+  `cargo fmt --all --check`, `cargo clippy -p aibox-core --all-targets`,
+  module-filtered `--lib` tests, `backup_integrity`, `secrets_store_integrity`,
+  `cli_config_e2e`, `file_size_lint`, and `privacy_lint`. The full suite,
+  mutation, fuzz, real-host and visual jobs were not run.
+
 ### CLI Dispatch, History, and Session Coverage (session 34)
 
 - **CLI parsing**: a pure unit test matrix now covers malformed and duplicate

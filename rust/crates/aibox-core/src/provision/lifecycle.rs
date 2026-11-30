@@ -636,4 +636,139 @@ mod tests {
             "aibox exec box -- bash"
         );
     }
+
+    #[test]
+    fn toggle_start_stop_rejects_templates_and_builds_both_directions() {
+        let request = ToggleStartStopRequest {
+            environment_name: "box",
+            is_template: true,
+            is_running: false,
+            auto_snapshot_snippet: "AUTO_SNAP",
+            allowlist_refresh_snippet: "ALLOW_REFRESH",
+            session_bridge_script: "BRIDGE",
+            session_teardown_script: "TEARDOWN",
+        };
+        let err = prepare_toggle_start_stop(&request).expect_err("templates cannot start");
+        assert_eq!(err, ProvisionError::TemplateStartNotAllowed);
+
+        let stop = prepare_toggle_start_stop(&ToggleStartStopRequest {
+            is_template: false,
+            is_running: true,
+            ..request
+        })
+        .expect("stop plan");
+        assert!(stop.is_stopping);
+        assert_eq!(stop.title, "Stopping 'box'");
+        assert!(stop.script.contains("TEARDOWN"));
+        assert!(
+            stop.script.find("TEARDOWN").unwrap() < stop.script.find("incus stop 'box'").unwrap()
+        );
+        assert!(!stop.script.contains("AUTO_SNAP"));
+
+        let start = prepare_toggle_start_stop(&ToggleStartStopRequest {
+            is_template: false,
+            is_running: false,
+            ..request
+        })
+        .expect("start plan");
+        assert!(!start.is_stopping);
+        assert_eq!(start.title, "Starting 'box'");
+        assert!(start.script.contains("AUTO_SNAP"));
+        assert!(start.script.contains("ALLOW_REFRESH"));
+        assert!(start.script.contains("BRIDGE"));
+        assert!(
+            start.script.find("incus start 'box'").unwrap() < start.script.find("BRIDGE").unwrap()
+        );
+    }
+
+    #[test]
+    fn template_marking_and_unmarking_build_the_expected_scripts() {
+        let marking = prepare_set_environment_template("box", true, true, "TEARDOWN");
+        assert_eq!(marking.title, "Marking 'box' as template");
+        let stop_at = marking.script.find("incus stop 'box'").unwrap();
+        let set_at = marking.script.find("user.aibox.template=true").unwrap();
+        assert!(marking.script.find("TEARDOWN").unwrap() < stop_at);
+        assert!(stop_at < set_at);
+
+        let stopped = prepare_set_environment_template("box", false, true, "TEARDOWN");
+        assert!(!stopped.script.contains("TEARDOWN"));
+        assert!(!stopped.script.contains("incus stop"));
+        assert!(stopped.script.contains("user.aibox.template=true"));
+
+        let unmarking = prepare_set_environment_template("box", true, false, "TEARDOWN");
+        assert_eq!(unmarking.title, "Unmarking 'box' as template");
+        assert!(unmarking.script.contains("user.aibox.template"));
+        assert!(unmarking.script.contains("|| true"));
+    }
+
+    #[test]
+    fn enter_and_exec_builders_cover_display_env_and_command_fallbacks() {
+        let legacy = build_enter_incus_exec_args(&EnterExecSpec {
+            environment_name: "box",
+            remote_env_path: "/run/env",
+            container_workspace_path: "/home/workspace",
+            display: "",
+            term: "",
+            extra_env: &[],
+            login_user: None,
+            use_legacy_display_fallback: true,
+        });
+        assert!(legacy.contains(&"DISPLAY=:0".to_string()));
+        assert!(legacy.contains(&"TERM=xterm-256color".to_string()));
+        assert!(legacy.windows(2).any(|w| w[0] == "DISPLAY=:0"));
+
+        let overridden = build_enter_incus_exec_args(&EnterExecSpec {
+            environment_name: "box",
+            remote_env_path: "",
+            container_workspace_path: "/home/workspace",
+            display: ":9",
+            term: "vt100",
+            extra_env: &[("DISPLAY".to_string(), ":1".to_string())],
+            login_user: None,
+            use_legacy_display_fallback: false,
+        });
+        assert!(!overridden.contains(&"DISPLAY=:9".to_string()));
+        assert!(overridden.contains(&"DISPLAY=:1".to_string()));
+        assert!(overridden.contains(&"TERM=vt100".to_string()));
+
+        let cmd = vec!["echo".to_string(), "hi".to_string()];
+        let exec_with_env = build_exec_incus_command_args(&ExecCommandSpec {
+            environment_name: "box",
+            command: &cmd,
+            remote_env_path: "/run/env",
+            container_workspace_path: "/home/workspace",
+            extra_env: &[("MODE".to_string(), "test".to_string())],
+            login_user: None,
+        });
+        assert!(exec_with_env
+            .iter()
+            .any(|arg| arg.contains("AIBOX_ENV=\"$1\"")));
+        assert!(exec_with_env.contains(&"/run/env".to_string()));
+
+        let plain_enter = build_enter_shell_command(&EnterCommandSpec {
+            environment_name: "box",
+            remote_env_path: "",
+            extra_env: &[("MODE".to_string(), "test".to_string())],
+            login_user: None,
+            use_legacy_display_fallback: false,
+        });
+        assert!(plain_enter.contains("exec bash -l; else exec sh; fi"));
+        assert!(plain_enter.contains("MODE=test"));
+
+        let legacy_enter = build_enter_shell_command(&EnterCommandSpec {
+            environment_name: "box",
+            remote_env_path: "/run/env",
+            extra_env: &[],
+            login_user: None,
+            use_legacy_display_fallback: true,
+        });
+        assert!(legacy_enter.contains("${DISPLAY:-:0}"));
+        assert!(legacy_enter.contains("|| incus exec"));
+
+        assert_eq!(format_ai_exec_command("", false, "", None), "");
+        assert_eq!(
+            format_ai_exec_command("box", false, "   ", None),
+            "incus exec box --cwd /home/workspace -- bash"
+        );
+    }
 }

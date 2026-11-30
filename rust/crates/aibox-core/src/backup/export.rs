@@ -549,3 +549,252 @@ impl Sha256 {
         self.state[7] = self.state[7].wrapping_add(h);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("aibox_export_{name}_{nanos}"));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+        dir
+    }
+
+    #[test]
+    fn compression_codec_variants_cover_extensions_flags_and_paths() {
+        assert_eq!(CompressionCodec::Gzip.extension(), "tar.gz");
+        assert_eq!(CompressionCodec::Zstd.extension(), "tar.zst");
+        assert_eq!(CompressionCodec::Gzip.incus_flag(), "gzip");
+        assert_eq!(CompressionCodec::Zstd.incus_flag(), "zstd");
+        assert_eq!(CompressionCodec::Gzip.as_str(), "gzip");
+        assert_eq!(CompressionCodec::Zstd.as_str(), "zstd");
+        assert_eq!(
+            CompressionCodec::from_path("/backups/env.tar.zst"),
+            CompressionCodec::Zstd
+        );
+        assert_eq!(
+            CompressionCodec::from_path("/backups/env.zst"),
+            CompressionCodec::Zstd
+        );
+        assert_eq!(
+            CompressionCodec::from_path("/backups/env.tar.gz"),
+            CompressionCodec::Gzip
+        );
+        assert_eq!(
+            CompressionCodec::from_path("/backups/env.tar"),
+            CompressionCodec::Gzip
+        );
+    }
+
+    /// Runs only as a child process from the test below, where `PATH` has no `zstd`.
+    #[test]
+    fn compression_detect_falls_back_to_gzip_without_zstd() {
+        if std::env::var_os("AIBOX_TEST_NO_ZSTD").is_none() {
+            return;
+        }
+        assert_eq!(CompressionCodec::detect(), CompressionCodec::Gzip);
+    }
+
+    #[test]
+    fn gzip_fallback_is_detected_in_a_fresh_process() {
+        let dir = temp_dir("no-zstd");
+        let empty_bin = dir.join("empty-bin");
+        fs::create_dir_all(&empty_bin).expect("empty bin");
+        let output = Command::new(std::env::current_exe().expect("test binary"))
+            .arg("--exact")
+            .arg("backup::export::tests::compression_detect_falls_back_to_gzip_without_zstd")
+            .env("AIBOX_TEST_NO_ZSTD", "1")
+            .env("PATH", &empty_bin)
+            .output()
+            .expect("spawn helper");
+        assert!(
+            output.status.success(),
+            "helper failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_manifest_covers_optional_workspace_and_error_paths() {
+        let dir = temp_dir("manifest-errors");
+        let backup = dir.join("env.tar.gz");
+        fs::write(&backup, b"archive bytes").expect("backup");
+        let workspace = dir.join("env-workspace.tar.gz");
+        fs::write(&workspace, b"workspace bytes").expect("workspace");
+        let backup_text = backup.to_string_lossy().into_owned();
+
+        let plain = write_backup_manifest(
+            "env",
+            &backup_text,
+            None,
+            CompressionCodec::Gzip,
+            1_700_000_000,
+        )
+        .expect("manifest without workspace");
+        let parsed: BackupManifest =
+            serde_json::from_slice(&fs::read(&plain).expect("read manifest"))
+                .expect("parse manifest");
+        assert!(parsed.workspace_archive_file.is_none());
+        assert!(parsed.workspace_archive_sha256.is_none());
+        assert!(parsed.workspace_archive_size_bytes.is_none());
+
+        let missing = dir.join("missing.tar.gz").to_string_lossy().into_owned();
+        let err = write_backup_manifest(
+            "env",
+            &backup_text,
+            Some(&missing),
+            CompressionCodec::Gzip,
+            1_700_000_000,
+        )
+        .expect_err("missing workspace archive");
+        assert!(matches!(err, BackupError::NotFound(_)));
+
+        let blocked = dir.join("blocked");
+        fs::write(&blocked, b"file").expect("blocked parent");
+        let blocked_ws = blocked.join("ws.tar.gz").to_string_lossy().into_owned();
+        let err = write_backup_manifest(
+            "env",
+            &backup_text,
+            Some(&blocked_ws),
+            CompressionCodec::Gzip,
+            1_700_000_000,
+        )
+        .expect_err("workspace metadata error");
+        assert!(matches!(err, BackupError::Io { .. }));
+
+        let blocked_backup = blocked.join("env.tar.gz").to_string_lossy().into_owned();
+        let err = write_backup_manifest(
+            "env",
+            &blocked_backup,
+            None,
+            CompressionCodec::Gzip,
+            1_700_000_000,
+        )
+        .expect_err("backup metadata error");
+        assert!(matches!(err, BackupError::Io { .. }));
+
+        let manifest_dir = dir.join("env2.tar.gz.manifest.json");
+        fs::create_dir_all(&manifest_dir).expect("manifest directory");
+        let backup2 = dir.join("env2.tar.gz");
+        fs::write(&backup2, b"data").expect("backup2");
+        let err = write_backup_manifest(
+            "env",
+            &backup2.to_string_lossy(),
+            None,
+            CompressionCodec::Gzip,
+            1_700_000_000,
+        )
+        .expect_err("manifest write error");
+        assert!(matches!(err, BackupError::Io { .. }));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scheduled_policy_and_decision_cover_retention_and_missing_workspace() {
+        let defaults = ScheduledBackupPolicy::default();
+        assert_eq!(defaults.interval_secs, DEFAULT_SCHEDULED_INTERVAL_SECS);
+        assert_eq!(defaults.keep_count, DEFAULT_SCHEDULED_KEEP);
+        assert!(defaults.include_workspace);
+        assert!(!defaults.enabled);
+        let policy = ScheduledBackupPolicy {
+            enabled: true,
+            ..defaults
+        };
+
+        let dir = temp_dir("scheduled");
+        let backups_dir = dir.join("backups");
+        fs::create_dir_all(&backups_dir).expect("backups");
+        let missing_workspace = dir.join("missing-workspace").to_string_lossy().into_owned();
+        let backups_text = backups_dir.to_string_lossy().into_owned();
+        let now = 1_700_000_000;
+
+        let plan = decide_scheduled_backup(
+            "env",
+            false,
+            true,
+            &policy,
+            &backups_text,
+            &missing_workspace,
+            now,
+        )
+        .expect("scheduled plan");
+        assert!(plan.workspace_archive_file.is_empty());
+        assert_eq!(plan.env_name, "env");
+        assert!(plan.script.contains("Scheduled backup export complete."));
+
+        let archive = backups_dir.join("env-20260101-000000.tar.gz");
+        fs::write(&archive, b"archive").expect("archive");
+        let modified = SystemTime::UNIX_EPOCH
+            .checked_add(Duration::from_secs(now as u64 - 60))
+            .expect("mtime");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&archive)
+            .expect("open archive")
+            .set_modified(modified)
+            .expect("set mtime");
+        assert!(
+            decide_scheduled_backup(
+                "env",
+                false,
+                true,
+                &policy,
+                &backups_text,
+                &missing_workspace,
+                now,
+            )
+            .is_none(),
+            "a recent backup must suppress a new one"
+        );
+
+        let values = vec![serde_json::json!({
+            "fileName": "env-20260101-000000.tar.gz",
+            "filePath": archive.to_string_lossy(),
+            "envName": "env",
+            "sizeBytes": 7,
+            "sizeDisplay": "7 B",
+            "createdAt": "2026-01-01 00:00",
+            "mtimeSecs": now - 60,
+            "hasWorkspaceArchive": false,
+            "workspaceArchivePath": "",
+            "workspaceArchiveSizeDisplay": ""
+        })];
+        assert_eq!(entries_from_values(&values).len(), 1);
+        assert!(entries_from_values(&[serde_json::json!({"fileName": 9})]).is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sha256_helpers_cover_missing_files_read_errors_and_chunk_boundaries() {
+        let err = sha256_file(Path::new("/nonexistent/aibox-export.tar.gz"))
+            .expect_err("missing archive");
+        assert!(matches!(err, BackupError::NotFound(_)));
+
+        let dir = temp_dir("sha256");
+        let err = sha256_file(&dir).expect_err("directory is not readable as a file");
+        assert!(matches!(err, BackupError::Io { .. }));
+
+        assert_eq!(
+            sha256_bytes(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_bytes(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        for len in [1usize, 55, 56, 57, 63, 64, 65, 200] {
+            assert_eq!(sha256_bytes(&vec![0x5a; len]).len(), 64);
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

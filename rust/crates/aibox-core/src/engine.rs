@@ -1153,4 +1153,228 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    /// Immutable runner so it satisfies the `Sync` bound of the parallel fetch path.
+    struct ParallelRunner {
+        list_code: i32,
+        list_json: String,
+        list_stderr: String,
+        image_code: i32,
+        image_json: String,
+        pool_bytes_code: i32,
+        pool_plain_code: i32,
+        pool_info_out: String,
+        pool_size_code: i32,
+        pool_size_out: String,
+        bash_code: i32,
+        bash_stdout: String,
+        bash_stderr: String,
+    }
+
+    impl ParallelRunner {
+        fn new(list_json: &str) -> Self {
+            Self {
+                list_code: 0,
+                list_json: list_json.to_string(),
+                list_stderr: String::new(),
+                image_code: 0,
+                image_json: r#"[{"name":"alpine","type":"container"}]"#.to_string(),
+                pool_bytes_code: 0,
+                pool_plain_code: 0,
+                pool_info_out:
+                    "info:\n  description: \"\"\n  driver: btrfs\n  name: default\n  space used: 1000\n  total space: 10000\n"
+                        .to_string(),
+                pool_size_code: 0,
+                pool_size_out: "20GiB\n".to_string(),
+                bash_code: 0,
+                bash_stdout: "ok\n".to_string(),
+                bash_stderr: String::new(),
+            }
+        }
+    }
+
+    impl CommandRunner for ParallelRunner {
+        fn run(&self, program: &str, args: &[&str]) -> CommandOutput {
+            if program == "incus" && args.first() == Some(&"list") {
+                CommandOutput {
+                    exit_code: self.list_code,
+                    std_out: self.list_json.clone(),
+                    std_err: self.list_stderr.clone(),
+                }
+            } else if program == "incus" && args.first() == Some(&"image") {
+                CommandOutput {
+                    exit_code: self.image_code,
+                    std_out: self.image_json.clone(),
+                    std_err: String::new(),
+                }
+            } else if program == "incus" && args.first() == Some(&"storage") {
+                if args.get(1) == Some(&"get") {
+                    CommandOutput {
+                        exit_code: self.pool_size_code,
+                        std_out: self.pool_size_out.clone(),
+                        std_err: String::new(),
+                    }
+                } else {
+                    let code = if args.contains(&"--bytes") {
+                        self.pool_bytes_code
+                    } else {
+                        self.pool_plain_code
+                    };
+                    CommandOutput {
+                        exit_code: code,
+                        std_out: self.pool_info_out.clone(),
+                        std_err: String::new(),
+                    }
+                }
+            } else {
+                CommandOutput {
+                    exit_code: self.bash_code,
+                    std_out: self.bash_stdout.clone(),
+                    std_err: self.bash_stderr.clone(),
+                }
+            }
+        }
+
+        fn socket_writable(&self, _path: &str) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn parallel_fetch_covers_catalog_pool_flags_and_list_failures() {
+        let runner = ParallelRunner::new("[]");
+        let full = Engine::fetch_snapshot_parallel(&runner, true, true).expect("full fetch");
+        assert!(full.include_catalog);
+        assert!(full.include_pool);
+        assert!(!full.images_json.is_empty());
+        assert!(full.storage_info_text.contains("driver: btrfs"));
+        assert_eq!(full.pool_size_text, "20GiB");
+
+        let list_only = Engine::fetch_snapshot_parallel(&runner, false, false).expect("list only");
+        assert!(!list_only.include_catalog);
+        assert!(!list_only.include_pool);
+        assert!(list_only.images_json.is_empty());
+        assert!(list_only.storage_info_text.is_empty());
+        assert!(list_only.pool_size_text.is_empty());
+
+        let mut degraded = ParallelRunner::new("[]");
+        degraded.image_code = 1;
+        degraded.pool_bytes_code = 1;
+        degraded.pool_size_code = 1;
+        let raw = Engine::fetch_snapshot_parallel(&degraded, true, true).expect("degraded fetch");
+        assert!(raw.images_json.is_empty());
+        assert!(raw.storage_info_text.contains("driver: btrfs"));
+        assert!(raw.pool_size_text.is_empty());
+
+        degraded.list_code = 1;
+        degraded.list_stderr = "socket missing".to_string();
+        let err = Engine::fetch_snapshot_parallel(&degraded, true, true)
+            .expect_err("list failure must surface");
+        assert!(err.to_string().contains("socket missing"));
+
+        degraded.list_stderr.clear();
+        let err = Engine::fetch_snapshot_parallel(&degraded, false, false)
+            .expect_err("empty stderr still fails");
+        assert!(err.to_string().contains("not reachable"));
+    }
+
+    #[test]
+    fn apply_snapshot_covers_incremental_parse_alerts_and_catalog_fallback() {
+        let (dir, mut engine) = make_test_engine("apply-branches");
+        let list = r#"[{"name":"busy","type":"container","status":"Running","config":{},"expanded_devices":{},"snapshots":[],"state":{"disk":{"root":{"usage":9500000000,"total":10000000000}}}}]"#;
+        let runner = ParallelRunner::new(list);
+        let raw = Engine::fetch_snapshot_parallel(&runner, true, true).expect("fetch");
+
+        let ctx = RefreshContext {
+            track_cpu_and_net: true,
+            force_reparse: true,
+            disk_warn_percent: 80,
+            disk_critical_percent: 95,
+            compute_pool_quotas: true,
+            ..RefreshContext::default()
+        };
+        let first = engine.apply_snapshot(&raw, &ctx).expect("forced reparse");
+        assert!(first.list_parsed);
+        assert!(first.environments_changed);
+        assert_eq!(engine.environments[0].disk_alert_level, 2);
+        assert!(engine.counter_state.last_list_hash.is_some());
+
+        // Same payload with incremental parsing must not reparse the list but
+        // still refresh root file access because environments are present.
+        let incremental = RefreshContext {
+            track_cpu_and_net: true,
+            ..RefreshContext::default()
+        };
+        let second = engine
+            .apply_snapshot(&raw, &incremental)
+            .expect("incremental");
+        assert!(!second.environments_changed);
+
+        // An empty catalog falls back to the built-in image catalog.
+        engine.config.os_catalog.clear();
+        let fallback = engine
+            .apply_snapshot(&raw, &incremental)
+            .expect("catalog fallback");
+        assert!(fallback.catalog_changed);
+        assert!(!engine.os_catalog.is_empty());
+
+        // Incremental parsing of a broken payload still returns a typed error.
+        let broken = RawSnapshot {
+            list_json: b"{broken".to_vec(),
+            include_catalog: false,
+            include_pool: false,
+            ..RawSnapshot::default()
+        };
+        let err = engine
+            .apply_snapshot(&broken, &incremental)
+            .expect_err("broken incremental payload");
+        assert!(matches!(err, EngineError::InvalidJson { .. }));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn run_script_blocking_records_failed_stderr_and_history_loads_are_lazy() {
+        let (dir, mut engine) = make_test_engine("failed-script");
+        let mut runner = ParallelRunner::new("[]");
+        runner.bash_code = 1;
+        runner.bash_stdout = "partial\n".to_string();
+        runner.bash_stderr = "fatal\n".to_string();
+
+        let code = engine.run_script_blocking(&runner, "Failing op", "dev", "false");
+        assert_eq!(code, 1);
+        let entry = &engine.cached_operation_history()[0];
+        assert_eq!(entry["status"], "failed");
+        assert_eq!(entry["exitCode"], 1);
+        let log = crate::history::read_operation_log(
+            &engine.paths.state_dir,
+            entry["id"].as_str().unwrap_or(""),
+            false,
+        )
+        .unwrap_or_default();
+        assert!(log.contains("partial\nfatal"), "unexpected log: {log}");
+
+        let (dir2, mut lazy_reader) = make_test_engine("lazy-history");
+        record_operation_history(&RecordOperationParams {
+            state_dir: &lazy_reader.paths.state_dir,
+            max_entries: 50,
+            description: "On disk",
+            env_name: "dev",
+            status: "success",
+            exit_code: 0,
+            started_at_iso: "",
+            log_bytes: b"done\n",
+            reason: "",
+            secret_values: &[],
+        })
+        .expect("seed history");
+        assert_eq!(lazy_reader.operation_history().len(), 1);
+
+        let (dir3, mut lazy_ack) = make_test_engine("lazy-ack");
+        assert!(lazy_ack.acknowledge_history().is_none());
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir2);
+        let _ = fs::remove_dir_all(&dir3);
+    }
 }

@@ -609,6 +609,7 @@ pub fn reconcile_manifest_script(manifest: &EnvManifest, existing_ports: &[i32])
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::incus::list::ParseDefaults;
 
     #[test]
     fn manifest_toml_round_trips_and_validates() {
@@ -695,5 +696,153 @@ mod tests {
 
         let split_sections = "[environment]\nname = \"one\"\n[environment]\nos = \"archlinux\"\n";
         assert!(parse_manifest_toml(split_sections).is_ok());
+    }
+
+    fn environments_from_json(raw: &str) -> Vec<Environment> {
+        crate::incus::list::parse_checked(
+            raw.as_bytes(),
+            "/tmp/workspaces",
+            &mut crate::incus::list::CounterState::new(),
+            0,
+            ParseDefaults::default(),
+            false,
+        )
+        .expect("parse environments")
+    }
+
+    #[test]
+    fn manifest_from_environment_covers_vm_gui_fallbacks_and_port_bindings() {
+        let raw = r#"[
+            {"name":"vm1","type":"virtual-machine","status":"Stopped","config":{},"devices":{},"snapshots":[]},
+            {"name":"gui1","type":"container","status":"Running","config":{"user.aibox.desktop":"on"},"devices":{},"snapshots":[]},
+            {"name":"head1","type":"container","status":"Stopped","config":{"user.aibox.preset":"headless"},"devices":{},"snapshots":[]},
+            {"name":"bare1","type":"container","status":"Stopped","config":{},"devices":{},"snapshots":[]},
+            {"name":"ports1","type":"container","status":"Running","config":{},"devices":{
+                "fwd-3000":{"type":"proxy","listen":"tcp:127.0.0.1:3000","connect":"tcp:127.0.0.1:8000"},
+                "fwd-8080":{"type":"proxy","listen":"tcp:0.0.0.0:8080","connect":"tcp:127.0.0.1:80"}
+            },"snapshots":[]}
+        ]"#;
+        let envs = environments_from_json(raw);
+        assert_eq!(envs.len(), 5);
+
+        let vm = manifest_from_environment(&envs[0]);
+        assert_eq!(vm.preset, "vm");
+        assert_eq!(vm.os, "Linux Environment");
+        assert_eq!(vm.memory, "4GiB");
+        assert_eq!(vm.disk, "20GiB");
+        assert_eq!(vm.swap, "Off");
+        assert_eq!(vm.audio, "off");
+        assert_eq!(vm.network_mode, "online");
+
+        let gui = manifest_from_environment(&envs[1]);
+        assert_eq!(gui.preset, "gui");
+        let headless = manifest_from_environment(&envs[2]);
+        assert_eq!(headless.preset, "headless");
+
+        let bare = manifest_from_environment(&envs[3]);
+        assert_eq!(bare.name, "bare1");
+        assert!(bare.cpu >= 1);
+
+        let ports = manifest_from_environment(&envs[4]);
+        assert!(ports.ports.contains(&"3000:8000".to_string()));
+        assert!(ports.ports.contains(&"0.0.0.0:8080:80".to_string()));
+    }
+
+    #[test]
+    fn manifest_toml_parsing_rejects_malformed_scalars_and_arrays() {
+        let no_equals = parse_manifest_toml("[environment]\nname\n");
+        assert!(no_equals.is_err());
+        assert!(no_equals.unwrap_err().contains("expected key = value"));
+
+        let unknown = parse_manifest_toml("[environment]\nname = \"x\"\nbogus = 1\n");
+        assert!(unknown.unwrap_err().contains("unknown key 'bogus'"));
+
+        for bad in [
+            "[environment]\nname = \"x\"\n[resources]\ncpu = \"four\"\n",
+            "[environment]\nname = \"x\"\n[boot]\npriority = \"high\"\n",
+            "[environment]\nname = \"x\"\n[boot]\ndelay = \"late\"\n",
+            "[environment]\nname = \"x\"\n[boot]\nautostart = yes\n",
+            "[environment]\nname = x\n",
+            "[environment]\nname = \"unterminated\\",
+            "[environment]\nname = \"x\"\n[environment]\npackages = not-an-array\n",
+            "[environment]\nname = \"x-\"\n",
+            "[environment]\nname = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n",
+            "[environment]\nname = \"x\"\n[boot]\npriority = -1\n",
+        ] {
+            assert!(parse_manifest_toml(bad).is_err(), "expected rejection: {bad}");
+        }
+
+        let escaped = parse_manifest_toml(
+            "[environment]\nname = 'app-1' # comment\npackages = [\"a,b\", 'c#d', \"e\\\"f\", \"g\\nh\"] # trailing\n",
+        )
+        .expect("escaped strings and comments");
+        assert_eq!(escaped.name, "app-1");
+        assert_eq!(
+            escaped.packages,
+            vec!["a,b", "c#d", "e\"f", "g\nh"]
+                .into_iter()
+                .map(String::from)
+                .collect::<Vec<_>>()
+        );
+
+        let unknown_escape =
+            parse_manifest_toml("[environment]\nname = \"app-1\"\npackages = [\"a\\qb\"]\n")
+                .expect("unknown escapes are preserved");
+        assert_eq!(unknown_escape.packages, vec!["a\\qb".to_string()]);
+    }
+
+    #[test]
+    fn manifest_port_specs_and_bounds_reject_invalid_values() {
+        for spec in [
+            "80:not-a-port",
+            "not-a-host:80",
+            "1.2.3.4:3000:80",
+            "3000:80:extra",
+        ] {
+            assert!(parse_manifest_port_spec(spec).is_err(), "spec: {spec}");
+        }
+        assert_eq!(
+            parse_manifest_port_spec("0.0.0.0:3000:80").expect("lan bind"),
+            (3000, 80, true)
+        );
+        assert_eq!(
+            parse_manifest_port_spec("127.0.0.1:3000:80").expect("loopback bind"),
+            (3000, 80, false)
+        );
+        assert_eq!(
+            parse_manifest_port_spec("3000").expect("single"),
+            (3000, 3000, false)
+        );
+
+        for ports in ["[\"80:80\"]", "[\"3000:0\"]", "[\"70000:80\"]"] {
+            let raw = format!("[environment]\nname = \"x\"\n[network]\nports = {ports}\n");
+            assert!(parse_manifest_toml(&raw).is_err(), "ports: {ports}");
+        }
+    }
+
+    #[test]
+    fn reconcile_script_covers_vm_allowlist_secrets_and_new_ports() {
+        let vm = EnvManifest {
+            name: "vm1".to_string(),
+            preset: "vm".to_string(),
+            ..EnvManifest::default()
+        };
+        let vm_script = reconcile_manifest_script(&vm, &[]);
+        assert!(!vm_script.contains("user.aibox.desktop"));
+        assert!(!vm_script.contains("user.aibox.dbus"));
+        assert!(vm_script.contains("user.aibox.secrets"));
+
+        let managed = EnvManifest {
+            name: "app".to_string(),
+            network_mode: "allowlist".to_string(),
+            network_allowlist: vec!["1.1.1.1".to_string()],
+            secrets: vec!["API_TOKEN".to_string()],
+            ports: vec!["3000:8000".to_string()],
+            ..EnvManifest::default()
+        };
+        let script = reconcile_manifest_script(&managed, &[]);
+        assert!(script.contains("1.1.1.1/32"));
+        assert!(script.contains("user.aibox.secrets='API_TOKEN'"));
+        assert!(script.contains("fwd-3000"));
     }
 }

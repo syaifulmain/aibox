@@ -456,3 +456,193 @@ pub fn save_secrets_store(
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("aibox_store_{name}_{nanos}"));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+        dir
+    }
+
+    fn set_mode(path: &Path, mode: u32) {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("chmod");
+    }
+
+    #[test]
+    fn store_lock_handles_empty_path_open_failure_and_contention() {
+        let empty = SecretsStoreLock::acquire("").expect("empty path is a no-op");
+        assert!(empty.file.is_none());
+        drop(empty);
+
+        let dir = temp_dir("lock");
+        let lock_dir = dir.join("secrets.json.lock");
+        fs::create_dir_all(&lock_dir).expect("lock directory");
+        let err = match SecretsStoreLock::acquire(&dir.join("secrets.json").to_string_lossy()) {
+            Ok(_) => panic!("a directory cannot serve as the lock file"),
+            Err(err) => err,
+        };
+        assert!(matches!(err, SecretsError::Io(_)));
+
+        let store = dir.join("valid.json").to_string_lossy().into_owned();
+        let (acquired_tx, acquired_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let holder_path = store.clone();
+        let holder = std::thread::spawn(move || {
+            let guard = SecretsStoreLock::acquire(&holder_path).expect("hold lock");
+            acquired_tx.send(()).expect("signal acquired");
+            release_rx.recv().expect("wait for release");
+            drop(guard);
+        });
+        acquired_rx.recv().expect("holder acquired the lock");
+
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let waiter_path = store.clone();
+        let waiter = std::thread::spawn(move || {
+            let guard = SecretsStoreLock::acquire(&waiter_path).expect("waiter lock");
+            drop(guard);
+            done_tx.send(()).expect("signal done");
+        });
+        std::thread::sleep(Duration::from_millis(30));
+        release_tx.send(()).expect("release holder");
+        done_rx.recv().expect("waiter acquired after release");
+        holder.join().expect("holder join");
+        waiter.join().expect("waiter join");
+
+        let guard = SecretsStoreLock::acquire(&store).expect("final lock");
+        drop(guard);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn secret_name_and_environment_path_validation_edges() {
+        assert!(!is_safe_environment_file_name(""));
+        assert!(!is_safe_environment_file_name("A"));
+        assert!(!is_safe_environment_file_name(&"a".repeat(65)));
+        assert!(!is_safe_environment_file_name("a_b"));
+        assert!(is_safe_environment_file_name("a"));
+        assert!(is_safe_environment_file_name("dev-1"));
+
+        assert!(!is_valid_secret_name(""));
+        assert!(!is_valid_secret_name("1BAD"));
+        assert!(!is_valid_secret_name("BAD-NAME"));
+        assert!(is_valid_secret_name("_OK"));
+        assert_eq!(
+            parse_env_secret_names("GOOD, good, BAD-1, GOOD, _OK"),
+            vec!["GOOD".to_string(), "_OK".to_string()]
+        );
+
+        assert_eq!(environment_secrets_dir_path(""), "");
+        assert!(
+            environment_secrets_dir_path("relative/secrets.json").ends_with("/relative/secrets.d")
+        );
+        assert_eq!(
+            environment_secrets_store_path("/tmp/aibox/secrets.json", "Bad Name"),
+            ""
+        );
+        assert_eq!(
+            environment_secrets_store_path("/tmp/aibox/secrets.json", "dev"),
+            "/tmp/aibox/secrets.d/dev.json"
+        );
+    }
+
+    #[test]
+    fn loaders_tolerate_empty_paths_arrays_and_repair_permissions() {
+        assert!(load_secrets_document("")
+            .expect("empty path")
+            .pairs
+            .is_empty());
+        assert!(load_secrets_document_for_permission_fix("")
+            .expect("empty path")
+            .pairs
+            .is_empty());
+        assert!(load_secret_name_list("", "disabled").is_empty());
+
+        let dir = temp_dir("loaders");
+        let store = dir.join("secrets.json");
+        fs::write(&store, r#"[{"name":"TOKEN","value":"v"}]"#).expect("array fixture");
+        set_mode(&store, 0o600);
+        let pairs = load_secrets_store(&store.to_string_lossy()).expect("array document");
+        assert_eq!(pairs, vec![("TOKEN".to_string(), "v".to_string())]);
+        assert!(load_secret_name_list(&store.to_string_lossy(), "").is_empty());
+
+        let blocked = dir.join("blocked");
+        fs::write(&blocked, b"file").expect("blocked parent");
+        let missing = blocked.join("secrets.json").to_string_lossy().into_owned();
+        assert!(load_secrets_document_for_permission_fix(&missing).is_err());
+        assert!(repair_secrets_file_permissions(&missing).is_err());
+
+        let insecure = dir.join("insecure.json");
+        fs::write(&insecure, r#"{"secrets":[],"disabled":["BAD"]}"#).expect("insecure fixture");
+        set_mode(&insecure, 0o644);
+        assert!(matches!(
+            load_secrets_document(&insecure.to_string_lossy()),
+            Err(SecretsError::InsecurePermissions { .. })
+        ));
+        repair_secrets_file_permissions(&insecure.to_string_lossy()).expect("repair");
+        assert!(load_secrets_document(&insecure.to_string_lossy()).is_ok());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_store_rejects_bad_inputs_and_deduplicates_name_lists() {
+        assert!(matches!(
+            save_secrets_store("", &[], &[], &[]),
+            Err(SecretsError::InvalidPath)
+        ));
+
+        let dir = temp_dir("save");
+        let store = dir.join("secrets.json").to_string_lossy().into_owned();
+        assert!(matches!(
+            save_secrets_store(&store, &[("bad-name".into(), "v".into())], &[], &[]),
+            Err(SecretsError::InvalidSecretName { .. })
+        ));
+
+        let pairs = vec![
+            ("TOKEN".to_string(), "v1".to_string()),
+            ("TOKEN".to_string(), "v2".to_string()),
+            ("OTHER".to_string(), "v3".to_string()),
+        ];
+        save_secrets_store(
+            &store,
+            &pairs,
+            &[
+                "DISABLED".to_string(),
+                "bad".to_string(),
+                "DISABLED".to_string(),
+            ],
+            &[
+                "HIDDEN".to_string(),
+                "bad".to_string(),
+                "HIDDEN".to_string(),
+            ],
+        )
+        .expect("save");
+        let loaded = load_secrets_store(&store).expect("load");
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded[0], ("TOKEN".to_string(), "v1".to_string()));
+        assert_eq!(
+            load_secret_name_list(&store, "disabled"),
+            vec!["DISABLED".to_string()]
+        );
+        assert_eq!(
+            load_secret_name_list(&store, "hiddenInInstances"),
+            vec!["HIDDEN".to_string()]
+        );
+        assert_eq!(
+            fs::metadata(&store).expect("metadata").permissions().mode() & 0o777,
+            0o600
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
