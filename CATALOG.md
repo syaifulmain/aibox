@@ -87,6 +87,13 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### Privacy Guard for Personal Identifiers
+
+- **Rule**: `AGENTS.md` now forbids committing real usernames, device/host names, home paths, machine-specific project paths, IP addresses, emails, and tokens; neutral placeholders such as `/home/user`, `/home/workspace`, `$HOME`, `example-host`, and `demo` are required.
+- **Fixture scrub**: the lifecycle-monitor JSON sample and the login-username tests now use `demo` / `Demo.User` instead of a real account name. Behaviour is unchanged; the tests still cover mixed case, underscores, dashes, and digits.
+- **Enforcement**: `rust/crates/aibox-core/tests/privacy_lint.rs` scans `src/`, `bin/`, `pkgbuild/`, `rust/crates/`, `README.md`, `CATALOG.md`, and `AGENTS.md` for `/home/<name>` and `/Users/<name>` paths and fails on any segment outside the generic placeholder list. It is a cheap static test with no new dependency.
+- **History note**: the older fixture strings remain in Git history; this change only prevents new leaks and cleans the current tree.
+
 ### Full Verification and Coverage Ratchet (Batch 3 close-out)
 
 - **Full suite**: `./bin/install` built and installed the release binary, `./bin/test` passed the whole workspace, `./bin/test --nextest` reported **823 passed / 12 skipped** (real-host and slow visual tests stay opt-in), and the visual/`qmllint`/`theme_matrix` checks passed.

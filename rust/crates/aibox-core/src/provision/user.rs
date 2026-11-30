@@ -192,7 +192,7 @@ mod tests {
     #[test]
     fn validate_login_username_accepts_and_rejects_correctly() {
         assert_eq!(validate_login_username("dev").unwrap(), "dev");
-        assert_eq!(validate_login_username("  saep_1-a ").unwrap(), "saep_1-a");
+        assert_eq!(validate_login_username("  demo_1-a ").unwrap(), "demo_1-a");
         assert_eq!(validate_login_username("_bot").unwrap(), "_bot");
 
         for bad in [
@@ -219,7 +219,7 @@ mod tests {
 
     #[test]
     fn derive_default_login_username_sanitizes_host_user() {
-        assert_eq!(derive_default_login_username("Saep.User"), "saep-user");
+        assert_eq!(derive_default_login_username("Demo.User"), "demo-user");
         assert_eq!(derive_default_login_username("root"), "dev");
         assert_eq!(derive_default_login_username("workspace"), "dev");
         assert_eq!(derive_default_login_username("123alice"), "_123alice");
@@ -330,7 +330,7 @@ mod tests {
         assert_eq!(derive_default_login_username("9"), "_9");
         assert_eq!(derive_default_login_username("  Dev  "), "dev");
         // '_', '-', and digits survive sanitizing unchanged.
-        assert_eq!(derive_default_login_username("Saep_User-2"), "saep_user-2");
+        assert_eq!(derive_default_login_username("Demo_User-2"), "demo_user-2");
         assert_eq!(derive_default_login_username("_-keep"), "_-keep");
     }
 

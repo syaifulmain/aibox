@@ -246,6 +246,22 @@ alias that matches its import path.
 - Documentation that references file paths must stay accurate. Update the path
   in the same change that moves the file.
 
+## Privacy and personal data
+
+- Never commit a contributor's personal identifiers: real usernames, device or
+  host names, home paths (`/home/<name>`, `/Users/<name>`, `C:\Users\<name>`),
+  machine-specific project paths, IP addresses, email addresses, or tokens.
+- Use neutral placeholders in code, tests, fixtures, docs, and commit messages:
+  `/home/user`, `/home/workspace`, `$HOME`, `example-host`, `testuser`,
+  `demo`.
+- Paste-safe rule: when adapting a local shell transcript or log, replace the
+  account and host first; do not commit the transcript raw.
+- `rust/crates/aibox-core/tests/privacy_lint.rs` fails the build when a
+  non-placeholder home path appears in tracked sources or top-level docs. Extend
+  its placeholder list only with clearly generic names.
+- A personal identifier that already reached Git history is not removed by a
+  forward fix; report it instead of rewriting shared history unasked.
+
 ## Definition of done
 
 - The change adds or updates the tests that cover it, and those targeted tests
