@@ -1246,21 +1246,15 @@ fn test_secrets_validation_and_assignment_edges() {
         json!("")
     );
     assert_eq!(incus_call_count(&fixture), before_calls);
-    let clears_before = fixture
-        .stub_log()
-        .matches("config unset dev user.aibox.secrets")
-        .count();
     let hidden = backend.invoke("setGlobalSecretInstanceVisible", json!(["API_KEY", false]));
     assert_eq!(hidden, json!(""), "hide failed: {hidden}");
     backend.wait_for_idle(&fixture);
-    // The engine still tracks only the fixture's original binding, so the
-    // cleanup unsets the config key rather than writing the newer CSV.
+    // The assignment above is already mirrored in the engine cache, so the cleanup
+    // rewrites the CSV without the hidden secret instead of dropping every name.
     assert!(
         fixture
             .stub_log()
-            .matches("config unset dev user.aibox.secrets")
-            .count()
-            > clears_before,
+            .contains("config set dev user.aibox.secrets=SECOND_KEY"),
         "secret binding was not cleared:\n{}",
         fixture.stub_log()
     );
@@ -1276,6 +1270,132 @@ fn test_secrets_validation_and_assignment_edges() {
     assert_eq!(
         backend.string_property("statusMessage"),
         "Copied to clipboard."
+    );
+}
+
+/// Reads the QML-facing `secretNames` binding of one environment.
+fn environment_secret_names(backend: &BackendHandle, environment_name: &str) -> Vec<String> {
+    backend
+        .property("environments")
+        .as_array()
+        .and_then(|rows| {
+            rows.iter()
+                .find(|row| row.get("name").and_then(Value::as_str) == Some(environment_name))
+        })
+        .and_then(|row| row.get("secretNames"))
+        .and_then(Value::as_array)
+        .map(|names| {
+            names
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn test_secret_mutations_keep_backend_cache_consistent() {
+    let fixture = Fixture::new("small-secret-cache");
+    let backend = BackendHandle::new();
+    backend.configure(&fixture.project, true);
+    backend.wait_for_environments(2);
+    backend.clear_error();
+
+    for (name, value) in [
+        ("API_KEY", "canary-global-one"),
+        ("SECOND_KEY", "canary-global-two"),
+    ] {
+        assert_eq!(
+            backend.invoke("saveSecret", json!([name, value])),
+            json!("")
+        );
+    }
+    // Load the environment rows first so the assignment path has a selected environment.
+    backend.invoke("reloadEnvironmentSecrets", json!(["dev"]));
+    assert_eq!(backend.string_property("environmentSecretsEnvName"), "dev");
+
+    // A successful assignment is visible in the environment list without a manual refresh.
+    backend.invoke(
+        "setEnvironmentSecrets",
+        json!(["dev", ["API_KEY", "SECOND_KEY"]]),
+    );
+    assert_eq!(
+        environment_secret_names(&backend, "dev"),
+        vec!["API_KEY".to_string(), "SECOND_KEY".to_string()],
+        "the environment binding stayed stale after the assignment"
+    );
+    assert!(environment_secret_names(&backend, "lab").is_empty());
+    backend.wait_for_idle(&fixture);
+
+    // Hiding a global secret clears the invalid binding, keeps the valid one, and the cleanup
+    // task writes exactly the remaining names because the engine cache is current.
+    assert_eq!(
+        backend.invoke("setGlobalSecretInstanceVisible", json!(["API_KEY", false])),
+        json!("")
+    );
+    assert_eq!(
+        environment_secret_names(&backend, "dev"),
+        vec!["SECOND_KEY".to_string()],
+        "the hidden global secret kept its environment binding"
+    );
+    let environment_rows = backend.property("environmentSecrets");
+    let environment_row_names: Vec<&str> = environment_rows
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| row.get("name").and_then(Value::as_str))
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(
+        environment_row_names,
+        vec!["SECOND_KEY"],
+        "the environment rows still carry the hidden secret"
+    );
+    backend.wait_for_idle(&fixture);
+    assert!(
+        fixture.stub_log().contains("user.aibox.secrets=SECOND_KEY"),
+        "the cleanup did not write the remaining binding:\n{}",
+        fixture.stub_log()
+    );
+
+    // A rejected save leaves both caches untouched and never repeats the value.
+    let canary = "canary-value-must-not-leak";
+    let rows_before = backend.property("environmentSecrets");
+    let list_before = backend.property("secretsList");
+    let environments_before = backend.property("environments");
+    let rejected = backend.invoke("saveEnvironmentSecret", json!(["dev", "API_KEY", canary]));
+    let rejected_message = rejected.as_str().unwrap_or_default();
+    assert!(
+        rejected_message.contains("global secret"),
+        "unexpected rejection: {rejected_message}"
+    );
+    assert!(!rejected_message.contains(canary));
+    assert_eq!(backend.property("environmentSecrets"), rows_before);
+    assert_eq!(backend.property("secretsList"), list_before);
+    assert_eq!(backend.property("environments"), environments_before);
+    assert!(!error_message(&backend).contains(canary));
+    assert!(!backend.string_property("statusMessage").contains(canary));
+
+    // An unreadable environment store fails the save without clearing or rewriting the cache.
+    let store_path = fixture.secrets_path.with_file_name("secrets.d/dev.json");
+    write_file(&store_path, "{ this is not JSON");
+    let rows_before = backend.property("environmentSecrets");
+    let rejected = backend.invoke("saveEnvironmentSecret", json!(["dev", "LOCAL_KEY", canary]));
+    assert!(
+        !rejected.as_str().unwrap_or_default().is_empty(),
+        "a corrupt store accepted a write"
+    );
+    assert!(!rejected.as_str().unwrap_or_default().contains(canary));
+    assert_eq!(backend.property("environmentSecrets"), rows_before);
+    assert_eq!(
+        fs::read_to_string(&store_path).expect("read corrupt store"),
+        "{ this is not JSON",
+        "the failed save rewrote the store"
+    );
+    assert_eq!(
+        environment_secret_names(&backend, "dev"),
+        vec!["SECOND_KEY".to_string()]
     );
 }
 
@@ -1512,6 +1632,10 @@ fn main() {
         (
             "secrets_validation_and_assignment_edges",
             test_secrets_validation_and_assignment_edges,
+        ),
+        (
+            "secret_mutations_keep_backend_cache_consistent",
+            test_secret_mutations_keep_backend_cache_consistent,
         ),
         (
             "runtime_paths_and_selection_edges",

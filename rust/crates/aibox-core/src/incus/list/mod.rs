@@ -6,8 +6,8 @@ mod wire;
 
 pub use metrics::{build_cpu_core_percents, format_percent, parse_cpu_count};
 pub use model::{
-    environment_by_name, templates, CounterState, Environment, ExtraMountEntry, ParseDefaults,
-    PortForwardEntry,
+    environment_by_name, environment_by_name_mut, templates, CounterState, Environment,
+    ExtraMountEntry, ParseDefaults, PortForwardEntry,
 };
 pub use parse::{
     hash_list_inputs, parse, parse_checked, parse_if_changed, parse_if_changed_checked, parse_json,

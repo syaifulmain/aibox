@@ -3,7 +3,7 @@ use std::pin::Pin;
 use cxx_qt::CxxQtType;
 use cxx_qt_lib::{QString, QStringList};
 
-use aibox_core::incus::list::environment_by_name;
+use aibox_core::incus::list::{environment_by_name, environment_by_name_mut, Environment};
 use aibox_core::secrets::state::{
     build_clear_global_secret_script, build_set_environment_secrets_script,
 };
@@ -409,12 +409,24 @@ impl qobject::Backend {
             return;
         }
 
-        let updated_rows = {
+        let (bindings_changed, updated_rows) = {
             let mut rust = self.as_mut().rust_mut();
-            rust.engine
+            // Mirror the persisted `user.aibox.secrets` binding into the engine right away so the
+            // environment list QML reads, and every later assignment lookup, matches the task.
+            let bindings_changed = apply_environment_secret_bindings(
+                &mut rust.engine.environments,
+                &name_s,
+                &clean_names,
+            );
+            let updated_rows = rust
+                .engine
                 .secrets
-                .update_environment_secret_assignments(&name_s, &clean_names)
+                .update_environment_secret_assignments(&name_s, &clean_names);
+            (bindings_changed, updated_rows)
         };
+        if bindings_changed {
+            self.as_mut().sync_environments_from_engine();
+        }
         if updated_rows {
             self.as_mut().sync_environment_secrets_properties();
         }
@@ -437,4 +449,21 @@ impl qobject::Backend {
         };
         self.copy_text_with_status(&text_s, &status)
     }
+}
+
+/// Mirrors a persisted `user.aibox.secrets` binding into the engine environment list so the QML
+/// property and every later assignment lookup agree with the task that just started.
+fn apply_environment_secret_bindings(
+    environments: &mut [Environment],
+    environment_name: &str,
+    names: &[String],
+) -> bool {
+    let Some(environment) = environment_by_name_mut(environments, environment_name.trim()) else {
+        return false;
+    };
+    if environment.secret_names == names {
+        return false;
+    }
+    environment.secret_names = names.to_vec();
+    true
 }

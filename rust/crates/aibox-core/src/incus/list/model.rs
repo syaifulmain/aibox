@@ -197,6 +197,13 @@ pub fn environment_by_name<'a>(envs: &'a [Environment], name: &str) -> Option<&'
     envs.iter().find(|env| env.name == name)
 }
 
+pub fn environment_by_name_mut<'a>(
+    envs: &'a mut [Environment],
+    name: &str,
+) -> Option<&'a mut Environment> {
+    envs.iter_mut().find(|env| env.name == name)
+}
+
 pub fn templates(envs: &[Environment]) -> Vec<&Environment> {
     envs.iter().filter(|env| env.is_template).collect()
 }

@@ -88,6 +88,13 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### Secret Cache Consistency After Mutations (session 51)
+
+- **The QML-facing environment list now follows a secret assignment immediately**: `setEnvironmentSecrets` mirrors the persisted `user.aibox.secrets` binding into the engine through the new `aibox_core::incus::list::environment_by_name_mut` helper and syncs the `environments` property, so `secretNames` no longer stays stale until the next refresh. Previously only the `environmentSecrets` rows were updated.
+- **Hidden global secrets rewrite the remaining binding**: the hide path reads assignments from the engine cache, so the stale binding made the cleanup `config unset` the whole key and drop valid references. It now writes the remaining names (`config set <env> user.aibox.secrets=SECOND_KEY`). The older `backend_small_domains` assertion that pinned the losing behaviour was updated alongside its explanatory comment.
+- **Failed saves still leave the cache untouched**: `SecretsState::save_environment_secret` loads the store before mutating, so a global-read-only name or a corrupt `<env>.json` returns an error without touching `environments`, `environmentSecrets`, `secretsList`, or the store file. This session adds the regression proof rather than a new path.
+- **Verification**: the new `test_secret_mutations_keep_backend_cache_consistent` scenario covers immediate consistency, binding cleanup, and both failure modes without leaking the canary value into errors, status messages, or the store; `./bin/check -p aibox-app --test backend_small_domains` and the workspace `cargo fmt --check` plus `cargo clippy -p aibox-core -p aibox-app --all-targets` gate passed. No `secrets.json`/`<env>.json` format, `qinvokable`, `qproperty`, or `user.aibox.*` key changed; the full suite was not run.
+
 ### Environment Guards and Idempotent Egress (session 49)
 
 - **Unknown environment names are rejected before any side effect**: `setNetworkMode` and `addEgressDestinationToAllowlist` now stop with `Environment '<name>' was not found.` instead of building a task for a name the backend does not know. Both use the existing `env_exists_active` helper (which delegates to `environment_by_name`) so demo environments stay untouched.
