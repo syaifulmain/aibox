@@ -145,6 +145,54 @@ pub fn manifest_path_for(backup_file: &str) -> PathBuf {
     PathBuf::from(format!("{backup_file}.manifest.json"))
 }
 
+/// Free export destinations inside one backups directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchiveExportPaths {
+    pub backup_file: String,
+    /// Set only when the export includes the workspace archive.
+    pub workspace_archive_file: Option<String>,
+}
+
+/// True when neither `archive` nor its manifest sidecar occupies the name.
+fn is_archive_destination_free(archive: &Path) -> bool {
+    !archive.exists() && !manifest_path_for(&archive.to_string_lossy()).exists()
+}
+
+/// Picks free destinations for a `<stem>.<extension>` export inside `dir`.
+///
+/// Two exports of the same environment inside one second share a stem, so the
+/// helper walks `-2`, `-3`, ... until no archive or manifest of that name is
+/// left behind. The first export keeps the plain stem, which preserves the
+/// historical file name, and the workspace archive carries the same suffix as
+/// its primary archive so the pair stays recognizable.
+pub fn prepare_unique_archive_paths(
+    dir: &Path,
+    stem: &str,
+    extension: &str,
+    include_workspace: bool,
+) -> ArchiveExportPaths {
+    let mut suffix = 1u64;
+    loop {
+        let tag = if suffix == 1 {
+            String::new()
+        } else {
+            format!("-{suffix}")
+        };
+        let backup = dir.join(format!("{stem}{tag}.{extension}"));
+        let workspace =
+            include_workspace.then(|| dir.join(format!("{stem}{tag}-workspace.{extension}")));
+        if is_archive_destination_free(&backup)
+            && workspace.as_deref().is_none_or(is_archive_destination_free)
+        {
+            return ArchiveExportPaths {
+                backup_file: backup.to_string_lossy().into_owned(),
+                workspace_archive_file: workspace.map(|path| path.to_string_lossy().into_owned()),
+            };
+        }
+        suffix = suffix.saturating_add(1);
+    }
+}
+
 /// Builds and writes `<backup_file>.manifest.json` with SHA-256 digests and sizes.
 pub fn write_backup_manifest(
     env_name: &str,
@@ -794,6 +842,87 @@ mod tests {
         for len in [1usize, 55, 56, 57, 63, 64, 65, 200] {
             assert_eq!(sha256_bytes(&vec![0x5a; len]).len(), 64);
         }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unique_archive_paths_keep_the_first_name_and_suffix_collisions() {
+        let dir = temp_dir("unique_paths");
+        let stem = "dev-20261201-011214";
+
+        let first = prepare_unique_archive_paths(&dir, stem, "tar.gz", true);
+        assert_eq!(
+            first.backup_file,
+            dir.join(format!("{stem}.tar.gz")).to_string_lossy()
+        );
+        assert_eq!(
+            first.workspace_archive_file.as_deref(),
+            Some(
+                dir.join(format!("{stem}-workspace.tar.gz"))
+                    .to_string_lossy()
+                    .as_ref()
+            )
+        );
+
+        fs::write(&first.backup_file, b"first").expect("first archive");
+        let second = prepare_unique_archive_paths(&dir, stem, "tar.gz", true);
+        assert_eq!(
+            second.backup_file,
+            dir.join(format!("{stem}-2.tar.gz")).to_string_lossy()
+        );
+        assert_eq!(
+            second.workspace_archive_file.as_deref(),
+            Some(
+                dir.join(format!("{stem}-2-workspace.tar.gz"))
+                    .to_string_lossy()
+                    .as_ref()
+            )
+        );
+
+        fs::write(&second.backup_file, b"second").expect("second archive");
+        let third = prepare_unique_archive_paths(&dir, stem, "tar.gz", true);
+        assert_eq!(
+            third.backup_file,
+            dir.join(format!("{stem}-3.tar.gz")).to_string_lossy()
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unique_archive_paths_skip_taken_workspace_and_manifest_names() {
+        let dir = temp_dir("unique_paths_sidecars");
+        let stem = "lab-20261201-011214";
+        let extension = "tar.zst";
+
+        // A workspace pair left behind by an earlier export keeps the stem busy
+        // even though the primary archive is gone.
+        fs::write(dir.join(format!("{stem}-workspace.{extension}")), b"ws")
+            .expect("workspace archive");
+        let after_workspace = prepare_unique_archive_paths(&dir, stem, extension, true);
+        assert_eq!(
+            after_workspace.backup_file,
+            dir.join(format!("{stem}-2.{extension}")).to_string_lossy()
+        );
+
+        // A lone manifest sidecar also blocks the name.
+        let blocked = dir.join(format!("{stem}-2.{extension}"));
+        fs::write(manifest_path_for(&blocked.to_string_lossy()), b"{}").expect("manifest");
+        let after_manifest = prepare_unique_archive_paths(&dir, stem, extension, true);
+        assert_eq!(
+            after_manifest.backup_file,
+            dir.join(format!("{stem}-3.{extension}")).to_string_lossy()
+        );
+
+        let without_workspace =
+            prepare_unique_archive_paths(&dir, "tpl-20261201-011214", extension, false);
+        assert_eq!(without_workspace.workspace_archive_file, None);
+        assert_eq!(
+            without_workspace.backup_file,
+            dir.join(format!("tpl-20261201-011214.{extension}"))
+                .to_string_lossy()
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

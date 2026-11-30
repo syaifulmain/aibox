@@ -15,8 +15,8 @@ use aibox_core::backup::scripts::{
     import_environment_script_with_options, ExportAndWipeSpec,
 };
 use aibox_core::backup::{
-    backups_dir_path, check_export_space, delete_backup_files, validate_export_request,
-    validate_import_request, verify_backup_archive, CompressionCodec,
+    backups_dir_path, check_export_space, delete_backup_files, prepare_unique_archive_paths,
+    validate_export_request, validate_import_request, verify_backup_archive, CompressionCodec,
 };
 use aibox_core::incus::list::environment_by_name;
 use aibox_core::secrets::store::environment_secrets_store_path;
@@ -135,6 +135,26 @@ impl qobject::Backend {
         });
     }
 
+    /// Free export destinations for `clean`, so a repeated export inside one
+    /// second keeps the existing archive and its workspace pair intact.
+    fn export_destinations(
+        &self,
+        bdir: &str,
+        clean: &str,
+        extension: &str,
+        ws_path: &str,
+        include_workspace: bool,
+    ) -> (String, String) {
+        let _ = std::fs::create_dir_all(bdir);
+        let stem = format!("{clean}-{}", now_compact_stamp());
+        let has_workspace = include_workspace && !ws_path.is_empty() && Path::new(ws_path).exists();
+        let paths = prepare_unique_archive_paths(Path::new(bdir), &stem, extension, has_workspace);
+        (
+            paths.backup_file,
+            paths.workspace_archive_file.unwrap_or_default(),
+        )
+    }
+
     fn launch_export_task(
         mut self: Pin<&mut Self>,
         clean: &str,
@@ -142,17 +162,9 @@ impl qobject::Backend {
         bdir: &str,
         include_workspace: bool,
     ) {
-        let _ = std::fs::create_dir_all(bdir);
         let codec = CompressionCodec::detect();
-        let ext = codec.extension();
-        let stamp = now_compact_stamp();
-        let backup_file = format!("{bdir}/{clean}-{stamp}.{ext}");
-        let ws_archive_file =
-            if include_workspace && !ws_path.is_empty() && Path::new(ws_path).exists() {
-                format!("{bdir}/{clean}-{stamp}-workspace.{ext}")
-            } else {
-                String::new()
-            };
+        let (backup_file, ws_archive_file) =
+            self.export_destinations(bdir, clean, codec.extension(), ws_path, include_workspace);
 
         let script = export_environment_script_with_options(
             clean,
@@ -279,17 +291,9 @@ impl qobject::Backend {
         include_workspace: bool,
         delete_workspace_files: bool,
     ) {
-        let _ = std::fs::create_dir_all(bdir);
         let codec = CompressionCodec::detect();
-        let ext = codec.extension();
-        let stamp = now_compact_stamp();
-        let backup_file = format!("{bdir}/{clean}-{stamp}.{ext}");
-        let ws_archive_file =
-            if include_workspace && !ws_path.is_empty() && Path::new(ws_path).exists() {
-                format!("{bdir}/{clean}-{stamp}-workspace.{ext}")
-            } else {
-                String::new()
-            };
+        let (backup_file, ws_archive_file) =
+            self.export_destinations(bdir, clean, codec.extension(), ws_path, include_workspace);
 
         let state_dir = self.engine.paths.state_dir.clone();
         let env_sessions_dir = format!("{}/{}", sessions_dir_path(&state_dir), clean);

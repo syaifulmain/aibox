@@ -690,7 +690,7 @@ fn test_provision_toggle_clone_and_resources_edges() {
         demo.invoke("downloadOsImage", json!(["ubuntu-24.04"]));
         demo.invoke("removeOsImage", json!(["ubuntu-24.04"]));
         demo.invoke("prefetchOsImage", json!(["ubuntu-24.04"]));
-        assert_eq!(incus_call_count(&demo_fixture), calls_before);
+        assert_no_new_incus_calls(&demo_fixture, calls_before);
 
         demo.invoke("copyAiCommand", json!(["flutter-pos"]));
         assert!(demo
@@ -1153,6 +1153,10 @@ fn main() {
         (
             "backup_export_wipe_workspace_archive_edges",
             backup_edges::test_backup_export_wipe_workspace_archive_edges,
+        ),
+        (
+            "backup_export_second_collision_keeps_old_archive",
+            backup_edges::test_backup_export_second_collision_keeps_old_archive,
         ),
         (
             "provision_toggle_clone_and_resources_edges",

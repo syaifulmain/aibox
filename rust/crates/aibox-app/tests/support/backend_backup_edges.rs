@@ -296,9 +296,10 @@ pub fn test_backup_export_wipe_workspace_archive_edges() {
     backend.invoke("exportEnvironment", json!(["dev", true]));
     backend.wait_for_idle(&fixture);
     let second = backup_archive_paths(&fixture);
-    assert!(
-        second.len() >= 2,
-        "expected a paired export (same-second stamps may overwrite): {second:?}"
+    assert_eq!(
+        second.len(),
+        3,
+        "expected the first archive plus a new pair: {second:?}"
     );
     let workspace_archives: Vec<&PathBuf> = second
         .iter()
@@ -363,4 +364,108 @@ pub fn test_backup_export_wipe_workspace_archive_edges() {
     assert!(!backend.busy());
     assert!(!fixture.task_lock_active(false));
     backend.clear_error();
+}
+
+/// Formats the local `YYYYMMDD-HHMMSS` stamp `offset_secs` seconds from now,
+/// matching `aibox_core::util::time::now_compact_stamp`.
+fn local_compact_stamp_after(offset_secs: i64) -> String {
+    let seconds = (unsafe { libc::time(std::ptr::null_mut()) }) + offset_secs;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let local = unsafe { libc::localtime_r(&seconds, &mut tm) };
+    assert!(!local.is_null(), "localtime_r failed");
+    format!(
+        "{:04}{:02}{:02}-{:02}{:02}{:02}",
+        tm.tm_year + 1900,
+        tm.tm_mon + 1,
+        tm.tm_mday,
+        tm.tm_hour,
+        tm.tm_min,
+        tm.tm_sec
+    )
+}
+
+/// An export that lands on an already occupied stamp must pick a free suffix
+/// instead of overwriting the archive an earlier export already wrote.
+pub fn test_backup_export_second_collision_keeps_old_archive() {
+    let fixture = Fixture::new("ops-backup-export-collision");
+    let backend = BackendHandle::new();
+    backend.configure(&fixture.project, true);
+    backend.wait_for_environments(2);
+
+    let extension = CompressionCodec::detect().extension();
+    // Reserve the current second plus a small window, so the export stamp is
+    // covered even when the call crosses a second boundary.
+    let mut reserved: Vec<(String, PathBuf)> = Vec::new();
+    for offset in 0..=4 {
+        let stamp = local_compact_stamp_after(offset);
+        for name in [
+            format!("dev-{stamp}.{extension}"),
+            format!("dev-{stamp}-workspace.{extension}"),
+        ] {
+            let path = fixture.backups_dir().join(&name);
+            write_file(&path, "sentinel payload");
+            reserved.push((format!("dev-{stamp}"), path));
+        }
+    }
+
+    backend.invoke("exportEnvironment", json!(["dev", true]));
+    backend.wait_for_idle(&fixture);
+
+    for (_, path) in &reserved {
+        assert_eq!(
+            fs::read_to_string(path).expect("read sentinel archive"),
+            "sentinel payload",
+            "export overwrote an existing archive: {}",
+            path.display()
+        );
+    }
+
+    let created: Vec<PathBuf> = backup_archive_paths(&fixture)
+        .into_iter()
+        .filter(|path| {
+            !reserved
+                .iter()
+                .any(|(_, reserved_path)| reserved_path == path)
+        })
+        .collect();
+    assert_eq!(created.len(), 2, "expected a new archive pair: {created:?}");
+    let primary = created
+        .iter()
+        .find(|path| !path.to_string_lossy().contains("-workspace."))
+        .expect("primary archive");
+    let workspace = created
+        .iter()
+        .find(|path| path.to_string_lossy().contains("-workspace."))
+        .expect("workspace archive");
+
+    let primary_name = primary
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("primary archive name");
+    let stem = primary_name
+        .strip_suffix(&format!(".{extension}"))
+        .expect("primary archive extension");
+    let suffix = stem.rsplit('-').next().expect("collision suffix");
+    let base = &stem[..stem.len() - suffix.len() - 1];
+    assert!(
+        reserved
+            .iter()
+            .any(|(reserved_stem, _)| reserved_stem == base),
+        "export did not derive its name from an occupied stamp: {primary_name}"
+    );
+    assert_eq!(
+        workspace.file_name().and_then(|name| name.to_str()),
+        Some(format!("{base}-{suffix}-workspace.{extension}").as_str()),
+        "workspace archive did not reuse the primary collision suffix"
+    );
+    // The manifest sidecar belongs to the primary archive and also records the
+    // workspace digest, so only the pair's primary needs one.
+    let manifest = PathBuf::from(format!("{}.manifest.json", primary.display()));
+    assert!(
+        manifest.exists(),
+        "missing manifest for {}",
+        primary.display()
+    );
+    assert!(!backend.busy());
+    assert!(!fixture.task_lock_active(false));
 }

@@ -18,9 +18,10 @@ pub use archive_scan::{
     ArchiveScanEntry, ScanCacheStats,
 };
 pub use export::{
-    decide_scheduled_backup, manifest_path_for, scheduled_backups_to_prune, sha256_bytes,
-    sha256_file, should_create_scheduled_backup, validate_export_request, write_backup_manifest,
-    BackupError, BackupManifest, CompressionCodec, ScheduledBackupPlan, ScheduledBackupPolicy,
+    decide_scheduled_backup, manifest_path_for, prepare_unique_archive_paths,
+    scheduled_backups_to_prune, sha256_bytes, sha256_file, should_create_scheduled_backup,
+    validate_export_request, write_backup_manifest, ArchiveExportPaths, BackupError,
+    BackupManifest, CompressionCodec, ScheduledBackupPlan, ScheduledBackupPolicy,
 };
 pub use import::{
     delete_backup_files, is_safe_archive_member, read_backup_manifest, unsafe_archive_members,
