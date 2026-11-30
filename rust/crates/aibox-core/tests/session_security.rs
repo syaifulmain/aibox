@@ -5,6 +5,7 @@
 //! Uses a real [`TempDir`] and real files; no network, Incus, or desktop.
 
 mod common;
+mod support;
 
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
@@ -13,13 +14,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
+use aibox_core::secrets::store::save_secrets_store;
 use aibox_core::session::{
-    format_recorded_session_text, prune_recorded_sessions, redact_session_log_file,
-    scan_recorded_sessions, strip_ansi_sequences, StreamingAnsiStripper,
-    DEFAULT_SESSION_VIEW_MAX_BYTES,
+    build_session_wrap_command, delete_recorded_session, effective_record_sessions,
+    format_recorded_session_text, prepare_recorded_session_paths, prune_recorded_sessions,
+    redact_session_log_file, redact_session_main, scan_recorded_sessions, sessions_dir_path,
+    strip_ansi_sequences, StreamingAnsiStripper, DEFAULT_SESSION_VIEW_MAX_BYTES,
 };
 
 use common::{set_mtime, TempDir};
+use support::cli_harness::EnvGuard;
 
 fn text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
@@ -346,5 +350,186 @@ fn prune_skips_symlinked_environment_directories() {
     assert_eq!(
         prune_recorded_sessions(&text(&dir.path().join("missing")), 1, 0),
         0
+    );
+}
+
+#[test]
+fn session_paths_and_wrap_fallbacks_cover_edge_inputs() {
+    let dir = TempDir::new("sess-paths-edge");
+    let state = dir.path().join("state");
+    let state_str = text(&state);
+    assert_eq!(
+        sessions_dir_path(&state_str),
+        format!("{state_str}/sessions")
+    );
+    assert!(prepare_recorded_session_paths(&state_str, "!!!").is_none());
+
+    let (first_log, first_timing) =
+        prepare_recorded_session_paths(&state_str, "dev").expect("first paths");
+    assert!(first_log.contains("/sessions/dev/"));
+    assert!(first_timing.ends_with(".timing"));
+    fs::write(&first_log, b"old").unwrap();
+    let (second_log, _) = prepare_recorded_session_paths(&state_str, "dev").expect("new paths");
+    assert_ne!(first_log, second_log, "existing log was reused");
+    assert_eq!(
+        fs::metadata(state.join("sessions/dev"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+
+    assert!(effective_record_sessions(true, " 1 "));
+    assert!(!effective_record_sessions(true, "0"));
+    assert!(effective_record_sessions(false, "TRUE"));
+    assert!(!effective_record_sessions(false, "inherit"));
+
+    let inner = "incus exec dev -- bash";
+    assert_eq!(
+        build_session_wrap_command("", "log", "timing", "bin", "s", true),
+        ""
+    );
+    assert_eq!(
+        build_session_wrap_command(inner, "", "timing", "bin", "s", true),
+        inner
+    );
+    assert_eq!(
+        build_session_wrap_command(inner, "log", "", "bin", "s", true),
+        inner
+    );
+    let no_redact = build_session_wrap_command(inner, "log", "timing", "", "", true);
+    assert!(no_redact.contains("script -q -f"));
+    assert!(!no_redact.contains("--redact-session"));
+}
+
+#[test]
+fn scan_and_delete_cover_missing_root_and_timing_outside_root() {
+    let dir = TempDir::new("sess-scan-delete");
+    let root = dir.path().join("sessions");
+    assert!(scan_recorded_sessions(&text(&root)).is_empty());
+    assert_eq!(prune_recorded_sessions(&text(&root), 20, 1000), 0);
+
+    let env_dir = root.join("dev");
+    fs::create_dir_all(&env_dir).unwrap();
+    fs::write(env_dir.join("notes.txt"), b"not a session").unwrap();
+    let log = env_dir.join("1700000001.log");
+    fs::write(&log, b"log").unwrap();
+    // A non-epoch basename falls back to the file mtime for its timestamp.
+    fs::write(env_dir.join("plain.log"), b"plain").unwrap();
+
+    let items = scan_recorded_sessions(&text(&root));
+    assert_eq!(items.len(), 2);
+    assert!(items.iter().all(|item| item["envName"] == "dev"));
+    assert!(items.iter().any(|item| item["id"] == "dev/plain"));
+    assert!(items
+        .iter()
+        .all(|item| !item["hasTiming"].as_bool().unwrap()));
+
+    let outside_timing = dir.path().join("outside.timing");
+    fs::write(&outside_timing, b"timing").unwrap();
+    assert!(delete_recorded_session(&text(&root), &text(&log), &text(&outside_timing)).is_ok());
+    assert!(!log.exists());
+    assert!(
+        outside_timing.exists(),
+        "timing outside the root was deleted"
+    );
+}
+
+#[test]
+fn prune_rebuilds_corrupt_and_version_mismatch_indexes() {
+    let dir = TempDir::new("sess-index-edge");
+    let root = dir.path().join("sessions");
+    let env = root.join("dev");
+    fs::create_dir_all(&env).unwrap();
+    for base in ["100", "101", "102"] {
+        write_session(&env, base, 8, days_ago(10));
+    }
+    let root_str = text(&root);
+    let idx_path = root.join("sessions.idx");
+
+    fs::write(&idx_path, b"{not json").unwrap();
+    assert_eq!(prune_recorded_sessions(&root_str, 2, 1_000_000), 1);
+    let rebuilt: Value =
+        serde_json::from_slice(&fs::read(&idx_path).unwrap()).expect("rebuilt index");
+    assert_eq!(rebuilt["version"], 1);
+    assert_eq!(
+        rebuilt["envs"]["dev"]["entries"].as_array().unwrap().len(),
+        2
+    );
+
+    fs::write(&idx_path, json!({"version": 99, "envs": {}}).to_string()).unwrap();
+    assert_eq!(prune_recorded_sessions(&root_str, 1, 1_000_000), 1);
+    let rebuilt: Value =
+        serde_json::from_slice(&fs::read(&idx_path).unwrap()).expect("rebuilt index again");
+    assert_eq!(
+        rebuilt["envs"]["dev"]["entries"].as_array().unwrap().len(),
+        1
+    );
+}
+
+#[test]
+fn redact_session_main_uses_stores_and_prunes_sessions() {
+    let dir = TempDir::new("sess-redact-main");
+    let mut guard = EnvGuard::capture();
+    let store = dir.path().join("secrets.json");
+    guard.set("AIBOX_SECRETS_PATH", Some(&text(&store)));
+    let global_canary = "AIBOX_CANARY_session34_global";
+    let env_canary = "AIBOX_CANARY_session34_env";
+    save_secrets_store(
+        &text(&store),
+        &[("GLOBAL_TOKEN".to_string(), global_canary.to_string())],
+        &[],
+        &[],
+    )
+    .unwrap();
+    save_secrets_store(
+        &text(&dir.path().join("secrets.d/box.json")),
+        &[("ENV_TOKEN".to_string(), env_canary.to_string())],
+        &[],
+        &[],
+    )
+    .unwrap();
+
+    let log = dir.path().join("box/1700000001.log");
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
+    fs::write(
+        &log,
+        format!("global={global_canary}\nenv={env_canary}\nsafe\n"),
+    )
+    .unwrap();
+
+    let sessions = dir.path().join("sessions");
+    fs::create_dir_all(sessions.join("box")).unwrap();
+    for index in 1..=21 {
+        write_session(
+            &sessions.join("box"),
+            &format!("17000000{index:02}"),
+            8,
+            days_ago(index),
+        );
+    }
+    assert_eq!(redact_session_main(&text(&log), &text(&sessions)), 0);
+    let after = fs::read_to_string(&log).unwrap();
+    assert!(!after.contains(global_canary));
+    assert!(!after.contains(env_canary));
+    assert!(after.contains("[REDACTED]"));
+    assert_eq!(
+        fs::metadata(&log).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(scan_recorded_sessions(&text(&sessions)).len(), 20);
+
+    // No secrets store still succeeds and enforces the 0600 log mode.
+    guard.set(
+        "AIBOX_SECRETS_PATH",
+        Some(&text(&dir.path().join("absent/secrets.json"))),
+    );
+    let plain_log = dir.path().join("box/1700000002.log");
+    fs::write(&plain_log, b"plain\n").unwrap();
+    assert_eq!(redact_session_main(&text(&plain_log), ""), 0);
+    assert_eq!(
+        fs::metadata(&plain_log).unwrap().permissions().mode() & 0o777,
+        0o600
     );
 }

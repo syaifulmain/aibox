@@ -810,4 +810,253 @@ mod tests {
             assert_eq!(p.exit_code, ExitCode::Usage.as_i32());
         }
     }
+
+    #[test]
+    fn parse_duration_accepts_units_and_rejects_invalid_bounds() {
+        for (raw, secs) in [
+            ("90", 90),
+            (" 30s ", 30),
+            ("5m", 300),
+            ("2H", 7200),
+            ("1h30m", 5400),
+            ("1m30s", 90),
+            ("86400", 86_400),
+        ] {
+            assert_eq!(parse_duration_secs(raw), Ok(secs), "raw={raw}");
+        }
+        for raw in [
+            "",
+            "   ",
+            "0",
+            "86401",
+            "25h",
+            "abc",
+            "5x",
+            "m",
+            "-1",
+            "s5",
+            "1h2x",
+            "99999999999999999999h",
+        ] {
+            assert!(parse_duration_secs(raw).is_err(), "raw={raw}");
+        }
+    }
+
+    #[test]
+    fn parse_helpers_cover_argv_names_and_cli_detection() {
+        assert!(argv_without_program(&[]).is_empty());
+        assert!(argv_without_program(&["aibox".to_string()]).is_empty());
+        assert_eq!(
+            argv_without_program(&svec(&["aibox", "list", "--json"])),
+            svec(&["list", "--json"])
+        );
+
+        for (token, expected) in [
+            ("help", Command::Help),
+            ("backup-schedule", Command::BackupSchedule),
+            ("list", Command::List),
+            ("check", Command::Check),
+            ("enter", Command::Enter),
+            ("exec", Command::Exec),
+            ("start", Command::Start),
+            ("stop", Command::Stop),
+            ("snapshot", Command::Snapshot),
+            ("snapshots", Command::Snapshots),
+            ("restore", Command::Restore),
+            ("diff", Command::Diff),
+            ("export-config", Command::ExportConfig),
+            ("healthcheck", Command::Healthcheck),
+            ("run", Command::Run),
+            ("ssh-config", Command::SshConfig),
+            ("svc", Command::Svc),
+            ("theme", Command::Theme),
+            ("up", Command::Up),
+            ("completions", Command::Completions),
+        ] {
+            assert_eq!(parse_command_name(token), expected, "token={token}");
+        }
+        assert_eq!(parse_command_name("bogus"), Command::None);
+        assert_eq!(parse_command_name("LIST"), Command::None);
+
+        let err = make_usage_error("bad option", Command::List);
+        assert!(!err.valid);
+        assert_eq!(err.exit_code, ExitCode::Usage.as_i32());
+        assert_eq!(err.error_message, "bad option");
+        assert_eq!(err.command, Command::List);
+
+        assert!(!is_cli_invocation(&[]));
+        assert!(!is_cli_invocation(&svec(&["--project", "/tmp/proj"])));
+        assert!(is_cli_invocation(&svec(&["list"])));
+        assert!(is_cli_invocation(&svec(&["--bogus"])));
+    }
+
+    #[test]
+    fn missing_and_malformed_option_values_return_usage_errors() {
+        let cases: Vec<Vec<String>> = vec![
+            svec(&["--project"]),
+            svec(&["--project", " "]),
+            svec(&["--project="]),
+            svec(&["--output"]),
+            svec(&["--output="]),
+            svec(&["--theme-dir"]),
+            svec(&["--theme-dir="]),
+            svec(&["--timeout"]),
+            svec(&["--timeout="]),
+            svec(&["--url"]),
+            svec(&["--url="]),
+            svec(&["--set"]),
+            svec(&["--set="]),
+            svec(&["--from"]),
+            svec(&["--from="]),
+            svec(&["--keep"]),
+            svec(&["--keep="]),
+            svec(&["--keep", "0"]),
+            svec(&["--keep=366"]),
+            svec(&["--lines"]),
+            svec(&["--lines="]),
+            svec(&["--lines", "0"]),
+            svec(&["--lines=abc"]),
+            svec(&["--bogus"]),
+            svec(&["list", "-x"]),
+        ];
+        for args in cases {
+            let parsed = parse_args(&args);
+            assert!(!parsed.valid, "expected invalid for {args:?}");
+            assert_eq!(parsed.exit_code, ExitCode::Usage.as_i32());
+            assert!(!parsed.error_message.is_empty(), "empty error for {args:?}");
+        }
+    }
+
+    #[test]
+    fn flags_are_rejected_for_commands_that_do_not_support_them() {
+        let cases: Vec<(Vec<String>, &str)> = vec![
+            (svec(&["start", "dev", "--json"]), "--json is not supported"),
+            (svec(&["list", "--fix"]), "--fix is only supported"),
+            (svec(&["start", "dev", "--system-only"]), "Restore flags"),
+            (svec(&["start", "dev", "--workspace-only"]), "Restore flags"),
+            (svec(&["start", "dev", "--yes"]), "Restore flags"),
+            (
+                svec(&["list", "--theme-dir", "/tmp"]),
+                "--theme-dir is only",
+            ),
+            (svec(&["list", "--timeout", "5s"]), "--timeout is only"),
+            (svec(&["list", "--summary"]), "--summary is only"),
+            (
+                svec(&["list", "--url", "80"]),
+                "only supported for 'healthcheck'",
+            ),
+            (
+                svec(&["list", "--set", "80"]),
+                "only supported for 'healthcheck'",
+            ),
+            (svec(&["list", "--off"]), "only supported for 'healthcheck'"),
+            (
+                svec(&["list", "--auto-restart"]),
+                "only supported for 'healthcheck'",
+            ),
+            (svec(&["list", "--keep", "3"]), "--keep is only"),
+            (svec(&["list", "--lines", "3"]), "--lines is only"),
+            (svec(&["list", "--ephemeral"]), "only supported for 'run'"),
+            (svec(&["list", "--from", "tpl"]), "only supported for 'run'"),
+            (
+                svec(&["list", "--keep-on-fail"]),
+                "only supported for 'run'",
+            ),
+            (svec(&["list", "--dry-run"]), "--dry-run is only"),
+            (svec(&["help", "--json"]), "Invalid option for help."),
+            (svec(&["--json"]), "Missing subcommand."),
+            (svec(&["--"]), "Missing subcommand."),
+            (svec(&["--bogus"]), "Unknown option"),
+            (svec(&["bogus"]), "Unknown command"),
+            (svec(&["help", "bogus"]), "Unknown help topic"),
+            (svec(&["help", "list", "check"]), "Unexpected argument"),
+        ];
+        for (args, needle) in cases {
+            let parsed = parse_args(&args);
+            assert!(
+                !parsed.valid && parsed.error_message.contains(needle),
+                "args={args:?} message={}",
+                parsed.error_message
+            );
+        }
+    }
+
+    #[test]
+    fn positional_arity_errors_cover_every_subcommand() {
+        let cases: Vec<Vec<String>> = vec![
+            svec(&["list", "extra"]),
+            svec(&["check", "extra"]),
+            svec(&["enter"]),
+            svec(&["enter", "a", "b"]),
+            svec(&["start"]),
+            svec(&["stop"]),
+            svec(&["snapshots"]),
+            svec(&["exec"]),
+            svec(&["exec", "dev", "ls"]),
+            svec(&["exec", "dev", "--"]),
+            svec(&["snapshot"]),
+            svec(&["snapshot", "dev", "a", "b"]),
+            svec(&["restore", "dev"]),
+            svec(&["diff"]),
+            svec(&["diff", "dev", "a", "b"]),
+            svec(&["export-config"]),
+            svec(&["export-config", "a", "b"]),
+            svec(&["up", "a", "b"]),
+            svec(&["healthcheck"]),
+            svec(&["healthcheck", "a", "b"]),
+            svec(&["backup-schedule", "dev"]),
+            svec(&["backup-schedule", "dev", "weekly", "extra"]),
+            svec(&["backup-schedule", "dev", "hourly"]),
+            svec(&["ssh-config", "a", "b"]),
+            svec(&["svc"]),
+            svec(&["svc", "web"]),
+            svec(&["svc", "web", "list", "unit"]),
+            svec(&["svc", "web", "logs"]),
+            svec(&["svc", "web", "logs", "unit", "--json"]),
+            svec(&["theme"]),
+            svec(&["theme", "bogus"]),
+            svec(&["theme", "dump", "a", "b"]),
+            svec(&["theme", "render-icon", "extra"]),
+            svec(&["completions"]),
+            svec(&["completions", "powershell"]),
+            svec(&["list", "--", "--json"]),
+        ];
+        for args in cases {
+            assert!(!parse_args(&args).valid, "expected invalid for {args:?}");
+        }
+    }
+
+    #[test]
+    fn duplicate_options_take_the_last_value_and_short_aliases_work() {
+        let parsed = parse_args(&svec(&["--project", "/first", "--project=/second", "list"]));
+        assert!(parsed.valid);
+        assert_eq!(parsed.project_dir, "/second");
+
+        let parsed = parse_args(&svec(&[
+            "exec",
+            "--timeout",
+            "1m",
+            "--timeout=2m",
+            "dev",
+            "--",
+            "true",
+        ]));
+        assert!(parsed.valid);
+        assert_eq!(parsed.timeout_secs, Some(120));
+
+        let parsed = parse_args(&svec(&["restore", "dev", "s", "-y", "--yes"]));
+        assert!(parsed.valid);
+        assert!(parsed.yes);
+
+        let parsed = parse_args(&svec(&["list", "-h"]));
+        assert_eq!(parsed.command, Command::Help);
+        assert_eq!(parsed.help_target, Command::List);
+
+        let parsed = parse_args(&svec(&["--help"]));
+        assert_eq!(parsed.command, Command::Help);
+        assert_eq!(parsed.help_target, Command::None);
+
+        let parsed = parse_args(&svec(&["help", "restore"]));
+        assert_eq!(parsed.help_target, Command::Restore);
+    }
 }

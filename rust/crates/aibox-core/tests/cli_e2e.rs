@@ -18,6 +18,7 @@ use std::process::Stdio;
 use std::rc::Rc;
 
 use aibox_core::cli::{execute_with, parse_args, CliIo};
+use aibox_core::history::load_operation_history;
 use aibox_core::process::{CommandOutput, CommandRunner};
 use aibox_core::snapshot::delete_snapshot_script;
 use aibox_core::util::shell::shell_quote;
@@ -1835,4 +1836,195 @@ fn backup_schedule_cli_dispatch_reports_cadence_errors() {
     );
     assert!(ok_io.stdout_str().contains("Disabled scheduled backup"));
     assert_eq!(runner.bash_script_count(), 1);
+}
+
+// ---------------------------------------------------------------------------
+// Session 34: exec error paths and snapshot size/newest-selection fallbacks
+// ---------------------------------------------------------------------------
+
+#[test]
+fn exec_reports_timeout_137_and_preparation_failures() {
+    let fake = FakeIncus::new();
+    let _env = EnvGuard::isolate(&fake);
+    let _system = project_config(&fake);
+    seed_default_environment(&fake, "dev", true);
+    let runner = FakeRunner::new(&fake);
+
+    let mut timeout_io = CaptureIo::new();
+    timeout_io.forwarded_exit = 137;
+    assert_eq!(
+        run_cli(
+            &fake,
+            &runner,
+            &mut timeout_io,
+            &["exec", "--timeout", "5s", "dev", "--", "true"]
+        ),
+        137
+    );
+    assert!(timeout_io
+        .stderr_str()
+        .contains("Warning: Command timed out after 5s."));
+    assert!(timeout_io.forwarded[0].0 == "timeout");
+
+    let failing_prepare = FakeRunner::new(&fake).with_bash_hook(|script| {
+        if script.contains("user.aibox.lastused") {
+            Some(CommandOutput {
+                exit_code: 7,
+                std_out: String::new(),
+                std_err: "prepare boom\n".to_string(),
+            })
+        } else {
+            None
+        }
+    });
+    let mut fail_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(
+            &fake,
+            &failing_prepare,
+            &mut fail_io,
+            &["exec", "dev", "--", "true"]
+        ),
+        1
+    );
+    assert!(fail_io.stderr_str().contains("prepare boom"));
+    assert!(fail_io
+        .stderr_str()
+        .contains("Failed to prepare environment 'dev'"));
+    assert!(fail_io.forwarded.is_empty());
+
+    let warning_prepare = FakeRunner::new(&fake).with_bash_hook(|script| {
+        if script.contains("user.aibox.lastused") {
+            Some(ok_output("Warning: partial config\n"))
+        } else {
+            None
+        }
+    });
+    let mut warn_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(
+            &fake,
+            &warning_prepare,
+            &mut warn_io,
+            &["exec", "dev", "--", "true"]
+        ),
+        0
+    );
+    assert!(warn_io.stderr_str().contains("Warning: partial config"));
+    let state_dir = Path::new(&cwd(&fake)).join("aibox/state");
+    let entries = load_operation_history(&state_dir.to_string_lossy());
+    assert!(entries.iter().any(|entry| {
+        entry["status"] == "warning"
+            && entry["description"]
+                .as_str()
+                .is_some_and(|text| text.contains("Auto-snapshot warning"))
+    }));
+}
+
+/// Refuses the size probes so `snapshots` must still render names with `-`.
+struct FailingSizeRunner<'a> {
+    inner: FakeRunner<'a>,
+}
+
+impl CommandRunner for FailingSizeRunner<'_> {
+    fn run(&self, program: &str, args: &[&str]) -> CommandOutput {
+        if program == "incus" && args.first() == Some(&"query") {
+            return CommandOutput {
+                exit_code: 1,
+                std_out: String::new(),
+                std_err: "query denied".to_string(),
+            };
+        }
+        if program == "du" {
+            return CommandOutput {
+                exit_code: 1,
+                std_out: String::new(),
+                std_err: "du denied".to_string(),
+            };
+        }
+        self.inner.run(program, args)
+    }
+
+    fn socket_writable(&self, path: &str) -> bool {
+        self.inner.socket_writable(path)
+    }
+}
+
+#[test]
+fn snapshots_still_list_names_when_size_probes_fail() {
+    let fake = FakeIncus::new();
+    let _env = EnvGuard::isolate(&fake);
+    let _system = project_config(&fake);
+    let workspace = fake.workspace_base().join("dev");
+    seed_environment(
+        &fake,
+        "dev",
+        false,
+        &workspace,
+        &[("user.aibox.wssnap", "true")],
+    );
+    fs::create_dir_all(fake.workspace_base().join(".snapshots/dev/ws-a")).expect("ws snapshot");
+
+    let create_runner = FakeRunner::new(&fake);
+    let mut create_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(
+            &fake,
+            &create_runner,
+            &mut create_io,
+            &["snapshot", "dev", "snap-a"]
+        ),
+        0
+    );
+
+    let failing = FailingSizeRunner {
+        inner: FakeRunner::new(&fake),
+    };
+    let mut io = CaptureIo::new();
+    assert_eq!(run_cli(&fake, &failing, &mut io, &["snapshots", "dev"]), 0);
+    let text = io.stdout_str();
+    assert!(text.contains("snap-a"), "{text}");
+    assert!(text.contains("ws-a"), "{text}");
+    assert!(text.contains("workspace-only"), "{text}");
+    assert!(text.contains("NAME"), "{text}");
+}
+
+#[test]
+fn diff_without_a_name_selects_the_newest_workspace_snapshot() {
+    let fake = FakeIncus::new();
+    let _env = EnvGuard::isolate(&fake);
+    let _system = project_config(&fake);
+    let workspace = fake.workspace_base().join("dev");
+    seed_environment(
+        &fake,
+        "dev",
+        false,
+        &workspace,
+        &[("user.aibox.wssnap", "true")],
+    );
+    let snap_parent = fake.workspace_base().join(".snapshots/dev");
+    for name in ["older", "newer"] {
+        fs::create_dir_all(snap_parent.join(name)).expect("create workspace snapshot");
+    }
+    // Non-auto names fall back to directory mtimes when picking the newest.
+    for (name, stamp) in [("older", "@1700000000"), ("newer", "@1800000000")] {
+        let output = std::process::Command::new("touch")
+            .args(["-d", stamp, &snap_parent.join(name).to_string_lossy()])
+            .output()
+            .expect("touch snapshot dir");
+        assert!(output.status.success(), "touch failed: {output:?}");
+    }
+
+    let runner = DiffRunner {
+        inner: FakeRunner::new(&fake),
+        exit_code: 24,
+        stderr: String::new(),
+    };
+    let mut io = CaptureIo::new();
+    assert_eq!(run_cli(&fake, &runner, &mut io, &["diff", "dev"]), 0);
+    assert!(
+        io.stdout_str().contains("Snapshot: newer"),
+        "stdout: {}",
+        io.stdout_str()
+    );
 }

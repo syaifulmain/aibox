@@ -866,4 +866,173 @@ mod tests {
         assert_eq!(load_operation_history(state_dir).len(), 2);
         assert_eq!(recent_failed_history_count(&first, &seen), 0);
     }
+
+    #[test]
+    fn history_helpers_cover_json_counts_demo_logs_and_unreadable_ids() {
+        let dir = TempDir::new("helpers");
+        let state_dir = dir.str_path();
+
+        assert_eq!(history_dir_path(state_dir), format!("{state_dir}/history"));
+        assert_eq!(
+            history_seen_marker_path(state_dir),
+            format!("{state_dir}/history-seen")
+        );
+        assert_eq!(recent_failed_history_count_json("not-json", ""), 0);
+        assert_eq!(
+            recent_failed_history_count_json(
+                r#"[{"id":"b","status":"failed"},{"id":"a","status":"success"}]"#,
+                ""
+            ),
+            1
+        );
+
+        assert_eq!(
+            read_operation_log(state_dir, "", false),
+            Some(String::new())
+        );
+        assert_eq!(read_operation_log(state_dir, "missing", false), None);
+        // A traversal-shaped id is reduced to its basename and never escapes.
+        assert_eq!(read_operation_log(state_dir, "../missing", false), None);
+
+        let demo = read_operation_log(state_dir, "demo-entry", true).expect("demo log");
+        assert!(demo.contains("[demo]"));
+        assert!(demo.contains("@@STAGE:100:Done."));
+    }
+
+    #[test]
+    fn acknowledge_and_clear_handle_empty_unchanged_and_blocked_paths() {
+        let dir = TempDir::new("ack-clear");
+        let state_dir = dir.str_path();
+        assert_eq!(load_history_seen_marker(state_dir), "");
+        assert_eq!(acknowledge_operation_history(state_dir, "", ""), None);
+        assert_eq!(
+            acknowledge_operation_history(state_dir, "same", "same"),
+            None
+        );
+
+        // A regular file in place of the parent directory makes the atomic
+        // marker write fail; the helper must report that instead of panicking.
+        let blocked = dir.path.join("blocked-parent");
+        fs::write(&blocked, b"file").expect("write blocker");
+        let blocked_state = blocked.to_string_lossy();
+        assert_eq!(
+            acknowledge_operation_history(&blocked_state, "new", ""),
+            None
+        );
+
+        let hist_dir = history_dir_path(state_dir);
+        fs::create_dir_all(&hist_dir).expect("mkdir history");
+        fs::write(format!("{hist_dir}/20261101-010000-001.log"), b"log").expect("write log");
+        fs::create_dir_all(format!("{hist_dir}/subdir")).expect("mkdir subdir");
+        fs::write(history_seen_marker_path(state_dir), "seen").expect("write marker");
+
+        clear_operation_history(state_dir);
+        assert!(!Path::new(&format!("{hist_dir}/20261101-010000-001.log")).exists());
+        assert!(Path::new(&format!("{hist_dir}/subdir")).is_dir());
+        assert_eq!(load_history_seen_marker(state_dir), "");
+    }
+
+    #[test]
+    fn prune_accepts_all_timestamp_formats_and_removes_legacy_json() {
+        let dir = TempDir::new("prune-formats");
+        let state_dir = dir.str_path();
+        let hist_dir = history_dir_path(state_dir);
+        fs::create_dir_all(&hist_dir).expect("mkdir history");
+
+        // Missing state dir is a no-op, not an error.
+        let missing = dir.path.join("missing-state").to_string_lossy().to_string();
+        assert!(prune_operation_history(&missing, Some(1), None, Local::now()).is_empty());
+
+        let now = Local::now();
+        let old = now - Duration::days(40);
+        let future = now + Duration::days(1);
+
+        let rfc_id = format!("{}-001", old.format("%Y%m%d-%H%M%S"));
+        let fractional_id = format!("{}-002", old.format("%Y%m%d-%H%M%S"));
+        let plain_id = format!("{}-003", old.format("%Y%m%d-%H%M%S"));
+        let column_id = format!("{}-004", old.format("%Y%m%d-%H%M%S"));
+        let prefix_id = format!("{}-005", old.format("%Y%m%d-%H%M%S"));
+        let legacy_id = format!("{}-006", old.format("%Y%m%d-%H%M%S"));
+        let future_id = format!("{}-007", future.format("%Y%m%d-%H%M%S"));
+
+        let jsonl_entries = [
+            json!({"id": rfc_id, "startedAt": old.to_rfc3339(), "status": "success"}),
+            json!({"id": fractional_id,
+                   "startedAt": old.format("%Y-%m-%dT%H:%M:%S%.3f").to_string(),
+                   "status": "success"}),
+            json!({"id": plain_id,
+                   "startedAt": old.format("%Y-%m-%dT%H:%M:%S").to_string(),
+                   "status": "failed"}),
+            json!({"id": column_id,
+                   "timestamp": old.format("%Y-%m-%d %H:%M:%S").to_string(),
+                   "status": "success"}),
+            // Blank `startedAt` forces the timestamp-in-id fallback.
+            json!({"id": prefix_id, "startedAt": "  ", "status": "success"}),
+        ];
+        let mut jsonl = String::new();
+        for value in &jsonl_entries {
+            let line = to_json_compact(value).expect("compact entry");
+            jsonl.push_str(&format!("  {line}  \r\n"));
+        }
+        fs::write(format!("{hist_dir}/2026-11.jsonl"), jsonl).expect("write jsonl");
+        // A legacy entry without an explicit timestamp is pruned by its id.
+        fs::write(
+            format!("{hist_dir}/{legacy_id}.json"),
+            format!("{{\"id\":\"{legacy_id}\",\"description\":\"legacy\",\"status\":\"success\"}}"),
+        )
+        .expect("write legacy entry");
+        fs::write(
+            format!("{hist_dir}/{future_id}.json"),
+            format!("{{\"id\":\"{future_id}\",\"status\":\"success\"}}"),
+        )
+        .expect("write future entry");
+        // Directories with history-like names are not entries.
+        fs::create_dir_all(format!("{hist_dir}/ignored.json")).expect("mkdir ignored");
+
+        let kept = prune_operation_history(state_dir, None, Some(30), now);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0]["id"], future_id);
+        assert!(!Path::new(&format!("{hist_dir}/2026-11.jsonl")).exists());
+        assert!(!Path::new(&format!("{hist_dir}/{legacy_id}.json")).exists());
+        assert!(Path::new(&format!("{hist_dir}/{future_id}.json")).exists());
+        assert!(Path::new(&format!("{hist_dir}/ignored.json")).is_dir());
+        assert_eq!(load_operation_history(state_dir).len(), 1);
+    }
+
+    #[test]
+    fn record_uses_supplied_start_time_and_rejects_empty_descriptions() {
+        let dir = TempDir::new("record-start");
+        let state_dir = dir.str_path();
+        assert!(record_operation_history(&RecordOperationParams {
+            state_dir,
+            max_entries: 5,
+            description: "",
+            env_name: "box",
+            status: "success",
+            exit_code: 0,
+            started_at_iso: "",
+            log_bytes: b"",
+            reason: "",
+            secret_values: &[],
+        })
+        .is_none());
+
+        let started = (Local::now() - Duration::seconds(3)).to_rfc3339();
+        let entries = record_operation_history(&RecordOperationParams {
+            state_dir,
+            max_entries: 5,
+            description: "Start box",
+            env_name: "box",
+            status: "success",
+            exit_code: 0,
+            started_at_iso: &started,
+            log_bytes: b"done\n",
+            reason: "",
+            secret_values: &[],
+        })
+        .expect("record");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["startedAt"], started);
+        assert!(entries[0]["durationMs"].as_i64().is_some_and(|ms| ms >= 0));
+    }
 }

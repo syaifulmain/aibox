@@ -1077,6 +1077,22 @@ mod tests {
     }
 
     #[test]
+    fn cli_no_command_dispatches_to_usage_help() {
+        let runner = StubRunner::new("[]".to_string());
+        let mut io = TestCliIo::new();
+        assert_eq!(
+            execute_with(&ParsedArgs::default(), &mut io, &runner, "/tmp"),
+            ExitCode::Usage.as_i32()
+        );
+        assert!(io.stdout_str().is_empty());
+        assert!(io.stderr_str().is_empty());
+
+        // `run` parses and dispatches through the standard I/O implementation;
+        // an empty argv must not execute anything or write to stderr.
+        assert_eq!(run(&[]), ExitCode::Usage.as_i32());
+    }
+
+    #[test]
     fn cli_completions_generates_scripts_and_rejects_invalid_shells() {
         let runner = StubRunner::new("[]".to_string());
 

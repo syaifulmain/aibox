@@ -94,6 +94,40 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 - **Ratchet**: `rust/coverage-baseline.txt` moved from 86.67 to **92.89** and `rust/coverage-app-baseline.txt` from 50.30 to **79.36**, so future regressions fail the gate instead of passing silently. The 0.5-point tolerance is unchanged.
 - **Mutation testing deferred**: the weekly `mutants.yml` workflow and `bin/mutants` stay documented, but mutation triage is no longer part of the active plan. It rebuilds the crate and re-runs the whole suite per mutant (~2 minutes each, 1653 mutants), which is too slow to finish alongside coverage work; remaining survivors will be handled by the scheduled weekly shards rather than an interactive session.
 
+### CLI Dispatch, History, and Session Coverage (session 34)
+
+- **CLI parsing**: a pure unit test matrix now covers malformed and duplicate
+  options, alias forms (`-h`, `-y`), missing/blank option values, unsupported
+  flag/command combinations, positional arity for every subcommand, duration
+  unit bounds, `parse_command_name`, `argv_without_program`, and
+  `is_cli_invocation`. Each rejected case asserts a usage exit code instead of
+  relying on golden fixtures.
+- **Dispatch and history**: direct tests pin `require_environment` refresh
+  failures, task-lock contention, quiet vs streamed progress, success/failure
+  history records, and the `Command::None` usage path. History tests add
+  JSON-wrapped unread counts, demo/empty log reads, blocked/unchanged seen
+  markers, non-file cleanup, all supported timestamp formats, legacy `.json`
+  pruning, and duration recording.
+- **Sessions and E2E**: temporary-directory tests cover recording path
+  uniqueness and `0700` modes, wrap-command fallbacks, corrupt/stale index
+  rebuilds, non-epoch session timestamps, timing files outside the sessions
+  root, and `redact_session_main` with both global and per-environment stores
+  plus retention pruning. CLI E2E adds timeout 137, prepare failure and warning
+  paths, size-probe failures in `snapshots`, and newest-workspace-snapshot
+  selection in `diff`.
+- **Measured coverage**: `aibox-core` **93.64%** line coverage (33926 LH /
+  36229 LF), up from 92.89%. Target
+  files went from 150/117/86/78/57/49/43 uncovered lines to 36/73/75/49/25/67/18
+  for `cli/parse.rs`, `session.rs`, `cli/mod.rs`, `history.rs`,
+  `cli/commands/env.rs`, `cli/commands/mod.rs`, and `cli/commands/snapshot.rs`
+  respectively. The `cli/commands/mod.rs` source line count grew because its
+  new inline test module is counted with production source.
+- **Ratchet**: `rust/coverage-baseline.txt` moved from 92.89 to **93.64**
+  (gain ≥ 0.5 points). Verification was targeted: `cargo fmt --all --check`,
+  `cargo clippy -p aibox-core --all-targets -- -D warnings`, `cli::` and
+  `history::` unit filters, `cli_e2e`, `session_security`, and `file_size_lint`.
+  The full suite, mutation, fuzz, real-host and visual jobs were not run.
+
 ### Resilience, Load, and Legacy State Upgrade (session 33)
 
 - **ENOSPC without a full disk**: a new `tests/resilience.rs` drives export,
