@@ -88,6 +88,13 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### Backend Network Guards and Egress Refresh Generations (session 41)
+
+- **Six new `backend_small_domains` scenarios**: DNS preflight for an unresolvable allowlist hostname (busy true -> false, exact error, no Incus call), unsupported mode and comment-only allowlist rejection, offline mode dropping egress logging while retaining `user.aibox.netallow`, egress refresh switching environments and resetting rows, busy/blank destination updates (no Incus write), an unresolved-allowlist recording error, and `addPortForwardWithBind` rejecting a missing environment, duplicate host port, and unconfirmed LAN exposure. The cases live in `tests/support/backend_small_network.rs` and are registered in the custom `main()` `tests` slice; the single nextest entry still runs every scenario sequentially.
+- **Deterministic refresh proof**: a stub `journalctl` returns a slow old-destination reply and a fast new-destination reply. Refreshing `lab` twice with the older query still in flight proves the generation guard drops the stale rows even though the environment name is unchanged; switching to `dev` clears rows synchronously and keeps them empty. The test waits on fixture markers, then keeps the Qt loop alive for a bounded window while re-asserting that stale rows never appear.
+- **No production change**: all assertions target existing `Backend`, `aibox-core` network, and shell-script behaviour. Only fake Incus and the stub journalctl were used; the one hostname case relies on the local resolver and `.invalid`; no live Incus, D-Bus, desktop service, dependency, `qinvokable`, `qproperty`, or JSON key changed.
+- **Verification**: inner-loop and final `./bin/check -p aibox-app --test backend_small_domains`, both passing with the final run including format and app clippy; the first inner-loop warning was fixed before the final run. Coverage was not measured because no production code changed. The full suite, install, coverage, QML matrix, mutation, fuzz, and real-host checks were not run.
+
 ### Secrets Permission Recovery on Every Write Path (session 40)
 
 - **Single write-path loader**: `SecretsState` now routes `save_secret`, `delete_secret`, global visibility toggles, and all three per-environment mutators through one `load_secrets_store_for_write` helper. It retries an `InsecurePermissions` store with the same parse-first recovery reader used before, restores `0600` after a successful parse, and leaves parse/I/O errors untouched.

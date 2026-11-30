@@ -2,9 +2,12 @@
 //!
 //! A separate binary keeps these cases reviewable without growing
 //! `backend_domains.rs`. They use the same project-mode `Fixture`: fake Incus,
-//! stubbed desktop helpers, and a private secrets store, so no test reaches a
-//! real network, daemon, or desktop session.
+//! stubbed desktop helpers, and a private secrets store. No daemon or desktop
+//! session is contacted; the network preflight case uses the host resolver for
+//! `.invalid` only.
 
+#[path = "support/backend_small_network.rs"]
+mod backend_small_network;
 #[path = "support/backend_harness.rs"]
 mod harness;
 mod support;
@@ -1375,6 +1378,30 @@ fn main() {
         (
             "network_allowlist_destination_and_recording_edges",
             test_network_allowlist_destination_and_recording_edges,
+        ),
+        (
+            "network_allowlist_hostname_preflight_reports_unresolvable_host",
+            backend_small_network::test_network_allowlist_hostname_preflight_reports_unresolvable_host,
+        ),
+        (
+            "network_mode_rejects_unsupported_mode_and_empty_allowlist",
+            backend_small_network::test_network_mode_rejects_unsupported_mode_and_empty_allowlist,
+        ),
+        (
+            "network_offline_mode_drops_egress_logging_but_keeps_allowlist",
+            backend_small_network::test_network_offline_mode_drops_egress_logging_but_keeps_allowlist,
+        ),
+        (
+            "egress_log_refresh_switches_environment_and_resets_rows",
+            backend_small_network::test_egress_log_refresh_switches_environment_and_resets_rows,
+        ),
+        (
+            "egress_destination_updates_skipped_when_busy_or_blank",
+            backend_small_network::test_egress_destination_updates_skipped_when_busy_or_blank,
+        ),
+        (
+            "port_forward_with_bind_rejects_missing_duplicate_and_lan_confirmation",
+            backend_small_network::test_port_forward_with_bind_rejects_missing_env_and_lan_confirmation,
         ),
         (
             "config_rejects_out_of_range_and_corrupt_state",
