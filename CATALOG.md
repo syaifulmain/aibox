@@ -94,6 +94,11 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 - **No production change**: only the custom test binary and its support module changed. The scenarios assert the existing environment-row `fileAccessActive` contract. Three session-word deviations are pinned deliberately: an unknown `os_id` still falls back to the first catalog entry (only `downloadOsImage` rejects `unknown-os`), cloning a running environment or template is allowed (direct start of a template is not), and demo mutating actions are inert because demo mode seeds only the QML list, not `engine.environments`. No `qinvokable`, `qproperty`, JSON key, state format, C++ shim, or clipboard injection changed.
 - **Verification**: inner-loop `./bin/check -p aibox-app --test backend_ops_edges --no-lint` and final linted `./bin/check -p aibox-app --test backend_ops_edges` passed (16 scenarios, no new warnings). Coverage was not measured because only tests changed; the full suite was not run.
 
+**Batch 5 (sessions 40–46) is complete.** Gates: `aibox-core` 95.15,
+`aibox-app` 86.77. Production fixes were limited to secrets permission
+recovery, backup deletion containment/busy ordering, bounded ANSI overflow, and
+marker-less attach failure reporting. The full suite was not run.
+
 ### CLI Dispatch and Command Error Contracts (session 45)
 
 - **Five new `cli_e2e` scenarios**: `theme render-icon` writes an SVG to a valid output path but exits 1 with `Error:`-prefixed stderr and no stdout when the parent is a regular file; `healthcheck` rejects `--set "bad target"`, an invalid URL, port `0`, and whitespace-only targets with exit 2, no stdout, and no shell script; `svc` forwards script stderr (or stdout when stderr is empty) on exit 1 and refuses a stopped environment without running a script; `ssh-config` reports an injected `incus list` failure on the unfiltered path, emits only the named environment with exactly one `incus list` call, and renders all non-template stanzas in sorted order; unknown command, unknown help topic, and `--dry-run` on `list` all exit 2 with `Error:` plus `Usage: aibox`, while a valid empty argv reaches the separate `Command::None` usage arm without an error message.
