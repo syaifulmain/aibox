@@ -87,6 +87,14 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### Backend Task Lifecycle, Watchdog and Idle Coverage (session 38)
+
+- **New `backend_task_edges` binary (12 tests)**: `Backend` scenarios for finished-task attach (success/failure, seeded and empty history), malformed and stale task state, an active CLI task-lock conflict, idle and repeated cancellation, deterministic task-launch failure reset, enter guards, enter allowlist with session-recording wrap, global-secret push success/failure, watchdog disk warning/critical notifications, watchdog auto-stop with disabled/demo silence, idle auto-stop tracking and early returns, and idle auto-stop blocked by port forwards or active exec.
+- **Test approach**: the binary reuses the shared project-mode `Fixture` with fake Incus and stubbed desktop helpers; crafted `task.meta`, `task.log`, `result.json`, and `task.pid` files drive finished-task attach and failure paths without a live detached task. It selects Qt's headless `minimal` platform inside `main` (restored by RAII) so stubbed `notify-send` paths run headless, and reaps every task process before exit. No production notification gate changed.
+- **Measured coverage**: one `./bin/coverage -p aibox-app --lcov /tmp/opencode/session38-app-lcov-final.info` run measured **84.79%** (7059 LF / 5985 LH, 1074 missed), up from 81.39% (+3.40 points); `--check` passed. Missed lines in `qt_backend_task.rs` dropped from 346 to 158 (925 LF / 767 LH). No production code changed this session.
+- **Ratchet**: `rust/coverage-app-baseline.txt` moves from 81.39 to exactly 84.79 because the gain exceeds the 0.5-point threshold. The core baseline is untouched.
+- **Verification**: targeted format, clippy, the new binary and the related app integration/lint binaries, plus `privacy_lint` and `file_size_lint`; all passing. The full suite, `./bin/test`, `./bin/install`, further coverage runs, mutation, fuzz, real-host, and visual/QML matrix were not run. Dependencies, golden fixtures, QML, i18n, and public formats are unchanged; README needs no update.
+
 ### Small Backend Domains, Watch and Translator Coverage (session 37)
 
 - **New `backend_small_domains` binary (11 tests)**: offscreen `Backend` scenarios for network guard/port/allowlist edges, config validation/corrupt state/catalog/preset/first-run paths, sessions replay/delete/history/record overrides, secrets validation and assignment edges, runtime path/selection edges, and window-activity watch transitions. Every test runs against the shared fixture with fake Incus and stubbed desktop helpers, and rejected calls are checked for absent Incus activity.
