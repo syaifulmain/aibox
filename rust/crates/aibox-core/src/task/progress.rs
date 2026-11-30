@@ -927,6 +927,37 @@ mod tests {
     }
 
     #[test]
+    fn four_byte_utf8_and_invalid_bytes_survive_one_byte_chunks() {
+        let mut input = "@@STAGE:50:café🚀".as_bytes().to_vec();
+        input.push(0xff);
+        input.push(b'\r');
+
+        let mut whole = TaskProgressState::default();
+        feed_process_output_streaming(&mut whole, &input, &[]);
+        flush_process_output_streaming(&mut whole, &[]);
+
+        let mut streamed = TaskProgressState::default();
+        for byte in &input {
+            feed_process_output_streaming(&mut streamed, std::slice::from_ref(byte), &[]);
+        }
+        flush_process_output_streaming(&mut streamed, &[]);
+
+        assert_eq!(streamed, whole, "one-byte feed changed the final state");
+        assert_eq!(whole.task_progress, 50);
+        assert_eq!(
+            whole.task_stage.matches('🚀').count(),
+            1,
+            "emoji duplicated"
+        );
+        assert!(
+            whole.task_stage.contains('\u{FFFD}'),
+            "invalid byte vanished"
+        );
+        assert!(whole.line_buffer.is_empty());
+        assert!(!whole.has_exit_code);
+    }
+
+    #[test]
     fn progress_verbs_map_to_staged_percentages_only_when_an_env_is_pending() {
         let mut state = TaskProgressState {
             task_progress: 5,
@@ -1032,6 +1063,51 @@ mod tests {
             result.duration_ms, 0,
             "an invalid start time yields zero duration"
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn truncated_log_clears_stale_line_buffer_and_dead_task_fails_closed() {
+        let dir = temp_dir("truncated-stale-buffer");
+        let log_bytes = b"IT:0\n@@STAGE:30:Fresh\n";
+        fs::write(task_log_path(&dir), log_bytes).expect("write replacement log");
+        fs::write(
+            dir.join("task.meta"),
+            format!(
+                r#"{{"description":"Fresh task","envName":"dev","targetEnvName":"dev","startedAt":"{}"}}"#,
+                Local::now().format("%Y-%m-%dT%H:%M:%S")
+            ),
+        )
+        .expect("write meta");
+
+        let state = TaskProgressState {
+            task_progress: 90,
+            task_stage: "Stale".to_string(),
+            pending_env_name: "dev".to_string(),
+            line_buffer: b"@@EX".to_vec(),
+            ..Default::default()
+        };
+        let outcome = evaluate_check_background_task(&dir, 9999, state, &[], 5);
+
+        assert!(outcome.finished);
+        assert_eq!(outcome.log_offset, log_bytes.len() as i64);
+        assert!(!outcome.progress.has_exit_code, "stale marker resurrected");
+        assert_eq!(outcome.exit_code, 1);
+        assert_eq!(outcome.progress.task_stage, "Fresh");
+        assert!(outcome.progress.line_buffer.is_empty());
+        let history: serde_json::Value =
+            serde_json::from_str(&outcome.history_json).expect("history JSON");
+        assert_eq!(history[0]["status"], "failed");
+        assert_eq!(history[0]["exitCode"], 1);
+        let result = crate::task::files::read_task_result(&dir).expect("result.json");
+        assert_eq!(result.exit_code, 1);
+        assert_eq!(result.status, "failed");
+        assert_eq!(result.last_stage, "Fresh");
+        assert!(dir.join("task.log").exists(), "log stays for history");
+        assert!(!dir.join("task.meta").exists());
+        assert!(!dir.join("task.pid").exists());
+        assert!(!dir.join("task.sh").exists());
 
         let _ = fs::remove_dir_all(&dir);
     }

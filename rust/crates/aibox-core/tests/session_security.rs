@@ -25,6 +25,9 @@ use aibox_core::session::{
 use common::{set_mtime, TempDir};
 use support::cli_harness::EnvGuard;
 
+// Mirrors the private streaming redactor chunk size; keep boundary fixtures in sync.
+const CHUNK_BYTES: usize = 64 * 1024;
+
 fn text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
@@ -186,7 +189,7 @@ fn session_log_redaction_removes_canaries_across_chunk_boundaries() {
 
     // Place the canary so it straddles the 64 KiB streaming chunk boundary and
     // append non-UTF-8 bytes that must survive untouched.
-    let mut content = vec![b'a'; 64 * 1024 - 5];
+    let mut content = vec![b'a'; CHUNK_BYTES - 5];
     content.extend_from_slice(canary.as_bytes());
     content.extend_from_slice(b"\nnon-utf8:\xff\x00tail\n");
     fs::write(&log, &content).unwrap();
@@ -238,6 +241,49 @@ fn session_log_redaction_removes_canaries_across_chunk_boundaries() {
         &text(&empty_log),
         &[canary.to_string()]
     ));
+}
+
+#[test]
+fn overlapping_secret_prefixes_redact_across_file_chunks() {
+    let dir = TempDir::new("sess-overlap-canaries");
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("time")
+        .as_nanos();
+    let shared = format!("AIBOX_CANARY_s43_{}_{}_shared", std::process::id(), nonce);
+    let longer = format!("{shared}_extended");
+    let log = dir.path().join("overlap.log");
+
+    let mut content = vec![b'a'; CHUNK_BYTES - 7];
+    content.extend_from_slice(longer.as_bytes());
+    content.extend_from_slice(b"\xff\n");
+    content.extend_from_slice(shared.as_bytes());
+    content.push(b'\n');
+    fs::write(&log, &content).unwrap();
+    fs::set_permissions(&log, fs::Permissions::from_mode(0o644)).unwrap();
+
+    let secrets = vec![shared.clone(), longer.clone()];
+    assert!(redact_session_log_file(&text(&log), &secrets));
+    let after = fs::read(&log).unwrap();
+    assert!(
+        !contains_bytes(&after, shared.as_bytes()),
+        "shared canary prefix survived redaction"
+    );
+    assert!(!contains_bytes(&after, longer.as_bytes()));
+    assert!(
+        !contains_bytes(&after, b"_extended"),
+        "longer secret leaked after its prefix was redacted"
+    );
+    assert!(contains_bytes(&after, b"[REDACTED]"));
+    assert!(
+        contains_bytes(&after, &[0xff]),
+        "invalid byte was rewritten"
+    );
+    assert_eq!(
+        fs::metadata(&log).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(!redact_session_log_file(&text(&log), &secrets));
 }
 
 #[test]
@@ -329,6 +375,74 @@ fn prune_never_deletes_files_outside_the_sessions_root() {
         !rewritten.contains(&text(&victim)),
         "hostile index entry survived the rewrite"
     );
+}
+
+#[test]
+fn prune_rejects_dotdot_and_symlinked_parent_entries() {
+    let dir = TempDir::new("sess-index-hostile-parents");
+    let root = dir.path().join("sessions");
+    let alpha = root.join("alpha");
+    fs::create_dir_all(&alpha).unwrap();
+
+    let (legit_old, legit_old_timing) = write_session(&alpha, "1700000001", 10, days_ago(20));
+    let (legit_new, legit_new_timing) = write_session(&alpha, "1700000002", 10, days_ago(10));
+
+    let outside = dir.path().join("outside");
+    fs::create_dir_all(&outside).unwrap();
+
+    let dotdot_log = outside.join("dotdot.log");
+    let dotdot_timing = outside.join("dotdot.timing");
+    fs::write(&dotdot_log, b"dotdot sentinel").unwrap();
+    fs::write(&dotdot_timing, b"0.1 1\n").unwrap();
+    set_mtime(&dotdot_log, days_ago(40));
+    set_mtime(&dotdot_timing, days_ago(40));
+    let dotdot_before = fs::read(&dotdot_log).unwrap();
+
+    let linked_log = outside.join("linked.log");
+    let linked_timing = outside.join("linked.timing");
+    fs::write(&linked_log, b"symlink sentinel").unwrap();
+    fs::write(&linked_timing, b"0.1 1\n").unwrap();
+    set_mtime(&linked_log, days_ago(35));
+    set_mtime(&linked_timing, days_ago(35));
+    let linked_before = fs::read(&linked_log).unwrap();
+    symlink(&outside, alpha.join("linked")).unwrap();
+
+    let dotdot_path = format!("{}/../../outside/dotdot.log", text(&alpha));
+    let dotdot_timing_path = format!("{}/../../outside/dotdot.timing", text(&alpha));
+    let linked_path = text(&alpha.join("linked/linked.log"));
+    let linked_timing_path = text(&alpha.join("linked/linked.timing"));
+    let index = json!({
+        "version": 1,
+        "envs": {
+            "alpha": {
+                "dir_mtime_ms": mtime_ns(&alpha),
+                "entries": [
+                    pair_json(&PathBuf::from(&dotdot_path), &PathBuf::from(&dotdot_timing_path), 21),
+                    pair_json(&PathBuf::from(&linked_path), &PathBuf::from(&linked_timing_path), 22),
+                    pair_json(&legit_old, &legit_old_timing, 16),
+                    pair_json(&legit_new, &legit_new_timing, 16),
+                ],
+            }
+        }
+    });
+    fs::write(root.join("sessions.idx"), index.to_string()).unwrap();
+
+    assert_eq!(prune_recorded_sessions(&text(&root), 1, 0), 1);
+    assert!(!legit_old.exists());
+    assert!(legit_new.exists());
+    assert!(legit_new_timing.exists());
+    assert_eq!(fs::read(&dotdot_log).unwrap(), dotdot_before);
+    assert_eq!(fs::read(&linked_log).unwrap(), linked_before);
+    assert_eq!(fs::read(&dotdot_timing).unwrap(), b"0.1 1\n");
+    assert_eq!(fs::read(&linked_timing).unwrap(), b"0.1 1\n");
+
+    let rewritten = fs::read_to_string(root.join("sessions.idx")).unwrap();
+    assert!(!rewritten.contains("dotdot.timing"));
+    assert!(!rewritten.contains("linked.timing"));
+    let parsed: Value = serde_json::from_str(&rewritten).unwrap();
+    let entries = parsed["envs"]["alpha"]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["log_path"], text(&legit_new));
 }
 
 #[test]

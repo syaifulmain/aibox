@@ -138,6 +138,8 @@ pub fn build_session_wrap_command(
 
 const MAX_OSC_PENDING: usize = 4096;
 const MAX_CSI_PENDING: usize = 256;
+const CSI_INTRO: &[u8] = b"\x1b[";
+const CSI_INTRO_LEN: usize = CSI_INTRO.len();
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AnsiState {
@@ -218,7 +220,7 @@ impl StreamingAnsiStripper {
                 }
                 b'[' => {
                     self.pending.clear();
-                    self.pending.extend_from_slice(b"\x1b[");
+                    self.pending.extend_from_slice(CSI_INTRO);
                     self.state = AnsiState::CsiParams;
                 }
                 b'(' | b')' | b'#' | b'%' | b'*' | b'+' | b'-' | b'/' => {
@@ -279,7 +281,8 @@ impl StreamingAnsiStripper {
                 } else {
                     let buffered = std::mem::take(&mut self.pending);
                     self.state = AnsiState::Normal;
-                    for pb in buffered {
+                    // Drop the introducer: an oversized CSI must not inject a raw escape.
+                    for pb in buffered.into_iter().skip(CSI_INTRO_LEN) {
                         if pb != b'\r' && pb != 0x07 {
                             out.push(pb);
                         }
@@ -296,7 +299,8 @@ impl StreamingAnsiStripper {
                 } else {
                     let buffered = std::mem::take(&mut self.pending);
                     self.state = AnsiState::Normal;
-                    for pb in buffered {
+                    // Drop the introducer: an oversized CSI must not inject a raw escape.
+                    for pb in buffered.into_iter().skip(CSI_INTRO_LEN) {
                         if pb != b'\r' && pb != 0x07 {
                             out.push(pb);
                         }
@@ -1169,6 +1173,77 @@ mod tests {
                 "mismatch for chunk_size={chunk_size}"
             );
         }
+    }
+
+    #[test]
+    fn ansi_state_overflow_and_eof_flush_are_bounded() {
+        let mut input = Vec::new();
+        input.extend_from_slice(b"\x1b]");
+        input.extend_from_slice(&vec![b'x'; MAX_OSC_PENDING + 904]);
+        input.extend_from_slice(b"\x07VISIBLE_OSC\n");
+        input.extend_from_slice(b"\x1b[");
+        input.extend_from_slice("1;".repeat(400).as_bytes());
+        input.extend_from_slice(b"mVISIBLE_CSI\n");
+        input.extend_from_slice(b"\x1b]0;eof-payload");
+
+        let strip = |chunks: &[&[u8]]| -> Vec<u8> {
+            let mut stripper = StreamingAnsiStripper::new();
+            let mut out = Vec::new();
+            for chunk in chunks {
+                stripper.feed_into(chunk, &mut out);
+            }
+            stripper.finish_into(&mut out);
+            out
+        };
+
+        let whole = strip(&[&input]);
+        let byte_chunks: Vec<&[u8]> = input.iter().map(std::slice::from_ref).collect();
+        let per_byte = strip(&byte_chunks);
+        let chunks: Vec<&[u8]> = input.chunks(4096).collect();
+        let per_4096 = strip(&chunks);
+
+        assert_eq!(whole, per_byte, "byte-wise feed diverged");
+        assert_eq!(whole, per_4096, "4096-byte feed diverged");
+        let text = String::from_utf8_lossy(&whole);
+        assert!(text.contains("VISIBLE_OSC"));
+        assert!(text.contains("VISIBLE_CSI"));
+        assert!(
+            text.ends_with("0;eof-payload"),
+            "EOF flush dropped the tail"
+        );
+        assert!(!text.contains('\x1b'), "raw escape introducer leaked");
+        assert!(!text.contains('\r'));
+        assert!(!text.contains('\x07'));
+        assert!(
+            whole.len() < input.len(),
+            "oversized escapes must stay bounded"
+        );
+    }
+
+    #[test]
+    fn csi_intermediate_overflow_drops_introducer() {
+        let mut input = Vec::new();
+        input.extend_from_slice(b"\x1b[");
+        input.extend_from_slice(&vec![b'1'; MAX_CSI_PENDING - 6]);
+        input.extend_from_slice(&[b' '; 8]);
+        input.extend_from_slice(b"VISIBLE_INTER\n");
+
+        let strip = |chunks: &[&[u8]]| -> Vec<u8> {
+            let mut stripper = StreamingAnsiStripper::new();
+            let mut out = Vec::new();
+            for chunk in chunks {
+                stripper.feed_into(chunk, &mut out);
+            }
+            stripper.finish_into(&mut out);
+            out
+        };
+
+        let whole = strip(&[&input]);
+        let byte_chunks: Vec<&[u8]> = input.iter().map(std::slice::from_ref).collect();
+        assert_eq!(whole, strip(&byte_chunks), "byte-wise feed diverged");
+        let text = String::from_utf8_lossy(&whole);
+        assert!(text.contains("VISIBLE_INTER"));
+        assert!(!text.contains('\x1b'), "raw CSI introducer leaked");
     }
 
     #[test]
