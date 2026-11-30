@@ -32,8 +32,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Run ./bin/test
-        run: ./bin/test
+      - name: Cache rust target directory
+        uses: actions/cache@v4
+        with:
+          path: rust/target
+          key: ${{ runner.os }}-cargo-target-${{ hashFiles('rust/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-target-${{ hashFiles('rust/Cargo.lock') }}-
+            ${{ runner.os }}-cargo-target-
 
       - name: Cache cargo tools
         uses: actions/cache@v4
@@ -43,15 +49,8 @@ jobs:
             ~/.cargo/registry
           key: ${{ runner.os }}-cargo-tools-v1
 
-      # cargo-llvm-cov instruments its own target directory; caching the whole
-      # tree keeps the LLVM rebuild off subsequent runs.
-      - name: Cache rust target directory
-        uses: actions/cache@v4
-        with:
-          path: rust/target
-          key: ${{ runner.os }}-cargo-target-${{ hashFiles('rust/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-target-
+      - name: Run ./bin/test
+        run: ./bin/test
 
       - name: Install test tools
         run: |

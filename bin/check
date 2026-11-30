@@ -1,0 +1,156 @@
+#!/bin/sh
+set -eu
+
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+MANIFEST="$ROOT/rust/Cargo.toml"
+
+usage() {
+    cat >&2 <<'EOF'
+Usage: ./bin/check -p PACKAGE (--lib | --test NAME) [FILTER] [--no-lint]
+
+Run one test target instead of the full suite. nextest is used when installed;
+otherwise the command falls back to cargo test.
+
+  -p PACKAGE       aibox-core or aibox-app
+  --lib            run the package's library unit tests
+  --test NAME      run one integration test target
+  FILTER           optional test-name substring
+  --no-lint        skip fmt and clippy for a quick edit/test loop
+  -h, --help       show this help
+
+Examples:
+  ./bin/check -p aibox-core --test privacy_lint
+  ./bin/check -p aibox-core --lib config::manifest --no-lint
+  ./bin/check -p aibox-app --test backend_task_edges task_reattach
+EOF
+}
+
+PACKAGE=""
+TARGET_KIND=""
+TARGET_NAME=""
+FILTER=""
+RUN_LINT=1
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -p | --package)
+            if [ "$#" -lt 2 ]; then
+                echo "$1 requires a package name" >&2
+                exit 2
+            fi
+            PACKAGE="$2"
+            shift 2
+            ;;
+        --lib | --test)
+            if [ -n "$TARGET_KIND" ]; then
+                echo "choose exactly one of --lib or --test" >&2
+                exit 2
+            fi
+            TARGET_KIND="$1"
+            if [ "$1" = "--test" ]; then
+                if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+                    echo "--test requires a target name" >&2
+                    exit 2
+                fi
+                TARGET_NAME="$2"
+                shift 2
+            else
+                shift
+            fi
+            ;;
+        --no-lint)
+            RUN_LINT=0
+            shift
+            ;;
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        -*)
+            echo "Unknown option: $1" >&2
+            usage
+            exit 2
+            ;;
+        *)
+            if [ -n "$FILTER" ]; then
+                echo "only one test-name filter is supported" >&2
+                exit 2
+            fi
+            FILTER="$1"
+            shift
+            ;;
+    esac
+done
+
+case "$PACKAGE" in
+    aibox-core | aibox-app) ;;
+    *)
+        echo "choose -p aibox-core or -p aibox-app" >&2
+        usage
+        exit 2
+        ;;
+esac
+
+if [ -z "$TARGET_KIND" ]; then
+    echo "choose exactly one of --lib or --test" >&2
+    usage
+    exit 2
+fi
+
+find_cargo() {
+    if cargo --version >/dev/null 2>&1; then
+        command -v cargo
+        return 0
+    fi
+    for candidate in /usr/bin/cargo "$HOME/.cargo/bin/cargo"; do
+        if [ -x "$candidate" ] && "$candidate" --version >/dev/null 2>&1; then
+            echo "$candidate"
+            return 0
+        fi
+    done
+    echo "cargo not found (install rust or rustup)" >&2
+    return 1
+}
+
+CARGO="$(find_cargo)"
+export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-offscreen}"
+
+if [ "$RUN_LINT" -eq 1 ]; then
+    "$CARGO" fmt --all --check --manifest-path "$MANIFEST"
+    "$CARGO" clippy -p "$PACKAGE" --all-targets --locked --manifest-path "$MANIFEST" -- -D warnings
+fi
+
+set -- "$CARGO" test -p "$PACKAGE" --release --locked --manifest-path "$MANIFEST"
+if [ "$TARGET_KIND" = "--lib" ]; then
+    set -- "$@" --lib
+else
+    set -- "$@" --test "$TARGET_NAME"
+fi
+
+if "$CARGO" nextest --version >/dev/null 2>&1; then
+    RUNNER="nextest"
+    set -- "$CARGO" nextest run -p "$PACKAGE" --release --locked --manifest-path "$MANIFEST"
+    if [ "$TARGET_KIND" = "--lib" ]; then
+        set -- "$@" --lib
+    else
+        set -- "$@" --test "$TARGET_NAME"
+    fi
+else
+    RUNNER="cargo test"
+fi
+
+if [ -n "$FILTER" ]; then
+    set -- "$@" -- "$FILTER"
+fi
+
+printf 'Running %s (%s' "$PACKAGE" "$RUNNER"
+if [ "$TARGET_KIND" = "--lib" ]; then
+    printf ', lib'
+else
+    printf ', test %s' "$TARGET_NAME"
+fi
+if [ -n "$FILTER" ]; then
+    printf ', filter %s' "$FILTER"
+fi
+printf ')\n'
+"$@"

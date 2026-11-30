@@ -133,8 +133,9 @@ For headless scripting and terminal workflows, use `aibox [--project <dir>] <com
 
 ```bash
 ./bin/build       # compile into rust/target/release/aibox (fast loop)
+./bin/check -p aibox-core --test backup_integrity
 ./bin/test        # run fmt, clippy, and the Rust/Qt/QML test suite (--fast / --nextest)
-./bin/coverage    # measure aibox-core line coverage (summary, --lcov, --check)
+./bin/coverage    # measure aibox-core line coverage (summary, --lcov, --check, --gaps)
 ./bin/fuzz        # run the nightly fuzz targets (--seconds=N, --build, target names)
 ./bin/integration # opt-in real-host Incus suite (requires AIBOX_REAL_HOST=1)
 ./bin/install     # build and install into ~/.local/ (or --system for makepkg)
@@ -151,9 +152,30 @@ temporary home. Default behaviour is unchanged.
 
 Verification is targeted by default. A feature or fix must add or update the
 tests that cover it and run only those tests (format, the touched crate's
-clippy, and the relevant test file or filter). The full suite
+clippy, and the relevant test file or filter). Use `bin/check` to select one
+integration binary (`--test NAME`) or the library unit tests (`--lib`, with an
+optional name filter); it uses nextest when available and otherwise falls back
+to `cargo test`. Add `--no-lint` only for intermediate edit/test iterations,
+then run the same target without it before committing. The full suite
 (`./bin/install`, `./bin/test`, coverage, visual matrix) runs only when you
-explicitly ask for it:
+explicitly ask for it.
+
+Targeted commands and coverage planning:
+
+```bash
+./bin/check -p aibox-core --test backup_integrity
+./bin/check -p aibox-core --lib config::manifest --no-lint
+./bin/check -p aibox-app --test qml_interactions
+
+./bin/coverage --gaps --limit 20
+./bin/coverage --gaps --lines --limit 5
+./bin/coverage --gaps -p aibox-app lcov-app.info
+```
+
+For coverage batches, `--gaps` ranks remaining files from an existing LCOV
+report without rebuilding. Reports are snapshots: regenerate one after
+production code changes instead of treating a stale report as current. Direct
+Cargo commands are also supported when a different target selection is needed:
 
 ```bash
 cargo fmt --all --check
@@ -253,6 +275,7 @@ cargo install cargo-llvm-cov --locked
 ./bin/coverage -p aibox-app        # Rust-only app coverage
 ./bin/coverage --lcov              # write ./lcov.info
 ./bin/coverage --check             # measure, then compare with the baseline
+./bin/coverage --gaps               # rank uncovered files in an existing report
 ./bin/coverage --check lcov.info   # compare an existing report (CI)
 ./bin/coverage -p aibox-app --check lcov-app.info
 ```

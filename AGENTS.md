@@ -29,26 +29,31 @@ the user explicitly asks for it** (for example "run the full test suite" or
 2. Add or update the tests that cover the change. A feature or behaviour change
    without a related test is not finished.
 
-3. Run only the tests that cover the change:
+3. Run only the tests that cover the change. Prefer `bin/check` so one
+   integration binary or unit-test module is selected explicitly:
 
    ```bash
-   # One integration test file
-   cargo test -p aibox-core --release --locked --test backup_integrity
+   ./bin/check -p aibox-core --test backup_integrity
+   ./bin/check -p aibox-core --lib config::manifest
+   QT_QPA_PLATFORM=offscreen ./bin/check -p aibox-app --test qml_interactions
 
-   # Unit tests by module or name
-   cargo test -p aibox-core --release --locked provision::resources
-
-   # QML/Backend tests
-   QT_QPA_PLATFORM=offscreen cargo test -p aibox-app --release --locked \
-     --test qml_interactions
-
-   # Faster filtered runs when nextest is installed
-   cargo nextest run -p aibox-core -E 'test(backup_integrity)'
+   # During editing, defer lint to the final run instead of paying for it on
+   # every test iteration:
+   ./bin/check -p aibox-core --test backup_integrity --no-lint
    ```
+
+   `bin/check` runs fmt and the touched crate's clippy by default, uses nextest
+   when installed, and falls back to `cargo test`. It never selects the whole
+   workspace. Equivalent direct Cargo commands remain valid.
 
    Run `--test golden` only when the change affects golden output, and run the
    visual/QML matrix only when the change touches UI or theme. Do **not** run
    `./bin/test` or `./bin/install` unless the user asked for full verification.
+
+   For coverage work, inspect an existing report before choosing targets:
+   `./bin/coverage -p aibox-core --gaps --limit 20`. Add `--lines` only when
+   locating exact branches. Reuse the report while editing; measure coverage
+   once at the end of the session rather than after every test run.
 
 4. Update documentation in the same change:
 
@@ -86,7 +91,7 @@ rust/
   crates/
     aibox-core/           pure Rust core (logic, CLI, Engine, unit & golden tests)
     aibox-app/            cxx-qt binary crate (QObjects, cpp/ shims, QML smoke tests)
-bin/                      build, install, test, uninstall, system setup scripts
+bin/                      build, check, install, test, coverage and system scripts
 pkgbuild/                 PKGBUILD, desktop entry, icon for the Arch package
 src/qml/                  QML user interface, Main.qml is the window shell
 src/qml/components/       reusable QML controls (buttons, inputs, modal header)
