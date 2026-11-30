@@ -421,6 +421,16 @@ exit 0
         assert_eq!(stub_calls(&fixture, "rsync").len(), rsync_before);
 
         backend.invoke("toggleStartStop", json!(["flutter-pos"]));
+        assert_eq!(
+            backend.string_property("statusMessage"),
+            "[Demo] Stopped environment 'flutter-pos'."
+        );
+        // Root file access needs a running environment, so start it again.
+        backend.invoke("toggleStartStop", json!(["flutter-pos"]));
+        assert_eq!(
+            backend.string_property("statusMessage"),
+            "[Demo] Started environment 'flutter-pos'."
+        );
         backend.invoke("prefetchOsImage", json!(["ubuntu-24.04"]));
         backend.invoke("copyAiCommand", json!(["flutter-pos"]));
         assert!(backend
@@ -435,9 +445,10 @@ exit 0
             "flutter-pos",
         ));
         backend.invoke("enableFileAccess", json!(["flutter-pos"]));
+        assert!(error_message(&backend).is_empty());
         assert_eq!(
-            error_message(&backend),
-            "Environment 'flutter-pos' was not found."
+            backend.string_property("statusMessage"),
+            "[Demo] Root file access enabled for 'flutter-pos'."
         );
         assert!(!state_path.exists(), "demo mode wrote a file access state");
         assert_eq!(incus_call_count(&fixture), calls_before);

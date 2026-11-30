@@ -88,6 +88,12 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### Demo Mode Lifecycle Isolation (session 50)
+
+- **Demo lifecycle actions now read the demo data**: `Backend::lifecycle_target` is the single place that picks the active environment source (`demo_environments` in demo mode, `engine.environments` otherwise), so `toggleStartStop`, `cloneEnvironment`, and `enableFileAccess` no longer report "not found" for the demo environments.
+- **No host side effects in demo mode**: starting or stopping a demo environment flips `running`/`status` in the demo data through `mutate_demo_environment`, cloning appends a duplicated entry through `clone_demo_environment`, and enabling root file access only reports the demo status. None of them run an Incus command, spawn a listener, or write a state file. Non-demo behaviour is unchanged.
+- **Verification**: `./bin/check -p aibox-app --test backend_ops_edges` (debug and final release, with lint) passed; the new assertions failed before the fix (`[Demo] ...` status messages, cloned demo entry) and now cover the toggle round trip, the clone, the file access guard, zero Incus calls, and no file access state file. The full suite was not run.
+
 ### Secret Cache Consistency After Mutations (session 51)
 
 - **The QML-facing environment list now follows a secret assignment immediately**: `setEnvironmentSecrets` mirrors the persisted `user.aibox.secrets` binding into the engine through the new `aibox_core::incus::list::environment_by_name_mut` helper and syncs the `environments` property, so `secretNames` no longer stays stale until the next refresh. Previously only the `environmentSecrets` rows were updated.

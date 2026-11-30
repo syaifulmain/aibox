@@ -9,6 +9,7 @@ use aibox_core::engine::Engine;
 use aibox_core::health::pool::StoragePoolInfo;
 use aibox_core::incus::catalog::catalog_for_entries;
 use aibox_core::incus::demo::build_demo_state_now;
+use aibox_core::incus::list::{environment_by_name, Environment};
 use aibox_core::util::paths::{clean_path, find_executable};
 
 use crate::qt_backend::{qobject, QListQVariant, QMapQStringQVariant};
@@ -17,6 +18,71 @@ use crate::qt_convert::{
 };
 
 const STATUS_CLEAR_DELAY_MS: u64 = 3000;
+
+/// One environment resolved from the data source that owns it.
+///
+/// Demo mode keeps QML-shaped JSON in `demo_environments` and leaves
+/// `engine.environments` empty, so lifecycle invokables cannot read the engine
+/// directly. They resolve their target once through `lifecycle_target` and then
+/// only branch on the variant to decide which side effects are safe.
+pub(crate) enum LifecycleTarget {
+    Demo(DemoLifecycleFacts),
+    Live(Box<Environment>),
+}
+
+/// The demo entry fields lifecycle invokables read before mutating demo data.
+pub(crate) struct DemoLifecycleFacts {
+    is_running: bool,
+    is_template: bool,
+    network_mode: String,
+    network_allowlist: String,
+    env_type: String,
+    workspace_path: String,
+}
+
+impl LifecycleTarget {
+    pub(crate) fn is_running(&self) -> bool {
+        match self {
+            LifecycleTarget::Demo(facts) => facts.is_running,
+            LifecycleTarget::Live(environment) => environment.running,
+        }
+    }
+
+    pub(crate) fn is_template(&self) -> bool {
+        match self {
+            LifecycleTarget::Demo(facts) => facts.is_template,
+            LifecycleTarget::Live(environment) => environment.is_template,
+        }
+    }
+
+    pub(crate) fn network_mode(&self) -> &str {
+        match self {
+            LifecycleTarget::Demo(facts) => &facts.network_mode,
+            LifecycleTarget::Live(environment) => &environment.network_mode,
+        }
+    }
+
+    pub(crate) fn network_allowlist(&self) -> &str {
+        match self {
+            LifecycleTarget::Demo(facts) => &facts.network_allowlist,
+            LifecycleTarget::Live(environment) => &environment.network_allowlist,
+        }
+    }
+
+    pub(crate) fn env_type(&self) -> &str {
+        match self {
+            LifecycleTarget::Demo(facts) => &facts.env_type,
+            LifecycleTarget::Live(environment) => &environment.env_type,
+        }
+    }
+
+    pub(crate) fn workspace_path(&self) -> &str {
+        match self {
+            LifecycleTarget::Demo(facts) => &facts.workspace_path,
+            LifecycleTarget::Live(environment) => &environment.workspace_path,
+        }
+    }
+}
 
 impl cxx_qt::Initialize for qobject::Backend {
     fn initialize(self: Pin<&mut Self>) {}
@@ -248,6 +314,99 @@ impl qobject::Backend {
             }
         }
         names
+    }
+
+    /// Resolves the environment a lifecycle invokable acts on.
+    ///
+    /// Demo mode fills `demo_environments` instead of `engine.environments`, so
+    /// looking up the engine directly reports "not found" for every demo
+    /// environment. This is the single place that picks the active source.
+    pub(crate) fn lifecycle_target(&self, name: &str) -> Option<LifecycleTarget> {
+        if name.is_empty() {
+            return None;
+        }
+        if self.demo_mode {
+            let entry = self.demo_environments.iter().find(|environment| {
+                environment.get("name").and_then(|value| value.as_str()) == Some(name)
+            })?;
+            let text = |key: &str| {
+                entry
+                    .get(key)
+                    .and_then(|value| value.as_str())
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            return Some(LifecycleTarget::Demo(DemoLifecycleFacts {
+                is_running: entry
+                    .get("running")
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(false),
+                is_template: entry
+                    .get("isTemplate")
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(false),
+                network_mode: text("networkMode"),
+                network_allowlist: text("networkAllowlist"),
+                env_type: text("type"),
+                workspace_path: text("workspacePath"),
+            }));
+        }
+        environment_by_name(&self.engine.environments, name)
+            .map(|environment| LifecycleTarget::Live(Box::new(environment.clone())))
+    }
+
+    /// Applies a demo-mode lifecycle mutation to `demo_environments`.
+    ///
+    /// Demo actions must not run Incus commands or touch the state dir, so they
+    /// mutate the QML-shaped demo data and let the caller resync with
+    /// `sync_demo_environments`.
+    pub(crate) fn mutate_demo_environment(
+        mut self: Pin<&mut Self>,
+        name: &str,
+        mutate: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>),
+    ) -> bool {
+        let mut rust = self.as_mut().rust_mut();
+        let Some(environment) = rust.demo_environments.iter_mut().find(|environment| {
+            environment.get("name").and_then(|value| value.as_str()) == Some(name)
+        }) else {
+            return false;
+        };
+        let Some(object) = environment.as_object_mut() else {
+            return false;
+        };
+        mutate(object);
+        true
+    }
+
+    /// Duplicates a demo environment entry so a demo-mode clone shows up.
+    pub(crate) fn clone_demo_environment(
+        mut self: Pin<&mut Self>,
+        source: &str,
+        new_name: &str,
+        start_after: bool,
+    ) -> bool {
+        let mut rust = self.as_mut().rust_mut();
+        let Some(mut entry) = rust
+            .demo_environments
+            .iter()
+            .find(|environment| {
+                environment.get("name").and_then(|value| value.as_str()) == Some(source)
+            })
+            .cloned()
+        else {
+            return false;
+        };
+        let Some(object) = entry.as_object_mut() else {
+            return false;
+        };
+        object.insert("name".into(), serde_json::json!(new_name));
+        object.insert("running".into(), serde_json::json!(start_after));
+        object.insert(
+            "status".into(),
+            serde_json::json!(if start_after { "RUNNING" } else { "STOPPED" }),
+        );
+        rust.demo_environments.push(entry);
+        true
     }
 
     pub fn set_selected_index(mut self: Pin<&mut Self>, index: i32) {

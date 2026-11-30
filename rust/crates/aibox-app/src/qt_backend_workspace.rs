@@ -56,20 +56,26 @@ impl qobject::Backend {
 
     pub fn enable_file_access(mut self: Pin<&mut Self>, name: &QString) -> QString {
         let name_s = name.to_string();
-        let env = if name_s.is_empty() {
-            None
-        } else {
-            environment_by_name(&self.engine.environments, &name_s)
-        };
-        let env_exists = env.is_some();
-        let is_template = env.as_ref().is_some_and(|e| e.is_template);
-        let is_running = env.as_ref().is_some_and(|e| e.running);
+        let target = self.lifecycle_target(&name_s);
+        let is_template = target.as_ref().is_some_and(|target| target.is_template());
+        let is_running = target.as_ref().is_some_and(|target| target.is_running());
 
-        if let Err(err) =
-            validate_enable_file_access(&name_s, *self.busy(), env_exists, is_template, is_running)
-        {
+        if let Err(err) = validate_enable_file_access(
+            &name_s,
+            *self.busy(),
+            target.is_some(),
+            is_template,
+            is_running,
+        ) {
             self.as_mut().set_error_message(&err);
             return QString::from(err.as_str());
+        }
+
+        if self.demo_mode {
+            // Demo mode has no host listener to spawn and must not write state.
+            self.as_mut()
+                .set_status_message(&format!("[Demo] Root file access enabled for '{name_s}'."));
+            return QString::default();
         }
 
         let state_dir = self.engine.paths.state_dir.clone();

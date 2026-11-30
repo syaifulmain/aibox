@@ -28,6 +28,7 @@ use aibox_core::util::paths::CONTAINER_WORKSPACE_PATH;
 use aibox_core::util::time::{now_compact_stamp, now_epoch_secs};
 
 use crate::qt_backend::{find_executable, qobject};
+use crate::qt_backend_runtime::LifecycleTarget;
 use crate::qt_backend_task::NoopResolver;
 
 impl qobject::Backend {
@@ -137,23 +138,23 @@ impl qobject::Backend {
     ) {
         let is_busy = *self.busy();
         let source_name_text = source_name.to_string();
-        let source_environment = environment_by_name(&self.engine.environments, &source_name_text);
-        let does_source_exist = source_environment.is_some();
-        let source_network_mode = source_environment
+        let source_target = self.lifecycle_target(&source_name_text);
+        let does_source_exist = source_target.is_some();
+        let source_network_mode = source_target
             .as_ref()
-            .map(|environment| environment.network_mode.clone())
+            .map(|target| target.network_mode().to_string())
             .unwrap_or_default();
-        let source_network_allowlist = source_environment
+        let source_network_allowlist = source_target
             .as_ref()
-            .map(|environment| environment.network_allowlist.clone())
+            .map(|target| target.network_allowlist().to_string())
             .unwrap_or_default();
-        let source_environment_type = source_environment
+        let source_environment_type = source_target
             .as_ref()
-            .map(|environment| environment.env_type.clone())
+            .map(|target| target.env_type().to_string())
             .unwrap_or_default();
-        let source_workspace_path = source_environment
+        let source_workspace_path = source_target
             .as_ref()
-            .map(|environment| environment.workspace_path.clone())
+            .map(|target| target.workspace_path().to_string())
             .unwrap_or_default();
         let existing_names = self.existing_environment_names();
         let raw_new_name = new_name.to_string();
@@ -202,6 +203,20 @@ impl qobject::Backend {
                     return;
                 }
             };
+
+            if self.demo_mode {
+                self.as_mut().clone_demo_environment(
+                    &source_name_text,
+                    &plan.new_name,
+                    start_after,
+                );
+                self.as_mut().sync_demo_environments();
+                self.as_mut().set_status_message(&format!(
+                    "[Demo] Cloned '{}' to '{}'.",
+                    source_name_text, plan.new_name
+                ));
+                return;
+            }
 
             self.as_mut()
                 .run_shell_task(&plan.title, &plan.script, &plan.new_name, &plan.new_name);
@@ -274,16 +289,35 @@ impl qobject::Backend {
         if environment_name.is_empty() || *self.busy() {
             return;
         }
-        let Some(environment) = environment_by_name(&self.engine.environments, &environment_name)
-        else {
+        let Some(target) = self.lifecycle_target(&environment_name) else {
             return;
         };
-        if environment.is_template {
+        if target.is_template() {
             self.as_mut().set_error_message(
                 "Cannot start or stop a template. Clone it to a new environment first.",
             );
             return;
         }
+        if self.demo_mode {
+            let now_running = !target.is_running();
+            self.as_mut()
+                .mutate_demo_environment(&environment_name, |environment| {
+                    environment.insert("running".into(), serde_json::json!(now_running));
+                    environment.insert(
+                        "status".into(),
+                        serde_json::json!(if now_running { "RUNNING" } else { "STOPPED" }),
+                    );
+                });
+            self.as_mut().sync_demo_environments();
+            self.as_mut().set_status_message(&format!(
+                "[Demo] {} environment '{environment_name}'.",
+                if now_running { "Started" } else { "Stopped" }
+            ));
+            return;
+        }
+        let LifecycleTarget::Live(environment) = target else {
+            return;
+        };
 
         let auto_snapshot_snippet = if environment.running {
             String::new()

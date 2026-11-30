@@ -681,14 +681,46 @@ fn test_provision_toggle_clone_and_resources_edges() {
         let demo = BackendHandle::new();
         demo.configure(&demo_fixture.project, true);
         let calls_before = incus_call_count(&demo_fixture);
-        let status = demo.string_property("statusMessage");
+
+        // Demo lifecycle actions read the demo data instead of the empty engine
+        // list, so they report a result without spawning an Incus task.
         demo.invoke("toggleStartStop", json!(["flutter-pos"]));
         assert!(!demo.busy());
-        assert_eq!(demo.string_property("statusMessage"), status);
         assert!(error_message(&demo).is_empty());
+        assert_eq!(
+            demo.string_property("statusMessage"),
+            "[Demo] Stopped environment 'flutter-pos'."
+        );
+        assert_eq!(
+            demo_environment_field(&demo, "flutter-pos", "running"),
+            json!(false)
+        );
+        assert_eq!(
+            demo_environment_field(&demo, "flutter-pos", "status"),
+            json!("STOPPED")
+        );
+
+        demo.invoke("toggleStartStop", json!(["flutter-pos"]));
+        assert_eq!(
+            demo.string_property("statusMessage"),
+            "[Demo] Started environment 'flutter-pos'."
+        );
+        assert_eq!(
+            demo_environment_field(&demo, "flutter-pos", "running"),
+            json!(true)
+        );
 
         demo.invoke("cloneEnvironment", json!(["flutter-pos", "demo-clone"]));
-        assert!(error_message(&demo).contains("Source environment 'flutter-pos' was not found."));
+        assert!(error_message(&demo).is_empty());
+        assert_eq!(
+            demo.string_property("statusMessage"),
+            "[Demo] Cloned 'flutter-pos' to 'demo-clone'."
+        );
+        assert_eq!(
+            demo_environment_field(&demo, "demo-clone", "name"),
+            json!("demo-clone")
+        );
+
         demo.clear_error();
         demo.invoke("downloadOsImage", json!(["ubuntu-24.04"]));
         demo.invoke("removeOsImage", json!(["ubuntu-24.04"]));
@@ -704,6 +736,20 @@ fn test_provision_toggle_clone_and_resources_edges() {
             .string_property("statusMessage")
             .contains("Copied command:"));
     });
+}
+
+/// Reads one field of a demo environment from the QML-facing environment list.
+fn demo_environment_field(backend: &BackendHandle, name: &str, key: &str) -> Value {
+    backend
+        .property("environments")
+        .as_array()
+        .and_then(|environments| {
+            environments
+                .iter()
+                .find(|environment| environment.get("name").and_then(Value::as_str) == Some(name))
+        })
+        .map(|environment| environment.get(key).cloned().unwrap_or(Value::Null))
+        .unwrap_or_else(|| panic!("demo environment '{name}' is missing"))
 }
 
 // ---------------------------------------------------------------------------
@@ -919,13 +965,27 @@ fn test_workspace_file_access_guards_and_demo() {
         let demo = BackendHandle::new();
         demo.configure(&demo_fixture.project, true);
         let calls_before = incus_call_count(&demo_fixture);
-        assert_error_contains(
-            &demo.invoke("enableFileAccess", json!(["flutter-pos"])),
-            "Environment 'flutter-pos' was not found.",
+        let demo_state_dir = demo_fixture.state.to_string_lossy().to_string();
+        let state_path = PathBuf::from(file_access_state_path(&demo_state_dir, "flutter-pos"));
+        assert_eq!(
+            demo.invoke("enableFileAccess", json!(["flutter-pos"]))
+                .as_str()
+                .unwrap_or_default(),
+            ""
         );
+        assert!(error_message(&demo).is_empty());
+        assert_eq!(
+            demo.string_property("statusMessage"),
+            "[Demo] Root file access enabled for 'flutter-pos'."
+        );
+        assert!(!state_path.exists(), "demo mode wrote a file access state");
         demo.invoke("disableFileAccess", json!(["flutter-pos"]));
+        assert_eq!(
+            demo.string_property("statusMessage"),
+            "Root file access disabled for 'flutter-pos'."
+        );
+        assert!(!state_path.exists(), "demo mode wrote a file access state");
         assert_eq!(incus_call_count(&demo_fixture), calls_before);
-        assert!(error_message(&demo).contains("was not found"));
     });
 }
 
