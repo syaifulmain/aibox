@@ -1113,6 +1113,69 @@ mod tests {
     }
 
     #[test]
+    fn cancellation_with_reused_pid_keeps_the_live_process_and_clears_task_files() {
+        use std::process::{Command, Stdio};
+
+        let dir = temp_dir("cancel-pid-reuse");
+        let mut sleeper = Command::new("/bin/sleep")
+            .arg("30")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn sleep");
+        let pid = i64::from(sleeper.id());
+        let actual_start = read_process_start_time(pid).expect("start time");
+        // A live PID whose start time differs is a reused PID, not our task.
+        crate::task::files::write_task_lock(&dir, pid, Some(actual_start.wrapping_add(999)))
+            .expect("write mismatched lock");
+        crate::task::files::write_task_meta(
+            &dir,
+            &crate::task::files::TaskMeta {
+                description: "Creating 'dev'".to_string(),
+                env_name: "dev".to_string(),
+                target_env_name: "dev".to_string(),
+                downloading_os_id: None,
+                started_at: Local::now().format("%Y-%m-%dT%H:%M:%S").to_string(),
+                reason: None,
+            },
+        )
+        .expect("write meta");
+        fs::write(dir.join("task.sh"), b"incus launch dev\n").expect("write task script");
+        fs::write(task_log_path(&dir), b"@@STAGE:60:Working\n").expect("write log");
+
+        let history_json = cancel_running_task(&dir, "fallback stage", "fallback-env", &[], 5);
+
+        // The reused PID must survive: cancel may not signal a process it cannot
+        // prove belongs to the task. Poll with a deadline instead of sleeping.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(400);
+        while std::time::Instant::now() < deadline {
+            assert_eq!(
+                sleeper.try_wait().expect("try_wait sleep"),
+                None,
+                "cancel signalled a reused PID"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+
+        let history: serde_json::Value = serde_json::from_str(&history_json).expect("history JSON");
+        assert_eq!(history[0]["status"], "cancelled");
+        assert_eq!(history[0]["exitCode"], 130);
+        assert_eq!(history[0]["description"], "Creating 'dev'");
+        assert_eq!(history[0]["envName"], "dev");
+        let result = crate::task::files::read_task_result(&dir).expect("result.json");
+        assert_eq!(result.status, "cancelled");
+        assert_eq!(result.exit_code, 130);
+        assert!(!dir.join("task.pid").exists(), "lock survived cancel");
+        assert!(!dir.join("task.meta").exists(), "meta survived cancel");
+        assert!(!dir.join("task.sh").exists(), "script survived cancel");
+        assert!(dir.join("task.log").exists(), "log stays for history");
+
+        let _ = sleeper.kill();
+        let _ = sleeper.wait();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn cancellation_without_a_live_lock_records_a_cancelled_result() {
         let dir = temp_dir("cancel");
         let log = task_log_path(&dir);

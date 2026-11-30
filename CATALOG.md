@@ -88,6 +88,12 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### Panic-Safe Custom Test Harnesses (session 52)
+
+- **A failing scenario no longer reports `SIGSEGV`**: the `harness = false` binaries `backend_task_edges` and `backend_ops_edges` ran scenarios directly from `main`, so a panic unwound past `aibox_test_shutdown_gui_app` and the process died in Qt teardown after printing the assertion. `support::run_scenarios` now wraps every scenario in `catch_unwind`, keeps running the remaining scenarios, prints `test result: FAILED` with the failed names, always runs the shutdown, and `main` returns `ExitCode::from(1)` so nextest still sees one test per binary. The default panic hook stays active, so the assertion location is still printed.
+- **Reused-PID cancellation has regression proof**: `task::progress` now covers `cancel_running_task` with a live PID whose recorded start time differs. The test asserts the process is not signalled (deadline-bounded `try_wait`, no fixed sleep), `result.json`/history record `cancelled` + `130`, and that `task.pid`, `task.meta`, and `task.sh` are cleared while `task.log` stays.
+- **Verification**: `./bin/check -p aibox-app --test backend_task_edges` and `./bin/check -p aibox-core --lib task::progress` passed (debug inner loop and final linted release). A temporary probe panic in the ops harness produced `FAIL` plus the remaining scenarios and a non-zero exit instead of `SIGSEGV`; the probe was reverted. No `result.json`, history, or lock contract changed, and the full suite was not run.
+
 ### Demo Mode Lifecycle Isolation (session 50)
 
 - **Demo lifecycle actions now read the demo data**: `Backend::lifecycle_target` is the single place that picks the active environment source (`demo_environments` in demo mode, `engine.environments` otherwise), so `toggleStartStop`, `cloneEnvironment`, and `enableFileAccess` no longer report "not found" for the demo environments.
