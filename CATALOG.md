@@ -87,6 +87,20 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### Backend Workspace, Provision, Refresh and Backup Coverage (session 39)
+
+- **New `backend_ops_edges` binary (7 tests)**: offscreen `Backend` scenarios grouped by area:
+  - **Backup**: demo export/wipe plus import validation, deletion, and open-orphan edges.
+  - **Provision**: toggle/clone lifecycle, resource and OS-image guards.
+  - **Refresh**: snapshot-size worker and recorded-sessions/stale handling.
+  - **Workspace**: file-access guards and demo mode, paste/mount edges, and diff/restore guards.
+- **Test approach**: the binary reuses the shared project-mode `Fixture` with fake Incus, stubbed desktop helpers, and a private temp-dir project/secrets store. Rewritten fixture lists and scoped environment variables cover VM, snapshot, and demo paths without live Incus, network, btrfs, or desktop helpers; detached tasks are always awaited.
+- **Refresh population**: the new scenarios exercise the snapshot-size worker populating workspace sizes alongside the recorded-session and stale-report paths.
+- **Measured coverage**: one `./bin/coverage -p aibox-app --lcov /tmp/opencode/session39-app-lcov-final.info` run measured **85.93%** (7059 LF / 6066 LH, 993 missed), up from 84.79% (+1.14 points); `--check` passed and suggested 85.93. Missed lines before -> after: `qt_backend_workspace.rs` 178 -> 168 (674 LF / 506 LH), `qt_backend_refresh.rs` 159 -> 70 (933 LF / 863 LH), `qt_backend_provision.rs` 125 -> 114 (482 LF / 368 LH), `qt_backend_backup.rs` 75 -> 71 (543 LF / 472 LH).
+- **Ratchet**: `rust/coverage-app-baseline.txt` moved 84.79 -> 85.93 because the gain is at least 0.5 points; the core baseline stays 95.15. No production code, dependencies, golden fixtures, QML, i18n, or public formats changed; README needs no update.
+- **Verification**: targeted format check, app clippy, one combined backend/translator test command, and the `privacy_lint` and `file_size_lint` tests, all passing. The full suite, `./bin/test`, `./bin/install`, additional coverage runs, mutation, fuzz, real-host, and visual/QML matrix were not run.
+- **Batch 4 (sessions 34-39) is complete** with final gates core 95.15 and app 85.93.
+
 ### Backend Task Lifecycle, Watchdog and Idle Coverage (session 38)
 
 - **New `backend_task_edges` binary (12 tests)**: `Backend` scenarios for finished-task attach (success/failure, seeded and empty history), malformed and stale task state, an active CLI task-lock conflict, idle and repeated cancellation, deterministic task-launch failure reset, enter guards, enter allowlist with session-recording wrap, global-secret push success/failure, watchdog disk warning/critical notifications, watchdog auto-stop with disabled/demo silence, idle auto-stop tracking and early returns, and idle auto-stop blocked by port forwards or active exec.

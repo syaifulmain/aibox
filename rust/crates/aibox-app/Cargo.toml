@@ -39,6 +39,11 @@ path = "tests/backend_task_edges.rs"
 harness = false
 
 [[test]]
+name = "backend_ops_edges"
+path = "tests/backend_ops_edges.rs"
+harness = false
+
+[[test]]
 name = "translator"
 path = "tests/translator.rs"
 harness = false
