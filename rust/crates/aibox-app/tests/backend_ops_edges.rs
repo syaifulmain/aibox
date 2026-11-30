@@ -10,6 +10,8 @@ mod backup_edges;
 #[path = "support/backend_harness.rs"]
 mod harness;
 mod support;
+#[path = "support/backend_workspace_provision_edges.rs"]
+mod workspace_provision_edges;
 
 use std::env;
 use std::ffi::OsString;
@@ -1171,6 +1173,22 @@ fn main() {
         (
             "workspace_diff_and_restore_guards",
             test_workspace_diff_and_restore_guards,
+        ),
+        (
+            "workspace_file_access_enable_failure",
+            workspace_provision_edges::test_workspace_file_access_enable_failure,
+        ),
+        (
+            "workspace_diff_error_and_stale_generation",
+            workspace_provision_edges::test_workspace_diff_error_and_stale_generation,
+        ),
+        (
+            "provision_validation_and_resource_bounds",
+            workspace_provision_edges::test_provision_validation_and_resource_bounds,
+        ),
+        (
+            "demo_mode_workspace_and_provision_isolation",
+            workspace_provision_edges::test_demo_mode_workspace_and_provision_isolation,
         ),
     ];
 
