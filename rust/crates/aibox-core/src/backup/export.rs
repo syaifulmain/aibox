@@ -158,6 +158,10 @@ fn is_archive_destination_free(archive: &Path) -> bool {
     !archive.exists() && !manifest_path_for(&archive.to_string_lossy()).exists()
 }
 
+/// Upper bound on suffix probing, so a directory that keeps answering `exists`
+/// cannot spin this helper forever. The last candidate is returned as-is.
+const MAX_ARCHIVE_NAME_SUFFIX: u64 = 1000;
+
 /// Picks free destinations for a `<stem>.<extension>` export inside `dir`.
 ///
 /// Two exports of the same environment inside one second share a stem, so the
@@ -181,8 +185,9 @@ pub fn prepare_unique_archive_paths(
         let backup = dir.join(format!("{stem}{tag}.{extension}"));
         let workspace =
             include_workspace.then(|| dir.join(format!("{stem}{tag}-workspace.{extension}")));
-        if is_archive_destination_free(&backup)
-            && workspace.as_deref().is_none_or(is_archive_destination_free)
+        if (is_archive_destination_free(&backup)
+            && workspace.as_deref().is_none_or(is_archive_destination_free))
+            || suffix >= MAX_ARCHIVE_NAME_SUFFIX
         {
             return ArchiveExportPaths {
                 backup_file: backup.to_string_lossy().into_owned(),

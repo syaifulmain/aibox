@@ -6,7 +6,7 @@ MANIFEST="$ROOT/rust/Cargo.toml"
 
 usage() {
     cat >&2 <<'EOF'
-Usage: ./bin/check -p PACKAGE (--lib | --test NAME) [FILTER] [--no-lint]
+Usage: ./bin/check -p PACKAGE (--lib | --test NAME) [FILTER] [--no-lint] [--debug]
 
 Run one test target instead of the full suite. nextest is used when installed;
 otherwise the command falls back to cargo test.
@@ -16,6 +16,8 @@ otherwise the command falls back to cargo test.
   --test NAME      run one integration test target
   FILTER           optional test-name substring
   --no-lint        skip fmt and clippy for a quick edit/test loop
+  --debug          build without optimisations (fast inner loop; use release
+                   for the final run and for timing-sensitive tests)
   -h, --help       show this help
 
 Examples:
@@ -30,6 +32,7 @@ TARGET_KIND=""
 TARGET_NAME=""
 FILTER=""
 RUN_LINT=1
+PROFILE_FLAG="--release"
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -60,6 +63,10 @@ while [ "$#" -gt 0 ]; do
             ;;
         --no-lint)
             RUN_LINT=0
+            shift
+            ;;
+        --debug)
+            PROFILE_FLAG=""
             shift
             ;;
         -h | --help)
@@ -120,7 +127,7 @@ if [ "$RUN_LINT" -eq 1 ]; then
     "$CARGO" clippy -p "$PACKAGE" --all-targets --locked --manifest-path "$MANIFEST" -- -D warnings
 fi
 
-set -- "$CARGO" test -p "$PACKAGE" --release --locked --manifest-path "$MANIFEST"
+set -- "$CARGO" test -p "$PACKAGE" $PROFILE_FLAG --locked --manifest-path "$MANIFEST"
 if [ "$TARGET_KIND" = "--lib" ]; then
     set -- "$@" --lib
 else
@@ -129,7 +136,7 @@ fi
 
 if "$CARGO" nextest --version >/dev/null 2>&1; then
     RUNNER="nextest"
-    set -- "$CARGO" nextest run -p "$PACKAGE" --release --locked --manifest-path "$MANIFEST"
+    set -- "$CARGO" nextest run -p "$PACKAGE" $PROFILE_FLAG --locked --manifest-path "$MANIFEST"
     if [ "$TARGET_KIND" = "--lib" ]; then
         set -- "$@" --lib
     else
@@ -143,7 +150,12 @@ if [ -n "$FILTER" ]; then
     set -- "$@" -- "$FILTER"
 fi
 
-printf 'Running %s (%s' "$PACKAGE" "$RUNNER"
+if [ -n "$PROFILE_FLAG" ]; then
+    PROFILE_NAME="release"
+else
+    PROFILE_NAME="debug"
+fi
+printf 'Running %s (%s, %s' "$PACKAGE" "$RUNNER" "$PROFILE_NAME"
 if [ "$TARGET_KIND" = "--lib" ]; then
     printf ', lib'
 else
