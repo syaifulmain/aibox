@@ -17,8 +17,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use aibox_core::secrets::{
     build_secret_env_file_content, environment_secrets_dir_path, environment_secrets_store_path,
-    is_safe_environment_file_name, load_secrets_store, save_secrets_store, SecretsError,
-    SecretsState,
+    is_safe_environment_file_name, load_secret_name_list, load_secrets_store, save_secrets_store,
+    SecretsError, SecretsState,
 };
 
 /// Deterministic-yet-unique canary so a leak can never be confused with data.
@@ -60,6 +60,21 @@ fn write_fixture(path: &Path, bytes: &[u8]) {
     }
     fs::write(path, bytes).expect("write fixture");
     fs::set_permissions(path, fs::Permissions::from_mode(0o600)).expect("chmod fixture");
+}
+
+/// The loader checks the mode bit explicitly, so loosening a fixture works
+/// even when the suite runs as root.
+fn make_loose_store(path: &Path, pairs: &[(String, String)], hidden: &[String]) {
+    save_secrets_store(&path_str(path), pairs, &[], hidden).expect("seed loose store");
+    fs::set_permissions(path, fs::Permissions::from_mode(0o644)).expect("loosen fixture mode");
+    assert_eq!(mode_of(path), 0o644);
+}
+
+/// Seeds a per-environment store whose disabled list must survive repair.
+fn make_loose_environment_store(path: &Path, pairs: &[(String, String)], disabled: &[String]) {
+    save_secrets_store(&path_str(path), pairs, disabled, &[]).expect("seed loose env store");
+    fs::set_permissions(path, fs::Permissions::from_mode(0o644)).expect("loosen fixture mode");
+    assert_eq!(mode_of(path), 0o644);
 }
 
 fn temp_entries(dir: &Path) -> Vec<PathBuf> {
@@ -731,6 +746,301 @@ fn environment_secret_deletions_are_scoped_and_idempotent() {
         load_secrets_store(&store_str).expect("reload global"),
         Vec::new()
     );
+}
+
+#[test]
+fn loose_global_store_delete_repairs_mode() {
+    let dir = common::TempDir::new("secrets-loose-delete");
+    let store = store_path(dir.path());
+    let store_str = path_str(&store);
+    let target_canary = test_canary();
+    let kept_canary = test_canary();
+    make_loose_store(
+        &store,
+        &[
+            ("DELETE_KEY".to_string(), target_canary.clone()),
+            ("KEEP_KEY".to_string(), kept_canary.clone()),
+        ],
+        &["KEEP_KEY".to_string()],
+    );
+
+    let mut state = SecretsState::new(store_str.clone());
+    state.reload_secrets(false);
+    assert!(
+        !state.secrets_error.is_empty(),
+        "loose mode must be refused"
+    );
+    state
+        .delete_secret("DELETE_KEY", false)
+        .expect("delete from loose store");
+
+    assert_eq!(mode_of(&store), 0o600);
+    assert!(state.secrets_error.is_empty());
+    assert!(!state.secrets_error.contains(&target_canary));
+    let pairs = load_secrets_store(&store_str).expect("store readable after repair");
+    assert!(!pairs.iter().any(|(name, _)| name == "DELETE_KEY"));
+    assert!(pairs
+        .iter()
+        .any(|(name, value)| name == "KEEP_KEY" && value == &kept_canary));
+    assert!(
+        load_secret_name_list(&store_str, "hiddenInInstances").contains(&"KEEP_KEY".to_string()),
+        "repair must preserve existing visibility bindings"
+    );
+    assert!(!state.secrets.iter().any(|(name, _)| name == "DELETE_KEY"));
+    assert_tree_has_no_needle(dir.path(), &target_canary);
+}
+
+#[test]
+fn loose_global_store_visibility_repairs_mode() {
+    let dir = common::TempDir::new("secrets-loose-visibility");
+    let store = store_path(dir.path());
+    let store_str = path_str(&store);
+    let canary = test_canary();
+    make_loose_store(&store, &[("VISIBLE_KEY".to_string(), canary.clone())], &[]);
+
+    let mut state = SecretsState::new(store_str.clone());
+    state.reload_secrets(false);
+    state
+        .set_global_secret_environment_visible("VISIBLE_KEY", false, false)
+        .expect("hide secret in loose store");
+    assert_eq!(mode_of(&store), 0o600);
+    assert_eq!(
+        load_secret_name_list(&store_str, "hiddenInInstances"),
+        vec!["VISIBLE_KEY".to_string()]
+    );
+
+    state
+        .set_global_secret_environment_visible("VISIBLE_KEY", false, false)
+        .expect("hiding twice must stay idempotent");
+    assert_eq!(
+        load_secret_name_list(&store_str, "hiddenInInstances"),
+        vec!["VISIBLE_KEY".to_string()]
+    );
+
+    let pairs = load_secrets_store(&store_str).expect("store readable after repair");
+    assert!(pairs
+        .iter()
+        .any(|(name, value)| name == "VISIBLE_KEY" && value == &canary));
+
+    state
+        .set_global_secret_environment_visible("VISIBLE_KEY", true, false)
+        .expect("show secret");
+    assert_eq!(mode_of(&store), 0o600);
+    assert!(load_secret_name_list(&store_str, "hiddenInInstances").is_empty());
+    assert!(!state.secrets_error.contains(&canary));
+}
+
+#[test]
+fn loose_environment_store_write_paths_repair_mode() {
+    let dir = common::TempDir::new("secrets-loose-environment");
+    let store = store_path(dir.path());
+    let store_str = path_str(&store);
+    save_secrets_store(&store_str, &[], &[], &[]).expect("seed global store");
+    let env_store = PathBuf::from(environment_secrets_store_path(&store_str, "alpha"));
+    let env_str = path_str(&env_store);
+    let add_canary = test_canary();
+    let keep_canary = test_canary();
+    let survivor_canary = test_canary();
+    make_loose_environment_store(
+        &env_store,
+        &[
+            ("KEEP_KEY".to_string(), keep_canary.clone()),
+            ("SURVIVOR_KEY".to_string(), survivor_canary.clone()),
+        ],
+        &["SURVIVOR_KEY".to_string()],
+    );
+
+    let mut state = SecretsState::new(store_str.clone());
+    state.reload_secrets(false);
+    state.reload_environment_secrets("alpha", &[], false);
+
+    state
+        .save_environment_secret("alpha", "ADD_KEY", &add_canary, &[], false)
+        .expect("add to loose environment store");
+    assert_eq!(mode_of(&env_store), 0o600);
+    state
+        .delete_environment_secret("alpha", "KEEP_KEY", &[], false)
+        .expect("delete from loose environment store");
+    assert_eq!(mode_of(&env_store), 0o600);
+    state
+        .set_environment_local_secret_enabled("alpha", "ADD_KEY", false, &[], false)
+        .expect("disable secret in loose environment store");
+    assert_eq!(mode_of(&env_store), 0o600);
+
+    let pairs = load_secrets_store(&env_str).expect("environment store readable after repair");
+    assert!(pairs
+        .iter()
+        .any(|(name, value)| name == "ADD_KEY" && value == &add_canary));
+    assert!(!pairs.iter().any(|(name, _)| name == "KEEP_KEY"));
+    let disabled = load_secret_name_list(&env_str, "disabled");
+    assert!(disabled.contains(&"SURVIVOR_KEY".to_string()));
+    assert!(disabled.contains(&"ADD_KEY".to_string()));
+    assert!(!state.environment_secrets_error.contains(&add_canary));
+}
+
+#[test]
+fn corrupt_loose_store_is_not_partially_rewritten() {
+    let dir = common::TempDir::new("secrets-loose-corrupt");
+    let store = store_path(dir.path());
+    let store_str = path_str(&store);
+    let canary = test_canary();
+    let corrupt = b"{\"secrets\":[{\"name\":\"TARGET_KEY\"";
+    if let Some(parent) = store.parent() {
+        fs::create_dir_all(parent).expect("create fixture parent");
+    }
+    fs::write(&store, corrupt).expect("write corrupt fixture");
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o644)).expect("loosen fixture mode");
+    let original = fs::read(&store).expect("read corrupt fixture");
+
+    let mut state = SecretsState::new(store_str.clone());
+    let err = state
+        .save_secret("NEW_KEY", &canary, false)
+        .expect_err("corrupt store must return a parse error");
+    assert!(matches!(err, SecretsError::Parse { .. }), "{err}");
+    assert!(!err.to_string().contains(&canary));
+    assert_eq!(fs::read(&store).expect("reread fixture"), original);
+    assert_eq!(mode_of(&store), 0o644);
+
+    let err = state
+        .delete_secret("TARGET_KEY", false)
+        .expect_err("delete must surface the parse error");
+    assert!(matches!(err, SecretsError::Parse { .. }), "{err}");
+    assert!(!err.to_string().contains(&canary));
+    assert_eq!(fs::read(&store).expect("reread fixture"), original);
+    assert_eq!(mode_of(&store), 0o644);
+
+    let err = state
+        .set_global_secret_environment_visible("TARGET_KEY", false, false)
+        .expect_err("visibility toggle must surface the parse error");
+    assert!(matches!(err, SecretsError::Parse { .. }), "{err}");
+    assert!(!err.to_string().contains(&canary));
+    assert_eq!(fs::read(&store).expect("reread fixture"), original);
+    assert_eq!(mode_of(&store), 0o644);
+    assert_tree_has_no_needle(dir.path(), &canary);
+}
+
+#[test]
+fn environment_file_export_hides_secrets() {
+    let dir = common::TempDir::new("secrets-env-export");
+    let store = store_path(dir.path());
+    let store_str = path_str(&store);
+    let visible_canary = test_canary();
+    let hidden_canary = test_canary();
+    let local_canary = test_canary();
+    save_secrets_store(
+        &store_str,
+        &[
+            ("VISIBLE_KEY".to_string(), visible_canary.clone()),
+            ("HIDDEN_KEY".to_string(), hidden_canary.clone()),
+        ],
+        &[],
+        &["HIDDEN_KEY".to_string()],
+    )
+    .expect("seed global store");
+    let env_store = PathBuf::from(environment_secrets_store_path(&store_str, "alpha"));
+    save_secrets_store(
+        &path_str(&env_store),
+        &[("LOCAL_KEY".to_string(), local_canary.clone())],
+        &[],
+        &[],
+    )
+    .expect("seed environment store");
+
+    let mut state = SecretsState::new(store_str.clone());
+    state.reload_secrets(false);
+    let resolved = state
+        .resolve_environment_secrets(
+            "alpha",
+            &["VISIBLE_KEY".to_string(), "HIDDEN_KEY".to_string()],
+            false,
+        )
+        .expect("resolve secrets for export");
+    let content = build_secret_env_file_content(&resolved);
+    let export_path = dir.path().join("exported.env");
+    fs::write(&export_path, &content).expect("write exported env file");
+    fs::set_permissions(&export_path, fs::Permissions::from_mode(0o600))
+        .expect("chmod exported env file");
+    let written = fs::read_to_string(&export_path).expect("read exported env file");
+
+    assert!(written.contains(&format!("VISIBLE_KEY='{visible_canary}'\n")));
+    assert!(written.contains(&format!("LOCAL_KEY='{local_canary}'\n")));
+    assert!(!written.contains(&hidden_canary));
+    assert!(!path_str(&export_path).contains(&hidden_canary));
+    assert!(!written.contains("HIDDEN_KEY="));
+    assert!(!state.secrets_error.contains(&hidden_canary));
+    assert!(!state.environment_secrets_error.contains(&hidden_canary));
+}
+
+#[test]
+fn concurrent_writer_survives_permission_recovery() {
+    let dir = common::TempDir::new("secrets-loose-concurrent");
+    let store = store_path(dir.path());
+    let store_str = path_str(&store);
+    let base_canary = test_canary();
+    let parent_canary = test_canary();
+    let alpha_canary = test_canary();
+    let beta_canary = test_canary();
+    make_loose_store(
+        &store,
+        &[("BASE_KEY".to_string(), base_canary.clone())],
+        &[],
+    );
+
+    let go = dir.path().join("go");
+    let alpha = spawn_helper(
+        "secrets_writer_helper",
+        &[
+            ("AIBOX_TEST_SECRETS_STORE", store_str.clone()),
+            ("AIBOX_TEST_SECRET_PREFIX", "ALPHA_KEY_".to_string()),
+            ("AIBOX_TEST_SECRET_COUNT", "8".to_string()),
+            ("AIBOX_TEST_SECRET_VALUE", alpha_canary.clone()),
+            ("AIBOX_TEST_SECRET_GO", path_str(&go)),
+        ],
+    );
+    let beta = spawn_helper(
+        "secrets_writer_helper",
+        &[
+            ("AIBOX_TEST_SECRETS_STORE", store_str.clone()),
+            ("AIBOX_TEST_SECRET_PREFIX", "BETA_KEY_".to_string()),
+            ("AIBOX_TEST_SECRET_COUNT", "8".to_string()),
+            ("AIBOX_TEST_SECRET_VALUE", beta_canary.clone()),
+            ("AIBOX_TEST_SECRET_GO", path_str(&go)),
+        ],
+    );
+
+    fs::write(&go, b"go").expect("release both writers");
+    assert_success(alpha, "alpha writer");
+    assert_success(beta, "beta writer");
+
+    let pairs = load_secrets_store(&store_str).expect("store readable after both writers");
+    assert_eq!(pairs.len(), 17, "both writers must keep every update");
+    assert!(pairs
+        .iter()
+        .any(|(name, value)| name == "BASE_KEY" && value == &base_canary));
+    for index in 0..8 {
+        let alpha_name = format!("ALPHA_KEY_{index}");
+        let beta_name = format!("BETA_KEY_{index}");
+        assert!(pairs.iter().any(
+            |(name, value)| name == &alpha_name && value == &format!("{alpha_canary}-{index}")
+        ));
+        assert!(pairs
+            .iter()
+            .any(|(name, value)| name == &beta_name && value == &format!("{beta_canary}-{index}")));
+    }
+    assert_eq!(mode_of(&store), 0o600);
+    assert!(temp_entries(store.parent().expect("store parent")).is_empty());
+
+    // A fresh writer can acquire the lock immediately after the children exit.
+    let mut state = SecretsState::new(store_str.clone());
+    state.reload_secrets(false);
+    state
+        .save_secret("PARENT_KEY", &parent_canary, false)
+        .expect("parent writer must acquire the released lock");
+    assert_eq!(mode_of(&store), 0o600);
+    assert!(load_secrets_store(&store_str)
+        .expect("store after parent write")
+        .iter()
+        .any(|(name, value)| name == "PARENT_KEY" && value == &parent_canary));
 }
 
 /// Seeded xorshift keeps the round-trip property deterministic in the release

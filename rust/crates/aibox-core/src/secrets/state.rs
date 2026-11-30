@@ -304,13 +304,7 @@ impl SecretsState {
         // process cannot lose this update.
         let _store_lock = SecretsStoreLock::acquire(&self.secrets_path)?;
 
-        let document = match load_secrets_document(&self.secrets_path) {
-            Ok(document) => document,
-            Err(SecretsError::InsecurePermissions { .. }) => {
-                load_secrets_document_for_permission_fix(&self.secrets_path)?
-            }
-            Err(err) => return Err(err),
-        };
+        let document = load_secrets_store_for_write(&self.secrets_path)?;
         let mut next = document.pairs;
         upsert_pair(&mut next, clean_name, value);
 
@@ -347,7 +341,7 @@ impl SecretsState {
 
         let _store_lock = SecretsStoreLock::acquire(&self.secrets_path)?;
 
-        let mut document = load_secrets_document(&self.secrets_path)?;
+        let mut document = load_secrets_store_for_write(&self.secrets_path)?;
         let mut next = Vec::with_capacity(document.pairs.len());
         for (existing_name, mut existing_value) in document.pairs {
             if existing_name == clean_name {
@@ -411,7 +405,7 @@ impl SecretsState {
 
         let _store_lock = SecretsStoreLock::acquire(&self.secrets_path)?;
 
-        let document = load_secrets_document(&self.secrets_path)?;
+        let document = load_secrets_store_for_write(&self.secrets_path)?;
         let pairs = document.pairs;
         if !pairs
             .iter()
@@ -507,7 +501,7 @@ impl SecretsState {
 
         let _store_lock = SecretsStoreLock::acquire(&store_path)?;
 
-        let doc = load_environment_store_for_write(&store_path)?;
+        let doc = load_secrets_store_for_write(&store_path)?;
         let mut next = doc.pairs;
         let disabled = doc.disabled;
         upsert_pair(&mut next, clean_name, value);
@@ -582,7 +576,7 @@ impl SecretsState {
 
         let _store_lock = SecretsStoreLock::acquire(&store_path)?;
 
-        let doc = load_environment_store_for_write(&store_path)?;
+        let doc = load_secrets_store_for_write(&store_path)?;
         let current = doc.pairs;
         let mut disabled = doc.disabled;
         let mut found = false;
@@ -649,7 +643,7 @@ impl SecretsState {
 
         let _store_lock = SecretsStoreLock::acquire(&store_path)?;
 
-        let doc = load_environment_store_for_write(&store_path)?;
+        let doc = load_secrets_store_for_write(&store_path)?;
         let pairs = doc.pairs;
         if !pairs.iter().any(|(n, _)| n == clean_name) {
             return Err(SecretsError::SecretNotFound {
@@ -717,18 +711,21 @@ impl SecretsState {
     }
 }
 
-/// Per-environment stores recover from loose permissions like the global
-/// store does, but restore `0600` first so values are never read from a
-/// group/world-accessible file.
-fn load_environment_store_for_write(store_path: &str) -> Result<SecretsDocument, SecretsError> {
-    match load_secrets_document(store_path) {
-        Ok(document) => Ok(document),
+/// Every read-modify-write path recovers loose permissions the same way: parse
+/// the file first so corrupt input is never "repaired", then restore `0600`.
+/// The caller's `save_secrets_store` then rewrites the file atomically with `0600`.
+fn load_secrets_store_for_write(store_path: &str) -> Result<SecretsDocument, SecretsError> {
+    let (document, needs_repair) = match load_secrets_document(store_path) {
+        Ok(document) => (document, false),
         Err(SecretsError::InsecurePermissions { .. }) => {
-            repair_secrets_file_permissions(store_path)?;
-            load_secrets_document(store_path)
+            (load_secrets_document_for_permission_fix(store_path)?, true)
         }
-        Err(err) => Err(err),
+        Err(err) => return Err(err),
+    };
+    if needs_repair {
+        repair_secrets_file_permissions(store_path)?;
     }
+    Ok(document)
 }
 
 fn upsert_pair(list: &mut Vec<(String, String)>, name: &str, value: &str) {
