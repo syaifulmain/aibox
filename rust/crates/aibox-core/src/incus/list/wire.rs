@@ -488,4 +488,73 @@ mod tests {
         };
         assert!(!state.is_empty());
     }
+
+    #[test]
+    fn flexible_visitors_cover_scalars_and_duplicate_keys() {
+        let instance = parse_instance(
+            r#"{
+                "name": "flex-box",
+                "status": "Running",
+                "type": "container",
+                "profiles": ["a\u00e9", -7, 18446744073709551615, 2.5, true, null],
+                "config": {
+                    "flag": true,
+                    "ratio": 2.5,
+                    "nil": null,
+                    "negative": -7,
+                    "large": 18446744073709551615
+                },
+                "devices": {},
+                "expanded_devices": {},
+                "snapshots": [
+                    {"name": "first", "name": "last", "size": 7.9, "extra": [1, {"nested": true}]},
+                    {"name": "text-size", "size": "oops"},
+                    {"name": "null-size", "size": null, "unknown": {"items": [1, 2]}},
+                    "legacy",
+                    null
+                ],
+                "unknown": [1, {"nested": true}]
+            }"#,
+        );
+
+        assert_eq!(
+            instance
+                .profiles
+                .iter()
+                .map(|profile| profile.0.as_str())
+                .collect::<Vec<_>>(),
+            vec!["aé", "-7", "18446744073709551615", "2.5", "true", ""]
+        );
+        assert_eq!(instance.config["flag"], "true");
+        assert_eq!(instance.config["ratio"], "2.5");
+        assert_eq!(instance.config["nil"], "");
+        assert_eq!(instance.config["negative"], "-7");
+        assert_eq!(instance.config["large"], "18446744073709551615");
+
+        assert_eq!(instance.snapshots.len(), 5);
+        assert_eq!(instance.snapshots[0].name, "last");
+        assert_eq!(instance.snapshots[0].size.0, 7);
+        assert_eq!(instance.snapshots[1].size.0, 0);
+        assert_eq!(instance.snapshots[2].name, "null-size");
+        assert_eq!(instance.snapshots[2].size.0, 0);
+        assert!(instance.snapshots[3].name.is_empty());
+        assert!(instance.snapshots[4].name.is_empty());
+
+        let devices_error = serde_json::from_str::<RawIncusInstance>(r#"{"devices": 42}"#)
+            .expect_err("scalar devices must be a typed error");
+        assert!(
+            devices_error
+                .to_string()
+                .contains("expected a map of device maps"),
+            "unexpected error: {devices_error}"
+        );
+        let config_error = serde_json::from_str::<RawIncusInstance>(r#"{"config": []}"#)
+            .expect_err("array config must be a typed error");
+        assert!(
+            config_error
+                .to_string()
+                .contains("expected a map of string keys"),
+            "unexpected error: {config_error}"
+        );
+    }
 }

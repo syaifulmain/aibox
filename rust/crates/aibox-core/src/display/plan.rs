@@ -932,4 +932,191 @@ mod tests {
             "A\nB"
         );
     }
+
+    #[test]
+    fn session_bridge_script_batches_runtime_and_device_setup() {
+        let desktop = build_desktop_plan(DesktopMode::On, &host_with_both());
+        let audio = build_audio_plan(
+            AudioMode::Full,
+            &HostAudio {
+                uid: 1000,
+                gid: 1000,
+                runtime_dir: "/run/user/1000".to_string(),
+                pulse_socket: "/run/user/1000/pulse/native".to_string(),
+                pulse_available: true,
+                pipewire_socket: "/run/user/1000/pipewire-0".to_string(),
+                pipewire_available: true,
+                pulse_cookie: "/run/user/1000/pulse/cookie".to_string(),
+            },
+            1000,
+        );
+        let appearance = build_appearance_plan(&crate::display::HostAppearance {
+            home: "/home/user".to_string(),
+            sources: vec![crate::display::AppearanceSource {
+                name: "fonts-system".to_string(),
+                source: "/usr/share/fonts".to_string(),
+                target: "/usr/local/share/fonts/aibox-host".to_string(),
+            }],
+            gtk: crate::display::GtkSettings::default(),
+            host_cursor_theme: None,
+            host_cursor_size: None,
+            host_gtk_theme: None,
+        });
+        let dbus = build_dbus_plan(
+            DbusMode::On,
+            &HostDbus {
+                uid: 1000,
+                gid: 1000,
+                runtime_dir: "/run/user/1000".to_string(),
+                bus_address: "unix:path=/run/user/1000/bus".to_string(),
+                aibox_bin: "/usr/bin/aibox".to_string(),
+                xdg_dbus_proxy_bin: "/usr/bin/xdg-dbus-proxy".to_string(),
+            },
+            "box",
+        );
+        let extra = build_extra_devices_plan(
+            ExtraDeviceToggles::from_envs(false, false, true),
+            &HostDevices {
+                cups_socket: "/run/cups/cups.sock".to_string(),
+                ..Default::default()
+            },
+        );
+
+        let script = session_bridge_script("box", &desktop, &audio, &appearance, &dbus, &extra);
+        // Directory lists are nested inside a single-quoted `sh -c` payload,
+        // so strip quoting/escapes before checking the batched commands.
+        let unquoted = script.replace(['\'', '\\'], "");
+        assert!(
+            unquoted.contains("mkdir -p /run/user/1000 && chmod 700 /run/user/1000"),
+            "missing runtime setup:\n{script}"
+        );
+        for needle in [
+            "/tmp/.X11-unix",
+            "/run/user/1000/pulse",
+            "/run/aibox",
+            "/usr/local/share/fonts/aibox-host",
+            "/run/cups",
+        ] {
+            assert!(unquoted.contains(needle), "missing {needle}:\n{script}");
+        }
+        for needle in [
+            "incus config device show 'box'",
+            "camera-",
+            "input-",
+            "--dbus-auth-proxy",
+            "XDG_DOWNLOAD_DIR",
+        ] {
+            assert!(script.contains(needle), "missing {needle}:\n{script}");
+        }
+
+        let status = Command::new("bash")
+            .arg("-n")
+            .arg("-c")
+            .arg(&script)
+            .status()
+            .expect("run bash -n");
+        assert!(status.success(), "bash -n failed:\n{script}");
+    }
+
+    #[test]
+    fn session_bridge_spec_and_ephemeral_device_cleanup() {
+        let json = br#"[
+            {"name":"vm-box","status":"Stopped","type":"virtual-machine","config":{
+                "user.aibox.desktop":"on","user.aibox.audio":"full","user.aibox.dbus":"on",
+                "user.aibox.camera":"on","user.aibox.usb":"on","user.aibox.printer":"on"
+            }},
+            {"name":"dev-box","status":"Running","type":"container","config":{
+                "user.aibox.desktop":"on","user.aibox.audio":"full","user.aibox.dbus":"on",
+                "user.aibox.camera":"on","user.aibox.usb":"true","user.aibox.printer":"1"
+            }}
+        ]"#;
+        let envs = crate::incus::list::parse(
+            json,
+            "",
+            &mut crate::incus::list::CounterState::default(),
+            0,
+            crate::incus::list::ParseDefaults {
+                auto_snapshot: false,
+                auto_stop: false,
+                record_sessions: false,
+            },
+            false,
+        );
+
+        let vm_spec = SessionBridgeSpec::from_environment(&envs[0]);
+        assert_eq!(vm_spec.environment_name, "vm-box");
+        assert!(vm_spec.is_vm);
+        let container_spec = SessionBridgeSpec::from_environment(&envs[1]);
+        assert!(!container_spec.is_vm);
+        assert!(container_spec.is_desktop_enabled);
+        assert_eq!(container_spec.audio_mode, "full");
+        assert!(container_spec.is_dbus_enabled);
+        assert!(container_spec.is_camera_enabled);
+        assert!(container_spec.is_usb_enabled);
+        assert!(container_spec.is_printer_enabled);
+
+        let all_vm = SessionBridgeSpec {
+            environment_name: "vm-box".to_string(),
+            is_vm: true,
+            is_desktop_enabled: true,
+            audio_mode: "full".to_string(),
+            is_dbus_enabled: true,
+            is_camera_enabled: true,
+            is_usb_enabled: true,
+            is_printer_enabled: true,
+        };
+        let plans = SessionBridgePlans::for_spec(&all_vm);
+        assert_eq!(plans.environment_name, "vm-box");
+        assert_eq!(plans.desktop.mode, DesktopMode::Off);
+        assert!(plans.desktop.devices.is_empty());
+        assert_eq!(plans.audio.mode, AudioMode::Off);
+        assert!(plans.audio.devices.is_empty());
+        assert!(!plans.dbus.enabled);
+        assert!(plans.dbus.devices.is_empty());
+        assert!(plans.extra_devices.devices.is_empty());
+        assert_eq!(plans.appearance, AppearancePlan::default());
+
+        let line = add_device_line(
+            "'box'",
+            &DeviceSpec {
+                name: "plain".to_string(),
+                kind: "disk".to_string(),
+                options: Vec::new(),
+            },
+        );
+        assert_eq!(line, "incus config device add 'box' 'plain' 'disk'");
+        assert!(!line.ends_with(' '));
+
+        let strip = strip_ephemeral_proxy_devices_script("box");
+        for name in EPHEMERAL_PROXY_DEVICES {
+            assert!(strip.contains(name), "missing ephemeral device {name}");
+        }
+        let status = Command::new("bash")
+            .arg("-n")
+            .arg("-c")
+            .arg(&strip)
+            .status()
+            .expect("run bash -n");
+        assert!(status.success(), "bash -n failed:\n{strip}");
+
+        let first = vec![
+            ("KEY".to_string(), "first".to_string()),
+            ("SHARED".to_string(), "one".to_string()),
+        ];
+        let second = vec![
+            ("KEY".to_string(), "second".to_string()),
+            ("SHARED".to_string(), "two".to_string()),
+        ];
+        assert_eq!(
+            merge_env_pairs(&[&first, &second]),
+            vec![
+                ("KEY".to_string(), "first".to_string()),
+                ("SHARED".to_string(), "one".to_string()),
+            ]
+        );
+        assert_eq!(
+            combine_scripts(&["one".to_string(), String::new(), "two".to_string()]),
+            "one\ntwo"
+        );
+    }
 }

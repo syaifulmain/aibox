@@ -630,4 +630,93 @@ mod tests {
             per_palette.as_micros()
         );
     }
+
+    struct TempThemeDir(PathBuf);
+
+    impl TempThemeDir {
+        fn new(label: &str) -> Self {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "aibox-palette-{label}-{}-{nanos}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&path).expect("create scratch dir");
+            Self(path)
+        }
+    }
+
+    impl Drop for TempThemeDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn mode_override_and_mix_ratio_defaults() {
+        assert_eq!(ModeOverride::from_str_lossy(" light "), ModeOverride::Light);
+        assert_eq!(ModeOverride::from_str_lossy("DARK"), ModeOverride::Dark);
+        assert_eq!(ModeOverride::from_str_lossy("auto"), ModeOverride::Auto);
+        assert_eq!(
+            ModeOverride::from_str_lossy("solarized"),
+            ModeOverride::Auto
+        );
+        for mode in [ModeOverride::Auto, ModeOverride::Light, ModeOverride::Dark] {
+            assert_eq!(ModeOverride::from_str_lossy(mode.as_str()), mode);
+        }
+        assert_eq!(MixRatios::default(), MixRatios::DEFAULT);
+    }
+
+    #[test]
+    fn load_colors_from_file_and_directory_candidates() {
+        let fixture = fixtures_dir().join("tokyo-night.toml");
+        let text = fs::read_to_string(&fixture).expect("read tokyo-night");
+        let expected_colors = parse_colors(&text);
+
+        let (direct_colors, direct_palette) =
+            load_colors_and_palette(&fixture, PaletteOptions::default());
+        assert_eq!(direct_colors, expected_colors);
+        assert!(direct_palette.is_dark);
+
+        let nested = TempThemeDir::new("nested");
+        fs::create_dir_all(nested.0.join("theme")).expect("theme dir");
+        fs::write(nested.0.join("theme").join("colors.toml"), &text).expect("write nested colors");
+        let (nested_colors, nested_palette) =
+            load_colors_and_palette(&nested.0, PaletteOptions::default());
+        assert_eq!(nested_colors, expected_colors);
+        assert_eq!(nested_palette, direct_palette);
+
+        let flat = TempThemeDir::new("flat");
+        fs::write(flat.0.join("colors.toml"), &text).expect("write flat colors");
+        let (flat_colors, flat_palette) =
+            load_colors_and_palette(&flat.0, PaletteOptions::default());
+        assert_eq!(flat_colors, expected_colors);
+        assert_eq!(flat_palette, direct_palette);
+
+        let empty = TempThemeDir::new("empty");
+        let (default_colors, default_palette) =
+            load_colors_and_palette(&empty.0, PaletteOptions::default());
+        assert_eq!(default_colors, ThemeColors::default());
+        assert_eq!(default_palette, derive_palette(&ThemeColors::default()));
+        assert!(default_palette.is_dark);
+    }
+
+    #[test]
+    fn format_dump_marks_translucent_tokens() {
+        let mut palette = load_palette(&fixtures_dir().join("tokyo-night.toml"));
+        assert!(palette.is_dark);
+        palette.scrim = Rgba(0, 0, 0, 128);
+
+        let dump = palette.format_dump();
+        assert!(dump.starts_with("mode: dark\n"));
+        assert!(dump.contains("(vs card:"));
+        let scrim_line = dump
+            .lines()
+            .find(|line| line.trim_start().starts_with("scrim "))
+            .expect("scrim line");
+        assert!(scrim_line.contains("#80000000"));
+        assert!(!scrim_line.contains("(vs card:"));
+    }
 }

@@ -1177,4 +1177,295 @@ mod tests {
             serde_json::json!(true)
         );
     }
+
+    use std::path::PathBuf;
+
+    struct TempWorkspace(PathBuf);
+
+    impl TempWorkspace {
+        fn new(label: &str) -> Self {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "aibox-parse-{label}-{}-{nanos}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&path).expect("create scratch dir");
+            Self(path)
+        }
+    }
+
+    impl Drop for TempWorkspace {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn hash_and_change_detection_include_workspace_snapshots() {
+        let scratch = TempWorkspace::new("hash");
+        let base = scratch.0.to_string_lossy().into_owned();
+        let snapshot_root = scratch.0.join(".snapshots");
+        fs::create_dir_all(scratch.0.join("dev-box")).expect("workspace dir");
+        fs::create_dir_all(snapshot_root.join("snap-a")).expect("snap-a");
+        fs::create_dir_all(snapshot_root.join("snap-b")).expect("snap-b");
+        fs::create_dir_all(snapshot_root.join("dev-box").join("snap-1")).expect("env snapshot");
+        fs::write(scratch.0.join("dev-box.pre-subvol"), b"marker").expect("pre-subvol marker");
+
+        let defaults = ParseDefaults {
+            auto_snapshot: false,
+            auto_stop: false,
+            record_sessions: false,
+        };
+        let json = br#"[{"name":"dev-box","status":"Stopped","type":"container"}]"#;
+        let first_hash = hash_list_inputs(json, &base, defaults);
+        assert_eq!(first_hash, hash_list_inputs(json, &base, defaults));
+        fs::create_dir_all(snapshot_root.join("snap-c")).expect("snap-c");
+        assert_ne!(first_hash, hash_list_inputs(json, &base, defaults));
+        assert_ne!(
+            first_hash,
+            hash_list_inputs(json, "/home/user/other-workspaces", defaults)
+        );
+        assert_ne!(
+            first_hash,
+            hash_list_inputs(
+                json,
+                &base,
+                ParseDefaults {
+                    auto_snapshot: true,
+                    ..defaults
+                }
+            )
+        );
+
+        let mut state = CounterState::new();
+        let idle = br#"[{"name":"idle-box","status":"Stopped","type":"container"}]"#;
+        assert!(
+            parse_if_changed_checked(idle, &base, &mut state, 0, defaults, false)
+                .expect("first idle poll")
+                .is_some()
+        );
+        assert!(
+            parse_if_changed_checked(idle, &base, &mut state, 0, defaults, false)
+                .expect("identical idle poll")
+                .is_none()
+        );
+        state.last_parse_had_active_rates = true;
+        assert!(
+            parse_if_changed_checked(idle, &base, &mut state, 0, defaults, false)
+                .expect("poll after active rates")
+                .is_some()
+        );
+        assert!(
+            parse_if_changed(b"not json", &base, &mut state, 0, defaults, false)
+                .is_some_and(|envs| envs.is_empty())
+        );
+
+        let first_active = br#"[{"name":"net-box","status":"Running","type":"container","state":{"network":{"eth0":{"counters":{"bytes_received":1000,"bytes_sent":500}}}}}]"#;
+        let second_active = br#"[{"name":"net-box","status":"Running","type":"container","state":{"network":{"eth0":{"counters":{"bytes_received":2000,"bytes_sent":1000}}}}}]"#;
+        let mut rate_state = CounterState::new();
+        assert!(
+            parse_if_changed_checked(first_active, &base, &mut rate_state, 0, defaults, true)
+                .expect("first rate poll")
+                .is_some()
+        );
+        assert!(parse_if_changed_checked(
+            second_active,
+            &base,
+            &mut rate_state,
+            1_000_000_000,
+            defaults,
+            true
+        )
+        .expect("second rate poll")
+        .is_some());
+        assert!(rate_state.last_parse_had_active_rates);
+        assert!(parse_if_changed_checked(
+            second_active,
+            &base,
+            &mut rate_state,
+            1_000_000_000,
+            defaults,
+            true
+        )
+        .expect("repeat poll with active rates")
+        .is_some());
+
+        let mut cache_state = CounterState::new();
+        let first = parse(json, &base, &mut cache_state, 0, defaults, false);
+        let second = parse(json, &base, &mut cache_state, 0, defaults, false);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].workspace_snapshots, vec!["snap-1".to_string()]);
+        assert_eq!(first[0].workspace_snapshots, second[0].workspace_snapshots);
+        assert!(cache_state
+            .workspace_fs_cache
+            .contains_key(&format!("{base}/dev-box")));
+        assert!(first[0].has_pre_subvol_backup);
+    }
+
+    #[test]
+    fn parse_json_and_os_name_fallbacks() {
+        let defaults = ParseDefaults {
+            auto_snapshot: false,
+            auto_stop: false,
+            record_sessions: false,
+        };
+        let simple = br#"[{"name":"demo-box","status":"Running","type":"container"}]"#;
+        let text = parse_json(simple, "", &mut CounterState::new(), 0, defaults, false);
+        assert!(text.contains("demo-box"));
+        assert_eq!(
+            parse_json(
+                b"not json",
+                "",
+                &mut CounterState::new(),
+                0,
+                defaults,
+                false
+            ),
+            "[]"
+        );
+
+        let os_json = br#"[
+            {"name":"debian-box","status":"Stopped","type":"container","config":{"image.os":"Debian","image.release":"trixie"}},
+            {"name":"plain-box","status":"Stopped","type":"container","config":{}},
+            {"name":"arch-box","status":"Stopped","type":"container","config":{"image.description":"Arch (x86_64)"}},
+            {"name":"preview-box","status":"Stopped","type":"container","config":{"image.description":"(preview)"}}
+        ]"#;
+        let envs = parse(os_json, "", &mut CounterState::new(), 0, defaults, false);
+        assert_eq!(envs[0].os_name, "Debian trixie");
+        assert_eq!(envs[1].os_name, "Linux Environment");
+        assert_eq!(envs[2].os_name, "Arch");
+        assert_eq!(envs[3].os_name, "(preview)");
+
+        let scratch = TempWorkspace::new("fallback");
+        let source = scratch.0.join("device-ws").to_string_lossy().into_owned();
+        let ws_json = serde_json::json!([
+            {
+                "name": "mount-box",
+                "status": "Stopped",
+                "type": "container",
+                "devices": {
+                    "workspace": {
+                        "type": "disk",
+                        "source": source,
+                        "path": "/home/workspace"
+                    }
+                }
+            }
+        ]);
+        let ws_text = ws_json.to_string();
+        let envs = parse(
+            ws_text.as_bytes(),
+            "",
+            &mut CounterState::new(),
+            0,
+            defaults,
+            false,
+        );
+        assert_eq!(envs[0].workspace_path, source);
+        assert_eq!(envs[0].workspace_mount_path, "/home/workspace");
+
+        let snap_json = br#"[
+            {"name":"snap-box","status":"Stopped","type":"container","config":{},
+             "snapshots":[{"name":"a","size":1048576},{"name":"b","size":2097152},{"name":"bad","size":-1}]},
+            {"name":"template-box","status":"Stopped","type":"container","config":{"user.aibox.template":"true"}}
+        ]"#;
+        let envs = parse(snap_json, "", &mut CounterState::new(), 0, defaults, false);
+        assert_eq!(
+            envs[0].snapshot_sizes.get("a").map(String::as_str),
+            Some("1 MiB")
+        );
+        assert_eq!(
+            envs[0].snapshot_sizes.get("b").map(String::as_str),
+            Some("2 MiB")
+        );
+        assert!(!envs[0].snapshot_sizes.contains_key("bad"));
+        assert_eq!(envs[0].snapshot_total_bytes, 3_145_728);
+        assert_eq!(envs[0].snapshot_total_display, "3 MiB");
+        assert_eq!(envs[0].local_domain, "snap-box.aibox.test");
+        assert!(envs[1].local_domain.is_empty());
+    }
+
+    #[test]
+    fn environment_overrides_login_user_and_network_inference() {
+        let defaults = ParseDefaults {
+            auto_snapshot: true,
+            auto_stop: true,
+            record_sessions: true,
+        };
+        let json = br#"[
+            {"name":"on-box","status":"Stopped","type":"container","config":{
+                "user.aibox.autosnap":"true","user.aibox.autostop":"false",
+                "user.aibox.idlestop":"true","user.aibox.idlestop_ports":"true",
+                "user.aibox.record":"false"
+            }},
+            {"name":"blank-box","status":"Stopped","type":"container","config":{
+                "user.aibox.autosnap":"","user.aibox.autostop":""
+            }},
+            {"name":"off-box","status":"Stopped","type":"container","config":{
+                "user.aibox.autosnap":"false","user.aibox.autostop":"nonsense"
+            }},
+            {"name":"nonsense-box","status":"Stopped","type":"container","config":{
+                "user.aibox.autosnap":"nonsense"
+            }}
+        ]"#;
+        let envs = parse(json, "", &mut CounterState::new(), 0, defaults, false);
+        assert!(envs[0].auto_snapshot_enabled);
+        assert!(!envs[0].auto_stop_on_critical);
+        assert_eq!(envs[0].idle_stop_override, "true");
+        assert!(envs[0].idle_stop_ignore_ports);
+        assert!(!envs[0].record_enabled);
+        assert!(envs[1].auto_snapshot_enabled);
+        assert!(envs[1].auto_stop_on_critical);
+        assert!(envs[1].record_enabled);
+        assert!(!envs[2].auto_snapshot_enabled);
+        assert!(!envs[2].auto_stop_on_critical);
+        assert!(!envs[3].auto_snapshot_enabled);
+        assert!(!effective_record_sessions(true, "false"));
+        assert!(effective_record_sessions(true, ""));
+
+        let users = br#"[
+            {"name":"user-box","status":"Stopped","type":"container","config":{
+                "user.aibox.user":"demo","user.aibox.uid":"1000","user.aibox.gid":"1001"}},
+            {"name":"no-uid-box","status":"Stopped","type":"container","config":{
+                "user.aibox.user":"demo"}},
+            {"name":"bad-user-box","status":"Stopped","type":"container","config":{
+                "user.aibox.user":"../root","user.aibox.uid":"1000"}}
+        ]"#;
+        let envs = parse(users, "", &mut CounterState::new(), 0, defaults, false);
+        assert_eq!(envs[0].login_user, "demo");
+        assert_eq!(envs[0].login_uid, 1000);
+        assert_eq!(envs[0].login_gid, 1001);
+        assert_eq!(envs[1].login_user, "");
+        assert_eq!((envs[1].login_uid, envs[1].login_gid), (0, 0));
+        assert_eq!(envs[2].login_user, "");
+        assert_eq!((envs[2].login_uid, envs[2].login_gid), (0, 0));
+
+        let net_json = br#"[
+            {"name":"acl-box","status":"Stopped","type":"container","config":{},
+             "devices":{"eth0":{"type":"nic","security.acls":"custom-acl"}}},
+            {"name":"log-box","status":"Stopped","type":"container","config":{},
+             "devices":{"eth0":{"type":"nic","security.acls":"aibox-log-log-box"}}},
+            {"name":"none-box","status":"Stopped","type":"container","config":{},
+             "devices":{"eth0":{"type":"none"}}},
+            {"name":"plain-box","status":"Stopped","type":"container","config":{},
+             "devices":{}},
+            {"name":"forced-box","status":"Stopped","type":"container",
+             "config":{"user.aibox.netmode":"offline"},
+             "devices":{"eth0":{"type":"nic","security.acls":"custom-acl"}}},
+            {"name":"forced-allow-box","status":"Stopped","type":"container",
+             "config":{"user.aibox.netmode":"allowlist"},
+             "devices":{"eth0":{"type":"none"}}}
+        ]"#;
+        let envs = parse(net_json, "", &mut CounterState::new(), 0, defaults, false);
+        assert_eq!(envs[0].network_mode, "allowlist");
+        assert_eq!(envs[1].network_mode, "online");
+        assert_eq!(envs[2].network_mode, "offline");
+        assert!(envs[2].network_blocked);
+        assert_eq!(envs[3].network_mode, "online");
+        assert_eq!(envs[4].network_mode, "offline");
+        assert_eq!(envs[5].network_mode, "allowlist");
+    }
 }

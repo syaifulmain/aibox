@@ -876,4 +876,130 @@ mod tests {
             "a regular file cannot be a socket parent"
         );
     }
+
+    #[test]
+    fn nul_prefixed_fd_negotiation_and_multi_entry_addresses() {
+        let payload = b"\0NEGOTIATE_UNIX_FD\r\n";
+        let (out, local_reply, consumed, begin) =
+            rewrite_auth_lines_with_local(payload, "31303030");
+        assert_eq!(out, vec![0u8]);
+        assert_eq!(
+            text(&local_reply),
+            "ERROR \"Unix FD passing not supported\"\r\n"
+        );
+        assert_eq!(consumed, payload.len());
+        assert!(!begin);
+
+        assert_eq!(
+            parse_bus_path("unix:abstract=x;unix:path=/tmp/demo-bus").expect("multi-entry address"),
+            "/tmp/demo-bus"
+        );
+        assert_eq!(
+            resolve_bus_path("  /run/user/1000/bus  ").expect("trimmed raw path"),
+            "/run/user/1000/bus"
+        );
+    }
+
+    #[test]
+    fn serve_replaces_stale_socket_and_creates_parent() {
+        use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+
+        let scratch = ScratchDir::new("serve-stale");
+        let bus_dir = scratch.0.join("a").join("b");
+        std::fs::create_dir_all(&bus_dir).expect("create fake bus parent");
+        let uid_hex = uid_auth_hex(unsafe { libc::getuid() });
+
+        let (bus, bus_path) = spawn_bus_capture(bus_dir.join("filter.sock"));
+        let stale_parent = scratch.0.join("c").join("d");
+        std::fs::create_dir_all(&stale_parent).expect("create stale socket parent");
+        let listen = stale_parent.join("listen.sock");
+        std::fs::write(&listen, b"stale").expect("write stale socket file");
+        let listen_address = listen.to_string_lossy().into_owned();
+        let _server = thread::spawn(move || {
+            let _ = run(&listen_address, &bus_path);
+        });
+        // The stale file exists from the start, so wait for it to become a socket.
+        for _ in 0..50 {
+            if std::fs::metadata(&listen).is_ok_and(|meta| meta.file_type().is_socket()) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            std::fs::metadata(&listen).is_ok_and(|meta| meta.file_type().is_socket()),
+            "the proxy did not replace the stale file with a socket"
+        );
+        let meta = std::fs::metadata(&listen).expect("listen metadata");
+        assert!(
+            meta.file_type().is_socket(),
+            "stale file was replaced by a socket"
+        );
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            std::fs::metadata(&stale_parent)
+                .expect("parent metadata")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+
+        let mut client = UnixStream::connect(&listen).expect("connect proxy");
+        client
+            .write_all(b"AUTH EXTERNAL 0\r\nBEGIN\r\n")
+            .expect("send auth");
+        client
+            .shutdown(std::net::Shutdown::Write)
+            .expect("finish client write");
+        assert_eq!(
+            text(&bus.join().expect("bus thread")),
+            format!("AUTH EXTERNAL {uid_hex}\r\nBEGIN\r\n")
+        );
+        let _ = client.shutdown(std::net::Shutdown::Both);
+
+        let (second_bus, second_bus_path) = spawn_bus_capture(bus_dir.join("filter-second.sock"));
+        let fresh_parent = scratch.0.join("e").join("f");
+        let fresh_listen = fresh_parent.join("listen.sock");
+        let fresh_address = fresh_listen.to_string_lossy().into_owned();
+        let _fresh_server = thread::spawn(move || {
+            let _ = run(&fresh_address, &second_bus_path);
+        });
+        for _ in 0..50 {
+            if fresh_listen.exists() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(fresh_listen.exists(), "missing parent was not created");
+        assert!(fresh_parent.is_dir());
+        assert_eq!(
+            std::fs::metadata(&fresh_parent)
+                .expect("fresh parent metadata")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        assert_eq!(
+            std::fs::metadata(&fresh_listen)
+                .expect("fresh listen metadata")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+
+        let mut second_client = UnixStream::connect(&fresh_listen).expect("connect fresh proxy");
+        second_client
+            .write_all(b"AUTH EXTERNAL 0\r\nBEGIN\r\n")
+            .expect("send second auth");
+        second_client
+            .shutdown(std::net::Shutdown::Write)
+            .expect("finish second client write");
+        assert_eq!(
+            text(&second_bus.join().expect("second bus thread")),
+            format!("AUTH EXTERNAL {uid_hex}\r\nBEGIN\r\n")
+        );
+        let _ = second_client.shutdown(std::net::Shutdown::Both);
+    }
 }

@@ -87,6 +87,49 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### Parser, Display, Snapshot, and Workspace Coverage (session 36)
+
+- **Parser and Incus list**: unit tests now cover hash/change detection against
+  a real `.snapshots` tree, active-rate reparse, `parse_json`, OS-name
+  fallbacks, autosnap/autostop/idlestop/record overrides, login-user
+  validation, network-mode inference from eth0 ACLs, workspace device fallback,
+  `.pre-subvol`, snapshot totals and the workspace filesystem cache. Wire
+  tests pin flexible scalar visitors, duplicate snapshot keys and typed errors.
+- **Display**: batched `session_bridge_script` coverage (wayland/x11,
+  pulse+pipewire+cookie, appearance mount, D-Bus runtime dir, printer) is
+  checked with `bash -n`; other tests disable every bridge in a VM spec and
+  clean up ephemeral proxies. D-Bus auth proxy tests cover the NUL-prefixed
+  `NEGOTIATE_UNIX_FD` reply, multi-entry addresses, stale-socket replacement
+  and parent creation.
+- **Snapshots, workspace and palette**: deterministic mtime comparison for
+  `workspace_unchanged_since_last_snapshot`, listing/orphan edges, qgroup and
+  cache JSON apply, palette mode/mix defaults, `load_colors_and_palette`
+  candidate paths and `format_dump`. Diff preview covers symlinks, dirs, FIFOs
+  and the 512 KB limit; restore covers parent creation, symlink-escape and
+  special-file guards. File-access tests pin state roundtrip, live/dead
+  listener pruning, the failure-log cap and port selection.
+- **Production fix**: `apply_cached_snapshot_sizes` now sets the changed flag
+  only when the merged `snapshotSizes` or `workspaceSnapshotSizes` JSON value
+  actually differs from the existing value; it previously returned `true` for
+  any non-empty cache. Merge precedence (cached wins), keys, signatures and
+  ordering are unchanged. `SnapshotSizeCache::apply_to_envs` documents that it
+  returns `true` only on a real change, matching the typed
+  `apply_to_environment` contract.
+- **Measured coverage**: `aibox-core` **95.15%** line coverage (36494 LH /
+  38353 LF), up from 94.54%. Missed lines before -> after:
+  `incus/list/parse.rs` 74 -> 31, `display/dbus_auth_proxy.rs` 57 -> 54,
+  `snapshot/workspace.rs` 54 -> 41, `display/plan.rs` 52 -> 20,
+  `snapshot/sizes.rs` 52 -> 56, `workspace/file_access.rs` 57 -> 28,
+  `workspace/diff/restore.rs` 44 -> 41, `incus/list/wire.rs` 42 -> 33,
+  `workspace/diff/file.rs` 33 -> 12, `theme/palette/mod.rs` 43 -> 26.
+  `snapshot/sizes.rs` LF grew because the new test module is counted as source;
+  covered production lines increased.
+- **Ratchet**: `rust/coverage-baseline.txt` moved from 94.54 to **95.15**
+  because the +0.61-point gain meets the 0.5-point threshold; `--check`
+  passed against the old baseline. Verification was targeted: format, clippy
+  and module-filtered `--lib` tests. The full suite, `./bin/install`,
+  mutation, fuzz, real-host and visual jobs were not run.
+
 ### Privacy Guard for Personal Identifiers
 
 - **Rule**: `AGENTS.md` now forbids committing real usernames, device/host names, home paths, machine-specific project paths, IP addresses, emails, and tokens; neutral placeholders such as `/home/user`, `/home/workspace`, `$HOME`, `example-host`, and `demo` are required.

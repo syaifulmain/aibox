@@ -327,6 +327,7 @@ pub fn restore_single_file(
 mod tests {
     use super::*;
     use crate::workspace::diff::file::{prepare_file_diff, shape_file_diff_output, FileDiffPrep};
+    use std::ffi::CString;
     use std::os::unix::fs::symlink;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
@@ -560,5 +561,99 @@ mod tests {
         racer.join().unwrap();
 
         assert_eq!(fs::read_to_string(&outside_file).unwrap(), "intact\n");
+    }
+
+    #[test]
+    fn restore_creates_parents_and_rejects_special_files_and_escapes() {
+        let dir = TempDirGuard::new("restore-edge");
+        let ws = dir.path().join("workspaces/box1");
+        let ws_str = ws.to_str().unwrap();
+        let snap_dir = workspace_snapshot_dir(ws_str, "box1");
+        let snap = Path::new(&snap_dir).join("s1");
+        fs::create_dir_all(&ws).unwrap();
+        fs::create_dir_all(&snap).unwrap();
+
+        fs::create_dir_all(snap.join("deep/nested")).unwrap();
+        fs::write(snap.join("deep/nested/file.txt"), "nested bytes\n").unwrap();
+        fs::set_permissions(
+            snap.join("deep/nested/file.txt"),
+            fs::Permissions::from_mode(0o640),
+        )
+        .unwrap();
+        restore_single_file("box1", "s1", ws_str, "deep/nested/file.txt").unwrap();
+        assert_eq!(
+            fs::read_to_string(ws.join("deep/nested/file.txt")).unwrap(),
+            "nested bytes\n"
+        );
+        assert_eq!(
+            fs::metadata(ws.join("deep/nested/file.txt"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o640
+        );
+
+        fs::create_dir_all(snap.join("blocker")).unwrap();
+        fs::write(snap.join("blocker/payload.txt"), "must not land\n").unwrap();
+        fs::write(ws.join("blocker"), "regular file\n").unwrap();
+        let err = restore_single_file("box1", "s1", ws_str, "blocker/payload.txt").unwrap_err();
+        assert!(err.contains("Refusing to traverse symlink"), "err: {err}");
+        assert_eq!(
+            fs::read_to_string(ws.join("blocker")).unwrap(),
+            "regular file\n"
+        );
+
+        let fifo = snap.join("pipe");
+        let c_fifo = CString::new(fifo.to_string_lossy().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+        let err = restore_single_file("box1", "s1", ws_str, "pipe").unwrap_err();
+        assert!(err.contains("Cannot restore special file"), "err: {err}");
+
+        let missing_ws = dir.path().join("workspaces/missing-box");
+        let missing_ws_str = missing_ws.to_str().unwrap();
+        let missing_snap_dir = workspace_snapshot_dir(missing_ws_str, "missing-box");
+        let missing_snap = Path::new(&missing_snap_dir).join("s1");
+        fs::create_dir_all(&missing_snap).unwrap();
+        fs::write(missing_snap.join("orphan.txt"), "orphan\n").unwrap();
+        let err =
+            restore_single_file("missing-box", "s1", missing_ws_str, "orphan.txt").unwrap_err();
+        assert!(
+            err.contains("Workspace directory does not exist"),
+            "err: {err}"
+        );
+
+        let outside = dir.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("secret.txt"), "outside\n").unwrap();
+        fs::write(ws.join("shared.txt"), "inside\n").unwrap();
+
+        fs::create_dir_all(snap.join("data")).unwrap();
+        symlink("../shared.txt", snap.join("data/link.txt")).unwrap();
+        restore_single_file("box1", "s1", ws_str, "data/link.txt").unwrap();
+        assert_eq!(
+            fs::read_link(ws.join("data/link.txt")).unwrap(),
+            Path::new("../shared.txt")
+        );
+
+        fs::create_dir_all(snap.join("chain")).unwrap();
+        symlink(&outside, ws.join("inner")).unwrap();
+        symlink("../inner/secret.txt", snap.join("chain/link.txt")).unwrap();
+        let err = restore_single_file("box1", "s1", ws_str, "chain/link.txt").unwrap_err();
+        assert!(err.contains("outside workspace"), "err: {err}");
+        assert!(!ws.join("chain/link.txt").exists());
+
+        let absolute_target = ws.join("shared.txt");
+        symlink(&absolute_target, snap.join("abs-link.txt")).unwrap();
+        restore_single_file("box1", "s1", ws_str, "abs-link.txt").unwrap();
+        assert_eq!(
+            fs::read_link(ws.join("abs-link.txt")).unwrap(),
+            absolute_target
+        );
+
+        fs::create_dir_all(ws.join("existing-dir")).unwrap();
+        fs::write(snap.join("existing-dir"), "file payload\n").unwrap();
+        let err = restore_single_file("box1", "s1", ws_str, "existing-dir").unwrap_err();
+        assert!(err.contains("Could not overwrite directory"), "err: {err}");
     }
 }

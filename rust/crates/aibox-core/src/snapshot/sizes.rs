@@ -267,7 +267,7 @@ impl SnapshotSizeCache {
         changed
     }
 
-    /// Merges cached sizes into a JSON environment list.
+    /// Merges cached sizes into a JSON environment list. Returns `true` only when a value changed.
     pub fn apply_to_envs(&self, envs: &mut [Value]) -> bool {
         apply_cached_snapshot_sizes(envs, &self.incus, &self.workspace)
     }
@@ -293,30 +293,38 @@ pub fn apply_cached_snapshot_sizes(
         let mut changed = false;
         if let Some(cached) = snapshot_sizes_cache.get(&name) {
             if !cached.is_empty() {
-                let mut merged = env
-                    .get("snapshotSizes")
+                let existing = env.get("snapshotSizes").cloned();
+                let mut merged = existing
+                    .as_ref()
                     .and_then(Value::as_object)
                     .cloned()
                     .unwrap_or_default();
                 for (k, v) in cached {
                     merged.insert(k.clone(), Value::String(v.clone()));
                 }
-                env.insert("snapshotSizes".to_string(), Value::Object(merged));
-                changed = true;
+                let merged_value = Value::Object(merged);
+                if existing != Some(merged_value.clone()) {
+                    changed = true;
+                }
+                env.insert("snapshotSizes".to_string(), merged_value);
             }
         }
         if let Some(ws_cached) = ws_snapshot_sizes_cache.get(&name) {
             if !ws_cached.is_empty() {
-                let mut merged = env
-                    .get("workspaceSnapshotSizes")
+                let existing = env.get("workspaceSnapshotSizes").cloned();
+                let mut merged = existing
+                    .as_ref()
                     .and_then(Value::as_object)
                     .cloned()
                     .unwrap_or_default();
                 for (k, v) in ws_cached {
                     merged.insert(k.clone(), Value::String(v.clone()));
                 }
-                env.insert("workspaceSnapshotSizes".to_string(), Value::Object(merged));
-                changed = true;
+                let merged_value = Value::Object(merged);
+                if existing != Some(merged_value.clone()) {
+                    changed = true;
+                }
+                env.insert("workspaceSnapshotSizes".to_string(), merged_value);
             }
         }
         if changed {
@@ -634,5 +642,68 @@ Qgroupid rfer excl
         assert!(compute_workspace_snapshot_sizes("", &["snap".to_string()]).is_empty());
         assert!(compute_workspace_snapshot_sizes("/tmp", &[]).is_empty());
         assert!(fetch_incus_snapshot_sizes("  ").is_empty());
+    }
+
+    #[test]
+    fn qgroup_parse_edge_rows_and_json_cache_apply() {
+        let qgroup = "\
+Qgroupid rfer excl
+-------- ---- ----
+0/1 1048576 512
+0/2 not-a-number 0
+0/3
+0/4 -1 0
+0/5 2097152 99
+";
+        assert_eq!(parse_btrfs_qgroup_bytes(qgroup), Some(2_097_152));
+        assert_eq!(
+            parse_btrfs_qgroup_bytes("0/1 -1 0\n0/2 nope 0\n0/3\n"),
+            None
+        );
+
+        let mut envs = vec![serde_json::json!({
+            "name": "box",
+            "snapshotSizes": "not-an-object",
+            "workspaceSnapshotSizes": { "keep": "3 KiB" }
+        })];
+        let mut incus_sizes = BTreeMap::new();
+        incus_sizes.insert("snap".to_string(), "1 MiB".to_string());
+        let mut incus = BTreeMap::new();
+        incus.insert("box".to_string(), incus_sizes);
+        let mut ws_sizes = BTreeMap::new();
+        ws_sizes.insert("ws".to_string(), "2 MiB".to_string());
+        let mut ws = BTreeMap::new();
+        ws.insert("box".to_string(), ws_sizes);
+
+        assert!(apply_cached_snapshot_sizes(&mut envs, &incus, &ws));
+        let env = envs[0].as_object().expect("env object");
+        assert_eq!(env["snapshotSizes"], serde_json::json!({"snap": "1 MiB"}));
+        assert_eq!(
+            env["workspaceSnapshotSizes"],
+            serde_json::json!({"keep": "3 KiB", "ws": "2 MiB"})
+        );
+        assert!(!apply_cached_snapshot_sizes(&mut envs, &incus, &ws));
+
+        let cache = SnapshotSizeCache {
+            incus,
+            workspace: ws,
+        };
+        let mut fresh_envs = vec![serde_json::json!({
+            "name": "box",
+            "snapshotSizes": "not-an-object",
+            "workspaceSnapshotSizes": { "keep": "3 KiB" }
+        })];
+        assert!(cache.apply_to_envs(&mut fresh_envs));
+        assert!(!cache.apply_to_envs(&mut fresh_envs));
+
+        let mut idempotent = SnapshotSizeCache::default();
+        let mut incus_entry = BTreeMap::new();
+        incus_entry.insert("snap".to_string(), "1 MiB".to_string());
+        assert!(idempotent.insert_incus("box", incus_entry.clone()));
+        assert!(!idempotent.insert_incus("box", incus_entry));
+        let mut ws_entry = BTreeMap::new();
+        ws_entry.insert("ws".to_string(), "2 MiB".to_string());
+        assert!(idempotent.insert_workspace("box", ws_entry.clone()));
+        assert!(!idempotent.insert_workspace("box", ws_entry));
     }
 }

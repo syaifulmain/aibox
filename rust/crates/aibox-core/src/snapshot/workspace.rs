@@ -472,6 +472,43 @@ pub fn workspace_unchanged_since_last_snapshot(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::symlink;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct TempDirGuard(PathBuf);
+    impl TempDirGuard {
+        fn new(prefix: &str) -> Self {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!("aibox-rust-ws-snap-{prefix}-{nanos}"));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn text(path: &Path) -> String {
+        path.to_string_lossy().into_owned()
+    }
+
+    fn set_mtime(path: &Path, epoch_secs: u64) {
+        let modified = UNIX_EPOCH + Duration::from_secs(epoch_secs);
+        fs::File::open(path)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+    }
 
     #[test]
     fn workspace_snapshot_paths_and_orphan_detection_match_qt_test() {
@@ -593,5 +630,132 @@ mod tests {
         for s in [&snap, &del, &restore, &convert] {
             assert!(s.contains("%i"), "expected %i in:\n{s}");
         }
+    }
+
+    #[test]
+    fn snapshot_paths_and_listing_edge_cases() {
+        let dir = TempDirGuard::new("paths");
+        assert_eq!(parent_dir("/"), "/");
+        assert_eq!(parent_dir("/x"), "/");
+        assert_eq!(parent_dir("a/b"), "a");
+        assert_eq!(parent_dir("a"), ".");
+        assert_eq!(workspace_snapshot_dir("/", "demo"), "/.snapshots/demo");
+        assert_eq!(workspace_snapshot_dir("/x", "demo"), "/.snapshots/demo");
+        assert_eq!(workspace_snapshot_dir("a/b", "demo"), "a/.snapshots/demo");
+        assert_eq!(workspace_snapshot_dir("a", "demo"), ".snapshots/demo");
+        for (workspace, name) in [
+            ("", "demo"),
+            ("/tmp/workspaces/box1", ""),
+            ("   ", "demo"),
+            ("/tmp/workspaces/box1", "  "),
+        ] {
+            assert_eq!(workspace_snapshot_dir(workspace, name), "");
+        }
+
+        let ws = dir.path().join("workspaces/box1");
+        fs::create_dir_all(&ws).unwrap();
+        let ws_str = text(&ws);
+        let snap_dir = PathBuf::from(workspace_snapshot_dir(&ws_str, "box1"));
+        let missing_dir =
+            workspace_snapshot_dir(&text(&dir.path().join("no-workspaces/box1")), "box1");
+        assert!(list_workspace_snapshots(&missing_dir, "box1").is_empty());
+
+        fs::create_dir_all(&snap_dir).unwrap();
+        fs::write(snap_dir.join("notes.txt"), "not a snapshot\n").unwrap();
+        fs::create_dir_all(snap_dir.join("real-dir")).unwrap();
+        symlink("real-dir", snap_dir.join("link-dir")).unwrap();
+        for name in ["z-last", "a-first", "m-middle"] {
+            fs::create_dir_all(snap_dir.join(name)).unwrap();
+        }
+        let names = list_workspace_snapshots(&ws_str, "box1");
+        assert_eq!(
+            names,
+            vec!["a-first", "link-dir", "m-middle", "real-dir", "z-last"]
+        );
+
+        let many_incus: Vec<String> = (0..9).map(|i| format!("incus-{i}")).collect();
+        let mut with_known = many_incus.clone();
+        with_known.push("a-first".to_string());
+        assert_eq!(
+            find_orphan_workspace_snapshots(&with_known, &names),
+            vec!["link-dir", "m-middle", "real-dir", "z-last"]
+        );
+        assert_eq!(
+            find_orphan_workspace_snapshots(
+                &["a-first".to_string(), "real-dir".to_string()],
+                &names
+            ),
+            vec!["link-dir", "m-middle", "z-last"]
+        );
+    }
+
+    #[test]
+    fn workspace_unchanged_since_last_snapshot_compares_times() {
+        let dir = TempDirGuard::new("times");
+        assert!(!workspace_unchanged_since_last_snapshot("", "demo", &[]));
+        assert!(!workspace_unchanged_since_last_snapshot("   ", "demo", &[]));
+        assert!(!workspace_unchanged_since_last_snapshot(
+            &text(&dir.path().join("missing-ws")),
+            "demo",
+            &[]
+        ));
+
+        let ws = dir.path().join("workspaces/box1");
+        fs::create_dir_all(&ws).unwrap();
+        let ws_str = text(&ws);
+        let snap_dir = PathBuf::from(workspace_snapshot_dir(&ws_str, "box1"));
+        let snap0 = snap_dir.join("s0");
+        let snap1 = snap_dir.join("s1");
+        fs::create_dir_all(&snap0).unwrap();
+        fs::create_dir_all(&snap1).unwrap();
+        fs::write(ws.join("file.txt"), "workspace\n").unwrap();
+        fs::write(snap0.join("file.txt"), "older\n").unwrap();
+        fs::write(snap1.join("file.txt"), "newer\n").unwrap();
+
+        let empty_env_dir = PathBuf::from(workspace_snapshot_dir(&ws_str, "empty-env"));
+        fs::create_dir_all(&empty_env_dir).unwrap();
+        assert!(!workspace_unchanged_since_last_snapshot(
+            &ws_str,
+            "empty-env",
+            &["s1".to_string()]
+        ));
+        assert!(!workspace_unchanged_since_last_snapshot(
+            &ws_str,
+            "box1",
+            &["absent".to_string()]
+        ));
+
+        set_mtime(&snap0, 900);
+        set_mtime(&snap0.join("file.txt"), 950);
+        set_mtime(&snap1, 1000);
+        set_mtime(&snap1.join("file.txt"), 1100);
+        set_mtime(&ws, 500);
+        set_mtime(&ws.join("file.txt"), 500);
+        let snapshots = ["s1".to_string(), "s0".to_string()];
+        assert!(workspace_unchanged_since_last_snapshot(
+            &ws_str, "box1", &snapshots
+        ));
+
+        set_mtime(&ws, 2000);
+        set_mtime(&ws.join("file.txt"), 2000);
+        assert!(!workspace_unchanged_since_last_snapshot(
+            &ws_str, "box1", &snapshots
+        ));
+    }
+
+    #[test]
+    fn container_workspace_path_fallbacks() {
+        assert_eq!(
+            container_workspace_path_for("demo", true),
+            CONTAINER_WORKSPACE_PATH
+        );
+        assert_eq!(
+            container_workspace_path_for("", true),
+            CONTAINER_WORKSPACE_PATH
+        );
+        assert_eq!(
+            container_workspace_path_for("  ", false),
+            CONTAINER_WORKSPACE_PATH
+        );
     }
 }

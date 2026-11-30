@@ -498,6 +498,64 @@ pub(crate) mod test_support {
 mod tests {
     use super::test_support::retry_ephemeral_port_probe;
     use super::*;
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, Command, Stdio};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    struct TempDirGuard(PathBuf);
+    impl TempDirGuard {
+        fn new(prefix: &str) -> Self {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let path =
+                std::env::temp_dir().join(format!("aibox-rust-file-access-{prefix}-{nanos}"));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+        fn path(&self) -> &Path {
+            &self.0
+        }
+        fn state_dir(&self) -> String {
+            self.path().join("state").to_string_lossy().into_owned()
+        }
+    }
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn env_input(name: &str, running: bool) -> FileAccessEnvInput {
+        FileAccessEnvInput {
+            name: name.to_string(),
+            running,
+        }
+    }
+
+    /// `sh` keeps the listener argv visible in `/proc` while it waits on `sleep`.
+    fn spawn_listener_stub() -> Child {
+        let mut child = Command::new("sh")
+            .args(["-c", "sleep 60; true", "file", "mount", "demo"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn listener stub");
+        let pid = child.id() as i64;
+        // A freshly forked child has an empty `/proc/<pid>/cmdline` until exec.
+        for _ in 0..100 {
+            if file_access_process_alive(pid, "demo") {
+                return child;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("listener stub never exposed its argv");
+    }
 
     #[test]
     fn attach_file_access_fields_uses_gui_key_names() {
@@ -574,5 +632,193 @@ mod tests {
         assert!(validate_enable_file_access("tpl", false, true, true, true).is_err());
         assert!(validate_enable_file_access("stopped", false, true, false, false).is_err());
         assert!(validate_enable_file_access("running", false, true, false, true).is_ok());
+    }
+
+    #[test]
+    fn file_access_state_files_roundtrip_and_prune() {
+        let dir = TempDirGuard::new("state");
+        let state = dir.state_dir();
+        let started_at = "2026-11-29T00:00:00Z";
+        write_file_access_state(&state, "demo", 4321, 2222, started_at).unwrap();
+        assert_eq!(
+            load_file_access_state(&state, "demo").unwrap(),
+            FileAccessState {
+                name: "demo".to_string(),
+                pid: 4321,
+                port: 2222,
+                started_at: started_at.to_string(),
+            }
+        );
+        assert_eq!(file_access_dir_path(&state), format!("{state}/file-access"));
+        assert!(file_access_state_path(&state, "Dev Box!").ends_with("/file-access/dev-box.json"));
+        assert!(file_access_log_path(&state, "Dev Box!").ends_with("/file-access/dev-box.log"));
+
+        let absent = dir
+            .path()
+            .join("absent-state")
+            .to_string_lossy()
+            .into_owned();
+        assert!(load_file_access_state(&absent, "demo").is_none());
+        assert!(load_file_access_state(&state, "never-written").is_none());
+
+        fs::create_dir_all(file_access_dir_path(&state)).unwrap();
+        let broken = PathBuf::from(file_access_state_path(&state, "broken"));
+        fs::write(&broken, "{not json").unwrap();
+        assert!(load_file_access_state(&state, "broken").is_none());
+
+        let pruned = apply_file_access_state(&state, &[]);
+        assert!(pruned.envs.is_empty());
+        assert!(pruned.pending_kills.is_empty());
+        assert!(!Path::new(&file_access_state_path(&state, "demo")).exists());
+        assert!(!broken.exists());
+    }
+
+    #[test]
+    fn file_access_process_detection_and_failure_log() {
+        let dir = TempDirGuard::new("process");
+        let started_at = "2026-11-29T00:00:00Z";
+        assert!(!file_access_process_alive(0, "demo"));
+        assert!(!file_access_process_alive(-1, "demo"));
+        assert!(!file_access_process_alive(9_999_999, "demo"));
+
+        let mut listener = spawn_listener_stub();
+        let pid = listener.id() as i64;
+        assert!(file_access_process_alive(pid, "demo"));
+        assert!(!file_access_process_alive(pid, ""));
+        assert!(!file_access_process_alive(pid, "other"));
+
+        let state = dir.state_dir();
+        write_file_access_state(&state, "demo", pid, 2222, started_at).unwrap();
+        let log = PathBuf::from(file_access_log_path(&state, "demo"));
+        fs::write(&log, "listener started\n").unwrap();
+        assert_eq!(stop_file_access_process(&state, "demo"), Some(pid));
+        assert!(!Path::new(&file_access_state_path(&state, "demo")).exists());
+        assert!(!log.exists());
+        let _ = listener.kill();
+        let _ = listener.wait();
+
+        let empty_state = dir
+            .path()
+            .join("empty-state")
+            .to_string_lossy()
+            .into_owned();
+        let empty = apply_file_access_state(
+            &empty_state,
+            &[env_input("demo", true), env_input("", true)],
+        );
+        assert_eq!(empty.envs.len(), 2);
+        for env in &empty.envs {
+            assert!(!env.active);
+            assert_eq!(env.port, 0);
+            assert!(env.url.is_empty());
+        }
+        assert!(empty.pending_kills.is_empty());
+
+        let dead_state = dir.path().join("dead-state").to_string_lossy().into_owned();
+        write_file_access_state(&dead_state, "dead", 9_999_999, 2233, started_at).unwrap();
+        let dead_log = PathBuf::from(file_access_log_path(&dead_state, "dead"));
+        fs::write(&dead_log, "listener died\n").unwrap();
+        let stale =
+            apply_file_access_state(&dead_state, &[env_input("", true), env_input("dead", true)]);
+        assert!(!stale.envs[0].active);
+        assert!(!stale.envs[1].active);
+        assert!(stale.pending_kills.is_empty());
+        assert!(!Path::new(&file_access_state_path(&dead_state, "dead")).exists());
+        assert!(!dead_log.exists());
+
+        let stop_state = dir.path().join("stop-state").to_string_lossy().into_owned();
+        let mut stopped_listener = spawn_listener_stub();
+        let stopped_pid = stopped_listener.id() as i64;
+        write_file_access_state(&stop_state, "demo", stopped_pid, 2244, started_at).unwrap();
+        fs::write(file_access_log_path(&stop_state, "demo"), "listener up\n").unwrap();
+        let stopped = apply_file_access_state(&stop_state, &[env_input("demo", false)]);
+        assert_eq!(stopped.envs.len(), 1);
+        assert!(!stopped.envs[0].active);
+        assert_eq!(stopped.envs[0].port, 0);
+        assert!(stopped.envs[0].url.is_empty());
+        assert_eq!(
+            stopped.pending_kills,
+            vec![PendingFileAccessKill {
+                pid: stopped_pid,
+                name: "demo".to_string(),
+            }]
+        );
+        assert!(!Path::new(&file_access_state_path(&stop_state, "demo")).exists());
+        let _ = stopped_listener.kill();
+        let _ = stopped_listener.wait();
+
+        let orphan_state = dir
+            .path()
+            .join("orphan-state")
+            .to_string_lossy()
+            .into_owned();
+        let mut orphan_listener = spawn_listener_stub();
+        let orphan_pid = orphan_listener.id() as i64;
+        write_file_access_state(&orphan_state, "demo", orphan_pid, 2255, started_at).unwrap();
+        let orphan = apply_file_access_state(&orphan_state, &[env_input("other", true)]);
+        assert_eq!(
+            orphan.pending_kills,
+            vec![PendingFileAccessKill {
+                pid: orphan_pid,
+                name: "demo".to_string(),
+            }]
+        );
+        assert!(!Path::new(&file_access_state_path(&orphan_state, "demo")).exists());
+        let _ = orphan_listener.kill();
+        let _ = orphan_listener.wait();
+
+        let failure_log = dir.path().join("failure.log");
+        let failure_path = failure_log.to_str().unwrap();
+        assert_eq!(read_file_access_failure_detail(""), "");
+        assert_eq!(
+            read_file_access_failure_detail(dir.path().join("missing.log").to_str().unwrap()),
+            ""
+        );
+        fs::write(&failure_log, "first\nlast non-empty\n\n   \n").unwrap();
+        assert_eq!(
+            read_file_access_failure_detail(failure_path),
+            "last non-empty"
+        );
+        fs::write(&failure_log, "x".repeat(300)).unwrap();
+        assert_eq!(
+            read_file_access_failure_detail(failure_path),
+            format!("{}...", "x".repeat(MAX_FAILURE_DETAIL_CHARS))
+        );
+        let large = format!(
+            "HEAD_MARKER\n{}\nroot cause at the tail\n",
+            "y".repeat(70 * 1024)
+        );
+        fs::write(&failure_log, &large).unwrap();
+        assert_eq!(
+            read_file_access_failure_detail(failure_path),
+            "root cause at the tail"
+        );
+    }
+
+    #[test]
+    fn file_access_script_and_port_collection() {
+        let dir = TempDirGuard::new("script");
+        let state = dir.state_dir();
+        let log = dir.path().join("listener log.log");
+        let log_path = log.to_str().unwrap();
+        let script = build_file_access_mount_script("demo", 2222, log_path);
+        assert!(
+            script.contains("exec incus file mount 'demo' --listen '127.0.0.1:2222' --no-auth >")
+        );
+        assert!(script.contains(&format!("> '{log_path}' 2>&1")));
+
+        write_file_access_state(&state, "taken", 100, 2222, "2026-11-29T00:00:00Z").unwrap();
+        write_file_access_state(&state, "zero", 101, 0, "2026-11-29T00:00:00Z").unwrap();
+        let access_dir = PathBuf::from(file_access_dir_path(&state));
+        fs::write(access_dir.join("notes.txt"), r#"{"port":9999}"#).unwrap();
+        fs::create_dir_all(access_dir.join("directory.json")).unwrap();
+        fs::write(access_dir.join("broken.json"), "not json").unwrap();
+        assert_eq!(collect_reserved_file_access_ports(&state), vec![2222]);
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port() as i32;
+        assert!(is_local_tcp_port_listening(port));
+        assert!(!is_local_tcp_port_listening(0));
+        assert!(!is_local_tcp_port_listening(70000));
     }
 }
