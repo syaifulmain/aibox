@@ -282,10 +282,13 @@ impl qobject::Backend {
                         format!("Environment '{env_name}' finished creating in the background.")
                     };
                     self.as_mut().set_status_message(&msg);
-                } else if has_exit_code && exit_code != 0 {
-                    self.as_mut().set_error_message(&format!(
-                        "Previous background operation failed: {task_log}"
-                    ));
+                } else if exit_code != 0 {
+                    let msg = if task_log.trim().is_empty() {
+                        format!("Operation failed (exit code {exit_code}).")
+                    } else {
+                        format!("Previous background operation failed: {task_log}")
+                    };
+                    self.as_mut().set_error_message(&msg);
                 }
             }
         }

@@ -14,12 +14,16 @@ mod support;
 use std::env;
 use std::ffi::OsString;
 use std::fs;
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
 
 use aibox_app as _;
 use aibox_core::history::{record_operation_history, RecordOperationParams};
 use aibox_core::task::files::{
-    task_log_path, task_pid_path, write_task_meta, write_task_result, TaskMeta, TaskResult,
+    read_process_start_time, read_task_result, task_log_path, task_meta_path, task_pid_path,
+    task_script_path, write_task_lock, write_task_meta, write_task_result, TaskMeta, TaskResult,
 };
 use aibox_core::task::lock::{acquire_cli_task_lock, release_cli_task_lock};
 use harness::{
@@ -298,6 +302,64 @@ fn assert_history_len(backend: &BackendHandle, minimum: usize) {
     );
 }
 
+fn history_rows(backend: &BackendHandle) -> Vec<Value> {
+    backend
+        .property("operationHistory")
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn append_file(path: &Path, contents: &str) {
+    let mut file = OpenOptions::new()
+        .append(true)
+        .open(path)
+        .expect("open fixture file for append");
+    file.write_all(contents.as_bytes())
+        .expect("append fixture file");
+}
+
+/// Keeps the seeded `sleep` child from outliving a failed assertion.
+struct LiveTaskGuard {
+    child: Child,
+}
+
+impl LiveTaskGuard {
+    fn pid(&self) -> i64 {
+        i64::from(self.child.id())
+    }
+}
+
+impl Drop for LiveTaskGuard {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn seed_live_task(fixture: &Fixture, env_name: &str, log_text: &str) -> LiveTaskGuard {
+    let guard = LiveTaskGuard {
+        child: Command::new("/bin/sleep")
+            .arg("60")
+            .spawn()
+            .expect("spawn live task process"),
+    };
+    let meta = TaskMeta {
+        description: "Background coverage task".to_string(),
+        env_name: env_name.to_string(),
+        target_env_name: env_name.to_string(),
+        downloading_os_id: None,
+        started_at: "2026-11-17T10:00:00".to_string(),
+        reason: None,
+    };
+    write_task_meta(&fixture.state, &meta).expect("write task.meta");
+    write_file(&task_log_path(&fixture.state), log_text);
+    let start_time = read_process_start_time(guard.pid()).expect("read sleep start time");
+    write_task_lock(&fixture.state, guard.pid(), Some(start_time)).expect("write task.pid");
+    assert!(fixture.task_lock_active(false), "seeded lock is not active");
+    guard
+}
+
 fn test_attach_finished_task_reports_success_and_failure() {
     let cases = [
         ("attach-finished-dev", "dev", 0, false, true),
@@ -374,7 +436,7 @@ fn test_attach_tolerates_malformed_and_stale_state() {
         assert!(error_message(&backend).is_empty());
     }
 
-    // Missing log: Finished fallback has no exit marker, so no status is set.
+    // Missing log: no exit marker means the attach fallback fails closed.
     {
         let fixture = Fixture::new("attach-missing-log");
         write_finished_task(&fixture, "dev", 0, "unused");
@@ -383,7 +445,7 @@ fn test_attach_tolerates_malformed_and_stale_state() {
         backend.configure(&fixture.project, true);
         assert!(!backend.busy());
         assert!(status_message(&backend).is_empty());
-        assert!(error_message(&backend).is_empty());
+        assert_eq!(error_message(&backend), "Operation failed (exit code 1).");
     }
 
     // A dead PID with a start time is stale, so attach finishes the task.
@@ -492,6 +554,218 @@ fn test_cancel_task_when_idle_and_repeated() {
     });
     assert_eq!(status_message(&backend), "Operation cancelled.");
     assert!(!fixture.task_lock_active(false));
+}
+
+fn test_attach_live_task_then_completes() {
+    let fixture = Fixture::new("attach-live-complete");
+    let _live = seed_live_task(&fixture, "dev", "@@STAGE:40:Building image\n");
+    let backend = BackendHandle::new();
+    backend.configure(&fixture.project, true);
+    backend.wait_for("live task attach", || backend.busy());
+    assert_eq!(backend.string_property("pendingEnvName"), "dev");
+    assert_eq!(backend.property("taskProgress").as_i64(), Some(40));
+    assert_eq!(backend.string_property("taskStage"), "Building image");
+    assert!(error_message(&backend).is_empty());
+
+    append_file(&task_log_path(&fixture.state), "@@EXIT:0\n");
+    backend.wait_for("live task completion", || !backend.busy());
+    assert_eq!(status_message(&backend), "Environment 'dev' is ready.");
+    assert!(error_message(&backend).is_empty());
+
+    let rows = history_rows(&backend);
+    let entry = rows
+        .iter()
+        .find(|row| row.get("envName").and_then(Value::as_str) == Some("dev"))
+        .expect("completion did not record history");
+    assert_eq!(entry.get("status"), Some(&json!("success")));
+    assert_eq!(entry.get("exitCode"), Some(&json!(0)));
+    let result = read_task_result(&fixture.state).expect("read result.json");
+    assert_eq!(result.exit_code, 0);
+    assert_eq!(result.status, "success");
+    assert!(!task_pid_path(&fixture.state).exists());
+    assert!(!task_meta_path(&fixture.state).exists());
+    assert!(!task_script_path(&fixture.state).exists());
+    assert!(task_log_path(&fixture.state).exists());
+}
+
+fn test_attach_finished_task_with_unrecordable_history() {
+    let fixture = Fixture::new("attach-history-unwritable");
+    write_finished_task(&fixture, "dev", 0, "create finished");
+    write_file(&fixture.state.join("history"), "not a directory");
+    let backend = BackendHandle::new();
+    backend.configure(&fixture.project, true);
+    assert!(!backend.busy());
+    assert!(
+        status_message(&backend).contains("finished creating in the background"),
+        "unexpected status: {}",
+        status_message(&backend)
+    );
+    assert!(error_message(&backend).is_empty());
+    assert!(history_rows(&backend).is_empty());
+
+    let result = read_task_result(&fixture.state).expect("read result.json");
+    assert_eq!(result.exit_code, 0);
+    assert_eq!(result.status, "success");
+    assert!(!task_pid_path(&fixture.state).exists());
+    assert!(!task_meta_path(&fixture.state).exists());
+    assert!(!task_script_path(&fixture.state).exists());
+}
+
+fn test_attach_failed_task_without_log_tail() {
+    let fixture = Fixture::new("attach-failed-no-log-tail");
+    let meta = TaskMeta {
+        description: "Background coverage task".to_string(),
+        env_name: "dev".to_string(),
+        target_env_name: "dev".to_string(),
+        downloading_os_id: None,
+        started_at: "2026-11-17T10:00:00".to_string(),
+        reason: None,
+    };
+    write_task_meta(&fixture.state, &meta).expect("write task.meta");
+    write_file(&task_log_path(&fixture.state), "");
+    write_task_result(
+        &fixture.state,
+        &TaskResult {
+            exit_code: 1,
+            duration_ms: 100,
+            last_stage: String::new(),
+            status: "failed".to_string(),
+        },
+    )
+    .expect("write result.json");
+
+    let backend = BackendHandle::new();
+    backend.configure(&fixture.project, true);
+    assert!(!backend.busy());
+    assert_eq!(backend.string_property("pendingEnvName"), "");
+    assert_eq!(error_message(&backend), "Operation failed (exit code 1).");
+
+    let rows = history_rows(&backend);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].get("status"), Some(&json!("failed")));
+    assert_eq!(rows[0].get("exitCode"), Some(&json!(1)));
+    let result = read_task_result(&fixture.state).expect("read result.json");
+    assert_eq!(result.exit_code, 1);
+    assert_eq!(result.status, "failed");
+    assert!(!task_pid_path(&fixture.state).exists());
+    assert!(!task_meta_path(&fixture.state).exists());
+    assert!(!task_script_path(&fixture.state).exists());
+
+    // A marker-less failure with a log tail must not silently report success.
+    let fixture = Fixture::new("attach-failed-log-tail");
+    let meta = TaskMeta {
+        description: "Background coverage task".to_string(),
+        env_name: "dev".to_string(),
+        target_env_name: "dev".to_string(),
+        downloading_os_id: None,
+        started_at: "2026-11-17T10:00:00".to_string(),
+        reason: None,
+    };
+    write_task_meta(&fixture.state, &meta).expect("write task.meta");
+    let tail = "failed before exit marker\n";
+    write_file(&task_log_path(&fixture.state), tail);
+    write_task_result(
+        &fixture.state,
+        &TaskResult {
+            exit_code: 1,
+            duration_ms: 100,
+            last_stage: String::new(),
+            status: "failed".to_string(),
+        },
+    )
+    .expect("write result.json");
+
+    let backend = BackendHandle::new();
+    backend.configure(&fixture.project, true);
+    assert!(!backend.busy());
+    assert_eq!(
+        error_message(&backend),
+        "Previous background operation failed: failed before exit marker"
+    );
+
+    // Whitespace-only tails carry no diagnostic value and use the exit-code message.
+    let fixture = Fixture::new("attach-failed-whitespace-tail");
+    write_task_meta(&fixture.state, &meta).expect("write task.meta");
+    write_file(&task_log_path(&fixture.state), "   \n");
+    write_task_result(
+        &fixture.state,
+        &TaskResult {
+            exit_code: 1,
+            duration_ms: 100,
+            last_stage: String::new(),
+            status: "failed".to_string(),
+        },
+    )
+    .expect("write result.json");
+
+    let backend = BackendHandle::new();
+    backend.configure(&fixture.project, true);
+    assert_eq!(error_message(&backend), "Operation failed (exit code 1).");
+}
+
+fn test_cancel_pending_env_cleanup() {
+    let fixture = Fixture::new("cancel-pending-cleanup");
+    let workspace = fixture.workspaces.join("pendingbox");
+    fs::create_dir_all(&workspace).expect("create pending workspace");
+    let _live = seed_live_task(&fixture, "pendingbox", "@@STAGE:40:Creating environment\n");
+    let backend = BackendHandle::new();
+    backend.configure(&fixture.project, true);
+    backend.wait_for("pending task attach", || backend.busy());
+    assert_eq!(backend.string_property("pendingEnvName"), "pendingbox");
+    backend.clear_error();
+
+    backend.invoke("cancelTask", json!([]));
+    assert!(!backend.busy());
+    assert_eq!(status_message(&backend), "Operation cancelled.");
+    assert!(error_message(&backend).is_empty());
+    assert_eq!(backend.string_property("pendingEnvName"), "");
+
+    backend.wait_for("cancelled history", || {
+        history_rows(&backend).iter().any(|row| {
+            row.get("status") == Some(&json!("cancelled"))
+                && row.get("exitCode") == Some(&json!(130))
+        })
+    });
+    backend.wait_for("cleanup delete call", || {
+        fixture.stub_log().contains("delete pendingbox --force")
+    });
+    backend.wait_for("pending workspace cleanup", || !workspace.exists());
+    let result = read_task_result(&fixture.state).expect("read result.json");
+    assert_eq!(result.exit_code, 130);
+    assert_eq!(result.status, "cancelled");
+    assert!(!fixture.task_lock_active(false));
+}
+
+fn test_task_launch_failure_when_mv_fails() {
+    let fixture = Fixture::new("task-launch-mv-failure");
+    let backend = BackendHandle::new();
+    backend.configure(&fixture.project, true);
+    backend.wait_for_environments(3);
+    backend.clear_error();
+
+    let mv_stub = fixture.bin.join("mv");
+    let setsid_stub = fixture.bin.join("setsid");
+    write_executable(&mv_stub, "#!/bin/sh\nexit 1\n");
+    // The launch command reports failure through `mv`; stub `setsid` so the
+    // detached task itself cannot race the assertions below.
+    write_executable(&setsid_stub, "#!/bin/sh\nexit 0\n");
+
+    let before = incus_call_count(&fixture);
+    backend.invoke("setEgressRecording", json!(["dev", true]));
+    assert_eq!(error_message(&backend), "Could not launch background task.");
+    assert!(!backend.busy());
+    assert_eq!(backend.string_property("pendingEnvName"), "");
+    assert!(!task_pid_path(&fixture.state).exists());
+    assert!(!fixture.task_lock_active(false));
+    assert_eq!(
+        incus_call_count(&fixture),
+        before,
+        "failed launch reached Incus:\n{}",
+        fixture.stub_log()
+    );
+
+    fs::remove_file(&mv_stub).expect("remove mv stub");
+    fs::remove_file(&setsid_stub).expect("remove setsid stub");
 }
 
 fn test_task_launch_failure_resets_state() {
@@ -947,6 +1221,26 @@ fn main() {
         (
             "cancel_task_when_idle_and_repeated",
             test_cancel_task_when_idle_and_repeated,
+        ),
+        (
+            "attach_live_task_then_completes",
+            test_attach_live_task_then_completes,
+        ),
+        (
+            "attach_finished_task_with_unrecordable_history",
+            test_attach_finished_task_with_unrecordable_history,
+        ),
+        (
+            "attach_failed_task_without_log_tail",
+            test_attach_failed_task_without_log_tail,
+        ),
+        (
+            "cancel_pending_env_cleanup",
+            test_cancel_pending_env_cleanup,
+        ),
+        (
+            "task_launch_failure_when_mv_fails",
+            test_task_launch_failure_when_mv_fails,
         ),
         (
             "task_launch_failure_resets_state",
