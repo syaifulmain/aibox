@@ -88,6 +88,19 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### Central Size and Exclude Validation (session 48)
+
+- **One validation path for disk/RAM/CPU and diff excludes**: `validate_diff_exclude_pattern` and `validate_diff_excludes` reject absolute patterns, `..` traversal, and control characters, and `save_diff_excludes` now returns a typed `ConfigError` that surfaces in the QML save action instead of dropping the offending pattern; empty input still saves an empty list and safe globs (`node_modules/`, `*.log`, `./build`) still pass through deduplicated. `MAX_SIZE_BYTES` (64 TiB) rejects extreme specs in `parse_size_bytes` instead of saturating the `i64` cast, and `validated_size_options`/`validated_swap_options` apply the same cap, so `saveCreateOptions` and the config normalization path agree. CPU bounds now come from the shared `MIN_CPU_OPTIONS_CORES`/`MAX_CPU_OPTIONS_CORES` constants instead of a duplicated `1..=1024` literal.
+- **No JSON or default change**: the config schema, field names, and default option lists are untouched; only invalid input is rejected. Every pattern that already lived in a saved config still loads.
+- **Verification**: `./bin/check -p aibox-core --lib util::size`, `--lib config::settings::safety`, `--test golden` (settings replay unchanged), and the linted `./bin/check -p aibox-app --test backend_small_domains` passed. The full suite was not run.
+
+### Unique Backup Export Names (session 47)
+
+- **A second export in the same second no longer overwrites the first**: `aibox_core::backup::export::prepare_unique_archive_paths` walks `-2`, `-3`, ... until neither the archive nor its `.manifest.json` sidecar occupies the name, and the workspace archive carries the same suffix as its pair. Both backend export paths (`exportEnvironment` and `exportAndWipeEnvironment`) now build their destinations through one `export_destinations` helper, so the two paths cannot drift.
+- **Compatible names**: the first export keeps the historical `<env>-<YYYYMMDD-HHMMSS>.<ext>` name; only collisions gain a suffix.
+- **Verification**: new unit tests for the helper (collision walk, taken workspace/manifest names, no-workspace exports) and a new `backend_ops_edges` scenario that fills the backups directory with sentinel archives for the current stamp window and proves each one survives, with the new pair carrying one shared suffix and its manifest. `./bin/check -p aibox-core --lib backup::export`, the inner-loop debug run, and the final linted `./bin/check -p aibox-app --test backend_ops_edges` passed.
+- **Harness follow-up**: `test(harness)` added `Fixture::wait_for_stub_idle` because the busy-path assertions snapshotted the fake Incus call count while a background task was still emitting its own commands; the demo OS-image entry points also stopped starting real Incus tasks.
+
 ### Workspace and Provisioning Edge Contracts (session 46)
 
 - **Four new `backend_ops_edges` scenarios**: a `file mount`-only Incus stub failure leaves no access state or log, reports the listener detail, releases its port, and a repaired stub reuses that same port on retry; an rsync failure publishes a JSON summary error with empty entries and cleared loading, while a later successful generation kills the 60-second stale rsync before it can publish; create/clone/resource validation rejects empty, duplicate, illegal, missing-source, and zero/negative/oversized inputs before a task starts, and valid quotas reach the recorded CLI arguments; demo mode serves diff entries and copy status without rsync/Incus calls or a file-access state file.
