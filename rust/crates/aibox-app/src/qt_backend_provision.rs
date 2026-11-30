@@ -490,7 +490,7 @@ impl qobject::Backend {
 
     pub fn download_os_image(mut self: Pin<&mut Self>, os_id: &QString) {
         let os_id_text = os_id.to_string();
-        if os_id_text.is_empty() || *self.busy() {
+        if os_id_text.is_empty() || *self.busy() || self.demo_mode {
             return;
         }
         let is_task_locked = is_task_lock_active(Path::new(&self.engine.paths.state_dir), false).0;
@@ -517,7 +517,7 @@ impl qobject::Backend {
 
     pub fn remove_os_image(mut self: Pin<&mut Self>, os_id: &QString) {
         let os_id_text = os_id.to_string();
-        if os_id_text.is_empty() || *self.busy() {
+        if os_id_text.is_empty() || *self.busy() || self.demo_mode {
             return;
         }
         let plan = prepare_remove_os_image(&os_id_text, &self.engine.config.os_storage_path);
