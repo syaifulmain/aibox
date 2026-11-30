@@ -29,6 +29,16 @@ path = "tests/backend_domains.rs"
 harness = false
 
 [[test]]
+name = "backend_small_domains"
+path = "tests/backend_small_domains.rs"
+harness = false
+
+[[test]]
+name = "translator"
+path = "tests/translator.rs"
+harness = false
+
+[[test]]
 name = "qml_interactions"
 path = "tests/qml_interactions.rs"
 harness = false

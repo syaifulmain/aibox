@@ -87,6 +87,16 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### Small Backend Domains, Watch and Translator Coverage (session 37)
+
+- **New `backend_small_domains` binary (11 tests)**: offscreen `Backend` scenarios for network guard/port/allowlist edges, config validation/corrupt state/catalog/preset/first-run paths, sessions replay/delete/history/record overrides, secrets validation and assignment edges, runtime path/selection edges, and window-activity watch transitions. Every test runs against the shared fixture with fake Incus and stubbed desktop helpers, and rejected calls are checked for absent Incus activity.
+- **New `translator` binary (3 tests)**: lookup and plural forms, malformed and missing catalogs, and language fallback/reconfigure through `TranslatorState`, with no QML engine involved.
+- **Test-only translator probes**: `aibox_test_translator_*` and `aibox_test_backend_selected_index_spy_*` in `cpp/shim/test_helpers.{h,cpp}` expose catalog translation, language, emptiness, and `selectedIndexChanged` counts to the custom Rust harnesses. The probes build only in test binaries and add no production behaviour.
+- **Watch testability**: `merge_scheduled_entry` was moved verbatim out of `SchedulerState::schedule`; locking, notification, and worker startup are unchanged. Five inline unit tests pin flag OR-ing, newest `run_at`, insertion order, deduplication, and worker-free merging; the existing `adaptive_poll_interval` test stays. Three inline `qt_translator.rs` tests cover `default_language_file`, `language_watch_dirs`, and `translator_content_hash`.
+- **Measured coverage**: one `./bin/coverage -p aibox-app --lcov /tmp/opencode/session37-app-lcov-final.info` run measured **81.39%** (5745 LH / 7059 LF), up from 79.36% (+2.03 points); `--check` passed. Missed lines before -> after: `qt_backend_network.rs` 90 -> 87, `qt_backend_config.rs` 96 -> 58, `qt_backend_watch.rs` 84 -> 74, `qt_backend_sessions.rs` 41 -> 7, `qt_backend_secrets.rs` 34 -> 8, `qt_backend_runtime.rs` 31 -> 27, `qt_translator.rs` 29 -> 14. LF rose because new inline test modules count as source; covered production lines increased more than LF.
+- **Ratchet**: `rust/coverage-app-baseline.txt` moves from 79.36 to exactly 81.39 because the gain exceeds the 0.5-point threshold. The core baseline is untouched.
+- **Verification**: targeted format, clippy, integration binaries, inline module filters, and lint binaries only, all passing. The full suite, `./bin/test`, `./bin/install`, coverage beyond the single measurement, mutation, fuzz, real-host, and visual/QML matrix were not run. Golden fixtures, dependencies, QML, i18n, and public formats are unchanged; README needs no update. Production issues found while testing are recorded as `baru` in `temp/NOTES.md` and deliberately not fixed here.
+
 ### Parser, Display, Snapshot, and Workspace Coverage (session 36)
 
 - **Parser and Incus list**: unit tests now cover hash/change detection against

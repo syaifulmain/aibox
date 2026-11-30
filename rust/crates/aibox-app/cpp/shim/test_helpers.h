@@ -30,6 +30,9 @@ int aibox_test_backend_property(void *ptr, const char *name, char *buf, int buf_
 void *aibox_test_backend_environments_spy_new(void *ptr);
 int aibox_test_backend_environments_spy_count(void *spy);
 void aibox_test_backend_environments_spy_free(void *spy);
+void *aibox_test_backend_selected_index_spy_new(void *ptr);
+int aibox_test_backend_selected_index_spy_count(void *spy);
+void aibox_test_backend_selected_index_spy_free(void *spy);
 
 void *aibox_test_theme_new(void);
 void aibox_test_theme_free(void *ptr);
@@ -39,6 +42,13 @@ int aibox_test_theme_string_prop(void *ptr, const char *prop_name, char *buf, in
 void *aibox_test_theme_spy_new(void *ptr);
 int aibox_test_theme_spy_count(void *spy);
 void aibox_test_theme_spy_free(void *spy);
+
+void *aibox_test_translator_new(void);
+void aibox_test_translator_free(void *ptr);
+void aibox_test_translator_configure(void *ptr, const char *language_file, const char *catalog_directory);
+int aibox_test_translator_language(void *ptr, char *buf, int buf_len);
+bool aibox_test_translator_is_empty(void *ptr);
+int aibox_test_translator_translate(void *ptr, const char *source_text, int n, char *buf, int buf_len);
 
 int aibox_test_qml_smoke(char *err_buf, int err_buf_len);
 int aibox_test_qml_smoke_with_theme(const char *theme_dir, char *err_buf, int err_buf_len);

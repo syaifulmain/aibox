@@ -403,6 +403,28 @@ void aibox_test_backend_environments_spy_free(void *spy) {
     delete s;
 }
 
+struct SelectedIndexChangedSpy {
+    int count = 0;
+    QMetaObject::Connection conn;
+};
+
+void *aibox_test_backend_selected_index_spy_new(void *ptr) {
+    auto *b = static_cast<Backend *>(ptr);
+    auto *spy = new SelectedIndexChangedSpy();
+    spy->conn = QObject::connect(b, &Backend::selectedIndexChanged, b, [spy]() { ++spy->count; });
+    return spy;
+}
+
+int aibox_test_backend_selected_index_spy_count(void *spy) {
+    return static_cast<SelectedIndexChangedSpy *>(spy)->count;
+}
+
+void aibox_test_backend_selected_index_spy_free(void *spy) {
+    auto *s = static_cast<SelectedIndexChangedSpy *>(spy);
+    QObject::disconnect(s->conn);
+    delete s;
+}
+
 void *aibox_test_theme_new(void) {
     return new Theme();
 }
@@ -447,6 +469,42 @@ void aibox_test_theme_spy_free(void *spy) {
     auto *s = static_cast<ThemeChangedSpy *>(spy);
     QObject::disconnect(s->conn);
     delete s;
+}
+
+// Test-only probes: exercise the real TranslatorState catalog without QML.
+void *aibox_test_translator_new(void) {
+    return new TranslatorState();
+}
+
+void aibox_test_translator_free(void *ptr) {
+    delete static_cast<TranslatorState *>(ptr);
+}
+
+void aibox_test_translator_configure(void *ptr, const char *language_file, const char *catalog_directory) {
+    auto *state = static_cast<TranslatorState *>(ptr);
+    state->configure(QString::fromUtf8(language_file ? language_file : ""),
+                     QString::fromUtf8(catalog_directory ? catalog_directory : ""));
+}
+
+int aibox_test_translator_language(void *ptr, char *buf, int buf_len) {
+    auto *state = static_cast<TranslatorState *>(ptr);
+    return copy_to_buf(state->getLanguage(), buf, buf_len);
+}
+
+bool aibox_test_translator_is_empty(void *ptr) {
+    TranslatorShim shim(static_cast<TranslatorState *>(ptr));
+    return shim.isEmpty();
+}
+
+int aibox_test_translator_translate(void *ptr, const char *source_text, int n, char *buf, int buf_len) {
+    TranslatorShim shim(static_cast<TranslatorState *>(ptr));
+    const QString translated = shim.translate(
+        nullptr, source_text ? source_text : "", nullptr, n);
+    QJsonObject result;
+    result.insert(QStringLiteral("found"), !translated.isNull());
+    result.insert(QStringLiteral("text"), translated);
+    return copy_to_buf(
+        QString::fromUtf8(compact_json(result)), buf, buf_len);
 }
 
 int aibox_test_qml_smoke(char *err_buf, int err_buf_len) {

@@ -21,6 +21,39 @@ struct ScheduledEntry {
     job: ScheduledJobKind,
 }
 
+fn merge_scheduled_entry(
+    entries: &mut Vec<ScheduledEntry>,
+    run_at: Instant,
+    job: ScheduledJobKind,
+) {
+    match job {
+        ScheduledJobKind::Refresh { include_catalog } => {
+            let mut merged_catalog = include_catalog;
+            entries.retain(|entry| {
+                if let ScheduledJobKind::Refresh {
+                    include_catalog: prev,
+                } = entry.job
+                {
+                    merged_catalog |= prev;
+                    false
+                } else {
+                    true
+                }
+            });
+            entries.push(ScheduledEntry {
+                run_at,
+                job: ScheduledJobKind::Refresh {
+                    include_catalog: merged_catalog,
+                },
+            });
+        }
+        ScheduledJobKind::ClearStatus => {
+            entries.retain(|entry| !matches!(entry.job, ScheduledJobKind::ClearStatus));
+            entries.push(ScheduledEntry { run_at, job });
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct TaskWatchConfig {
     pub(crate) state_dir: String,
@@ -55,32 +88,7 @@ impl SchedulerState {
     ) {
         let run_at = Instant::now() + delay;
         if let Ok(mut guard) = self.queue.lock() {
-            match job {
-                ScheduledJobKind::Refresh { include_catalog } => {
-                    let mut merged_catalog = include_catalog;
-                    guard.retain(|entry| {
-                        if let ScheduledJobKind::Refresh {
-                            include_catalog: prev,
-                        } = entry.job
-                        {
-                            merged_catalog |= prev;
-                            false
-                        } else {
-                            true
-                        }
-                    });
-                    guard.push(ScheduledEntry {
-                        run_at,
-                        job: ScheduledJobKind::Refresh {
-                            include_catalog: merged_catalog,
-                        },
-                    });
-                }
-                ScheduledJobKind::ClearStatus => {
-                    guard.retain(|entry| !matches!(entry.job, ScheduledJobKind::ClearStatus));
-                    guard.push(ScheduledEntry { run_at, job });
-                }
-            }
+            merge_scheduled_entry(&mut guard, run_at, job);
             self.cv.notify_all();
         }
 
@@ -474,6 +482,97 @@ impl qobject::Backend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn refresh(include_catalog: bool) -> ScheduledJobKind {
+        ScheduledJobKind::Refresh { include_catalog }
+    }
+
+    fn entry(run_at: Instant, job: ScheduledJobKind) -> ScheduledEntry {
+        ScheduledEntry { run_at, job }
+    }
+
+    fn assert_entry(actual: &ScheduledEntry, run_at: Instant, job: ScheduledJobKind) {
+        assert_eq!(actual.run_at, run_at);
+        assert_eq!(actual.job, job);
+    }
+
+    #[test]
+    fn merge_refresh_or_s_catalog_and_uses_newest_run_at() {
+        let older = Instant::now();
+        let newer = older + Duration::from_millis(5);
+        let mut entries = vec![entry(older, refresh(false))];
+
+        merge_scheduled_entry(&mut entries, newer, refresh(true));
+
+        assert_eq!(entries.len(), 1);
+        assert_entry(&entries[0], newer, refresh(true));
+    }
+
+    #[test]
+    fn merge_refresh_after_clear_status_keeps_insertion_order() {
+        let first = Instant::now();
+        let second = first + Duration::from_millis(5);
+        let mut entries = vec![entry(first, ScheduledJobKind::ClearStatus)];
+
+        merge_scheduled_entry(&mut entries, second, refresh(false));
+
+        assert_eq!(entries.len(), 2);
+        assert_entry(&entries[0], first, ScheduledJobKind::ClearStatus);
+        assert_entry(&entries[1], second, refresh(false));
+    }
+
+    #[test]
+    fn merge_repeated_clear_status_leaves_one_entry_at_newest_run_at() {
+        let first = Instant::now();
+        let second = first + Duration::from_millis(5);
+        let mut entries = vec![entry(first, ScheduledJobKind::ClearStatus)];
+
+        merge_scheduled_entry(&mut entries, second, ScheduledJobKind::ClearStatus);
+
+        assert_eq!(entries.len(), 1);
+        assert_entry(&entries[0], second, ScheduledJobKind::ClearStatus);
+    }
+
+    #[test]
+    fn merge_preserves_unrelated_entries() {
+        let first = Instant::now();
+        let second = first + Duration::from_millis(5);
+        let third = second + Duration::from_millis(5);
+        let mut entries = vec![
+            entry(first, ScheduledJobKind::ClearStatus),
+            entry(second, refresh(false)),
+        ];
+
+        merge_scheduled_entry(&mut entries, third, refresh(true));
+
+        assert_eq!(entries.len(), 2);
+        assert_entry(&entries[0], first, ScheduledJobKind::ClearStatus);
+        assert_entry(&entries[1], third, refresh(true));
+
+        merge_scheduled_entry(&mut entries, third, ScheduledJobKind::ClearStatus);
+
+        assert_eq!(entries.len(), 2);
+        assert_entry(&entries[0], third, refresh(true));
+        assert_entry(&entries[1], third, ScheduledJobKind::ClearStatus);
+    }
+
+    #[test]
+    fn merge_does_not_start_the_worker() {
+        let scheduler = SchedulerState::default();
+        let now = Instant::now();
+        let mut entries = Vec::new();
+
+        merge_scheduled_entry(&mut entries, now, refresh(false));
+        merge_scheduled_entry(&mut entries, now, ScheduledJobKind::ClearStatus);
+
+        assert_eq!(entries.len(), 2);
+        assert!(!scheduler.started.load(Ordering::Relaxed));
+        assert!(scheduler.queue.lock().expect("test queue").is_empty());
+    }
+
+    // `reconfigure_task_watch` reads the QObject's `engine.paths` and mutates its
+    // lock/Condvar pair, so it has no pure seam to unit-test here. Its configure
+    // path is exercised by the offscreen Backend integration tests.
 
     #[test]
     fn adaptive_poll_interval_scales_by_window_and_running_state() {
