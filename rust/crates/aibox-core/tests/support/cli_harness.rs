@@ -7,11 +7,12 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use crate::support::fake_incus::FakeIncus;
 
-const ENV_KEYS: [&str; 5] = [
+const ENV_KEYS: [&str; 6] = [
     "HOME",
     "XDG_CONFIG_HOME",
     "AIBOX_LOCATION_FILE",
     "AIBOX_SECRETS_PATH",
+    "AIBOX_THEME_DIR",
     "USER",
 ];
 

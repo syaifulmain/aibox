@@ -88,6 +88,12 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### CLI Dispatch and Command Error Contracts (session 45)
+
+- **Five new `cli_e2e` scenarios**: `theme render-icon` writes an SVG to a valid output path but exits 1 with `Error:`-prefixed stderr and no stdout when the parent is a regular file; `healthcheck` rejects `--set "bad target"`, an invalid URL, port `0`, and whitespace-only targets with exit 2, no stdout, and no shell script; `svc` forwards script stderr (or stdout when stderr is empty) on exit 1 and refuses a stopped environment without running a script; `ssh-config` reports an injected `incus list` failure on the unfiltered path, emits only the named environment with exactly one `incus list` call, and renders all non-template stanzas in sorted order; unknown command, unknown help topic, and `--dry-run` on `list` all exit 2 with `Error:` plus `Usage: aibox`, while a valid empty argv reaches the separate `Command::None` usage arm without an error message.
+- **No production change**: the scenarios pin existing exit-code, stderr, and side-effect contracts through `CaptureIo`/`FakeRunner`/`FakeIncus`; no binary, help text, or golden fixture changed. `AIBOX_THEME_DIR` points at a copied Tokyo Night fixture, the rendered SVG must carry its `#7aa2f7` accent, and the variable was added to `EnvGuard`'s restored key list so an exported developer value survives the test.
+- **Verification**: inner-loop `./bin/check -p aibox-core --test cli_e2e --no-lint` and `./bin/check -p aibox-core --test cli_config_e2e --no-lint` passed, as did the final linted `./bin/check -p aibox-core --test cli_e2e` (33 tests, no new warnings). Coverage was not measured because no production code changed; the full suite was not run.
+
 ### Backend Task Attach, Failure Reporting, and Cancel Cleanup (session 44)
 
 - **Silent attach failure fixed**: `Backend::attach_existing_task` now reports a failed finished task even when the log has no `@@EXIT` marker. With an empty or whitespace-only tail it shows `Operation failed (exit code <code>).`; with a diagnostic log tail it reports `Previous background operation failed: <log>`. A marker-less failure with a tail was silent before this session and is now reported too. History status, exit code, and the on-disk state format are unchanged.

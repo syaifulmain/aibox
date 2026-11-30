@@ -2028,3 +2028,257 @@ fn diff_without_a_name_selects_the_newest_workspace_snapshot() {
         io.stdout_str()
     );
 }
+
+// ---------------------------------------------------------------------------
+// Session 45: CLI dispatch and command error contracts
+// ---------------------------------------------------------------------------
+
+#[test]
+fn theme_render_icon_reports_write_failures() {
+    let fake = FakeIncus::new();
+    let mut env = EnvGuard::isolate(&fake);
+    let theme_dir = fake.root().join("theme");
+    fs::create_dir_all(&theme_dir).expect("create theme dir");
+    let theme_fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/themes/tokyo-night.toml");
+    fs::copy(&theme_fixture, theme_dir.join("colors.toml")).expect("seed theme colors");
+    env.set(
+        "AIBOX_THEME_DIR",
+        Some(theme_dir.to_string_lossy().as_ref()),
+    );
+
+    let icons_dir = fake.root().join("icons");
+    fs::create_dir_all(&icons_dir).expect("create icons dir");
+    let output = icons_dir.join("aibox.svg");
+    let output_arg = output.to_string_lossy().to_string();
+    let runner = FakeRunner::new(&fake);
+    let mut ok_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(
+            &fake,
+            &runner,
+            &mut ok_io,
+            &["theme", "render-icon", "--output", &output_arg]
+        ),
+        0
+    );
+    assert!(
+        ok_io.stdout_str().is_empty(),
+        "stdout: {}",
+        ok_io.stdout_str()
+    );
+    assert!(
+        ok_io.stderr_str().is_empty(),
+        "stderr: {}",
+        ok_io.stderr_str()
+    );
+    let svg = fs::read_to_string(&output).expect("read rendered icon");
+    assert!(svg.starts_with("<svg"), "svg: {svg}");
+    assert!(svg.contains("#7aa2f7"), "theme override was ignored: {svg}");
+
+    let parent_file = fake.root().join("regular-parent");
+    fs::write(&parent_file, b"not a directory").expect("create regular parent");
+    let bad_output = parent_file.join("aibox.svg");
+    let bad_output_arg = bad_output.to_string_lossy().to_string();
+    let mut fail_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(
+            &fake,
+            &runner,
+            &mut fail_io,
+            &["theme", "render-icon", "--output", &bad_output_arg]
+        ),
+        1
+    );
+    assert!(
+        fail_io.stderr_str().starts_with("Error:"),
+        "stderr: {}",
+        fail_io.stderr_str()
+    );
+    assert!(
+        fail_io.stdout_str().is_empty(),
+        "stdout: {}",
+        fail_io.stdout_str()
+    );
+    assert!(!bad_output.exists());
+}
+
+#[test]
+fn healthcheck_rejects_invalid_targets_on_set_and_probe() {
+    let fake = FakeIncus::new();
+    let _env = EnvGuard::isolate(&fake);
+    let _system = project_config(&fake);
+    seed_default_environment(&fake, "web", true);
+    let runner = FakeRunner::new(&fake);
+
+    for (argv, expected) in [
+        (
+            vec!["healthcheck", "web", "--set", "bad target"],
+            "Health check target cannot contain whitespace or control characters.",
+        ),
+        (
+            vec!["healthcheck", "web", "--url", "ftp://example-host/health"],
+            "Health check target must be http(s)://..., host:port, or a port number",
+        ),
+        (
+            vec!["healthcheck", "web", "--url", "0"],
+            "Port must be between 1 and 65535.",
+        ),
+        (
+            vec!["healthcheck", "web", "--set", "   "],
+            "Health check target cannot be empty.",
+        ),
+    ] {
+        let scripts_before = runner.bash_script_count();
+        let mut io = CaptureIo::new();
+        assert_eq!(run_cli(&fake, &runner, &mut io, &argv), 2, "{argv:?}");
+        assert!(
+            io.stderr_str().contains(expected),
+            "{argv:?}: {}",
+            io.stderr_str()
+        );
+        assert!(io.stdout_str().is_empty(), "{argv:?}: {}", io.stdout_str());
+        assert_eq!(
+            runner.bash_script_count(),
+            scripts_before,
+            "{argv:?} executed a shell script"
+        );
+    }
+}
+
+#[test]
+fn svc_reports_script_failures() {
+    let fake = FakeIncus::new();
+    let _env = EnvGuard::isolate(&fake);
+    let _system = project_config(&fake);
+    seed_default_environment(&fake, "web", true);
+    seed_default_environment(&fake, "idle", false);
+    let runner = FakeRunner::new(&fake);
+
+    fake.set_exec_output("", "unit failed\n", 1);
+    let mut stderr_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(
+            &fake,
+            &runner,
+            &mut stderr_io,
+            &["svc", "web", "restart", "nginx"]
+        ),
+        1
+    );
+    assert_eq!(stderr_io.stderr_str(), "unit failed\n");
+    assert!(stderr_io.stdout_str().is_empty());
+
+    fake.set_exec_output("stdout failure\n", "", 1);
+    let mut stdout_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(&fake, &runner, &mut stdout_io, &["svc", "web", "list"]),
+        1
+    );
+    assert_eq!(stdout_io.stderr_str(), "stdout failure\n");
+    assert!(stdout_io.stdout_str().is_empty());
+
+    let scripts_before = runner.bash_script_count();
+    let mut stopped_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(&fake, &runner, &mut stopped_io, &["svc", "idle", "list"]),
+        1
+    );
+    assert!(stopped_io
+        .stderr_str()
+        .contains("Environment 'idle' is not running"));
+    assert!(stopped_io.stdout_str().is_empty());
+    assert_eq!(runner.bash_script_count(), scripts_before);
+}
+
+#[test]
+fn ssh_config_refresh_failure_and_name_filtering() {
+    let fake = FakeIncus::new();
+    let _env = EnvGuard::isolate(&fake);
+    let _system = project_config(&fake);
+    seed_default_environment(&fake, "zeta", true);
+    seed_default_environment(&fake, "alpha", true);
+    seed_template(&fake, "tpl");
+    fake.set_fail_on("list");
+
+    let fail_runner = FakeRunner::new(&fake);
+    let mut fail_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(&fake, &fail_runner, &mut fail_io, &["ssh-config"]),
+        1
+    );
+    assert!(
+        fail_io.stderr_str().starts_with("Error:"),
+        "stderr: {}",
+        fail_io.stderr_str()
+    );
+    assert!(fail_io.stdout_str().is_empty());
+    assert!(fail_runner.calls().iter().any(|(program, args)| {
+        program == "incus" && args.first().is_some_and(|arg| arg == "list")
+    }));
+
+    fake.clear_fail_on();
+
+    let named_runner = FakeRunner::new(&fake);
+    let mut named_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(
+            &fake,
+            &named_runner,
+            &mut named_io,
+            &["ssh-config", "alpha"]
+        ),
+        0
+    );
+    let named_out = named_io.stdout_str();
+    assert!(named_out.contains("Host aibox-alpha"), "{named_out}");
+    assert!(!named_out.contains("Host aibox-zeta"), "{named_out}");
+    assert!(named_io.stderr_str().is_empty());
+    let named_calls = named_runner.calls();
+    assert_eq!(named_calls.len(), 1, "{named_calls:?}");
+    assert_eq!(named_calls[0].0, "incus");
+    assert_eq!(
+        named_calls[0].1.first().map(String::as_str),
+        Some("list"),
+        "{named_calls:?}"
+    );
+
+    let mut all_io = CaptureIo::new();
+    assert_eq!(
+        run_cli(&fake, &FakeRunner::new(&fake), &mut all_io, &["ssh-config"]),
+        0
+    );
+    let all_out = all_io.stdout_str();
+    let alpha_pos = all_out.find("Host aibox-alpha").expect("alpha stanza");
+    let zeta_pos = all_out.find("Host aibox-zeta").expect("zeta stanza");
+    assert!(alpha_pos < zeta_pos, "{all_out}");
+    assert!(!all_out.contains("Host aibox-tpl"), "{all_out}");
+}
+
+#[test]
+fn unknown_command_and_usage_exit_codes() {
+    let fake = FakeIncus::new();
+    let _env = EnvGuard::isolate(&fake);
+    let runner = FakeRunner::new(&fake);
+
+    let mut none_io = CaptureIo::new();
+    assert_eq!(run_cli(&fake, &runner, &mut none_io, &[]), 2);
+    assert!(none_io.stdout_str().is_empty());
+    assert!(none_io.stderr_str().is_empty());
+
+    for (argv, error) in [
+        (vec!["bogus"], "Error: Unknown command"),
+        (vec!["help", "bogus"], "Error: Unknown help topic"),
+        (
+            vec!["list", "--dry-run"],
+            "Error: --dry-run is only supported for 'up'.",
+        ),
+    ] {
+        let mut io = CaptureIo::new();
+        assert_eq!(run_cli(&fake, &runner, &mut io, &argv), 2, "{argv:?}");
+        let stderr = io.stderr_str();
+        assert!(stderr.starts_with(error), "{argv:?}: {stderr}");
+        assert!(stderr.contains("Usage: aibox"), "{argv:?}: {stderr}");
+        assert!(io.stdout_str().is_empty(), "{argv:?}");
+    }
+}
