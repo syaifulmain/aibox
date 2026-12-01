@@ -15,10 +15,16 @@ jobs:
     env:
       QT_QPA_PLATFORM: offscreen
       CARGO_TERM_COLOR: always
+      # Same pinned toolchain as the visual job: qmllint 6.12.0 keeps the
+      # per-category baseline meaningful instead of chasing rolling Arch.
+      ARCHIVE_SNAPSHOT: "2026/11/27"
     steps:
-      - name: Install Arch build and test dependencies
+      - name: Pin the Arch Linux Archive snapshot
         run: |
-          pacman -Syu --noconfirm --needed \
+          cat > /etc/pacman.d/mirrorlist <<EOF
+          Server=https://archive.archlinux.org/repos/${ARCHIVE_SNAPSHOT}/\$repo/os/\$arch
+          EOF
+          pacman -Syyuu --noconfirm --needed \
             base-devel \
             clang \
             git \
@@ -36,9 +42,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: rust/target
-          key: ${{ runner.os }}-cargo-target-${{ hashFiles('rust/Cargo.lock') }}-${{ github.sha }}
+          key: ${{ runner.os }}-cargo-target-${{ hashFiles('rust/Cargo.lock') }}-${{ env.ARCHIVE_SNAPSHOT }}-${{ github.sha }}
           restore-keys: |
-            ${{ runner.os }}-cargo-target-${{ hashFiles('rust/Cargo.lock') }}-
+            ${{ runner.os }}-cargo-target-${{ hashFiles('rust/Cargo.lock') }}-${{ env.ARCHIVE_SNAPSHOT }}-
             ${{ runner.os }}-cargo-target-
 
       - name: Cache cargo tools

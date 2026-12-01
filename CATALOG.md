@@ -89,6 +89,12 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### CI Pins the Qt Toolchain
+
+- **Why**: rolling `archlinux:latest` moved `qmllint` from 6.12.0 to 6.12.1, which added 139 warnings across four categories and failed the per-category baseline even though the QML did not change. The baseline is a regression gate, so the tool must be reproducible.
+- **Change**: CI now pins the same Arch Linux Archive snapshot as the visual job (`2026/11/27`, Qt 6.12.0), and the target cache key includes that snapshot.
+- **Verification**: `./bin/check -p aibox-app --test qml_lint` and `--test backend_domains` pass on the local 6.12.0 toolchain; the next CI run validates the pinned container.
+
 ### Restart Reattach Session Assertion (CI flake)
 
 - **The flake**: `backend_restart_does_not_duplicate_task` compared the raw set of PIDs whose command line contains `state/task.sh`. The task wrapper forks a subshell, so that set can legitimately grow between the snapshot and the assertion; CI failed with an extra PID and reported a duplicate task.
