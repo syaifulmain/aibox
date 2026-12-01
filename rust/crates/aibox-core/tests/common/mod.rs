@@ -93,9 +93,13 @@ impl TempDir {
         Self(path)
     }
 
-    /// Prefers `/dev/shm` (tmpfs) for filesystem-heavy tests and falls back to
-    /// the system temp dir when it is missing or not writable.
+    /// Prefers `/dev/shm` (tmpfs) for filesystem-heavy tests, but honors an
+    /// explicit `TMPDIR` so callers can select an exec-capable mount; some
+    /// containers mount `/dev/shm` with `noexec`, which breaks stub binaries.
     pub fn new_preferred(prefix: &str) -> Self {
+        if env::var_os("TMPDIR").is_some() {
+            return Self::new(prefix);
+        }
         let shm = Path::new("/dev/shm");
         if shm.is_dir() {
             let path = unique_path(shm, prefix);

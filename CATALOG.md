@@ -89,6 +89,12 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### Container Temp Dir Honors `TMPDIR`
+
+- **The failure**: the `cli_e2e` suite panicked with `.../bin/incus: Permission denied` in CI. The job already set `TMPDIR=/tmp` because the container `/dev/shm` is mounted `noexec`, but `TempDir::new_preferred` ignored `TMPDIR` and always picked `/dev/shm`, so the fake `incus` stubs could not execute.
+- **Change**: `new_preferred` now returns the system temp dir whenever `TMPDIR` is explicitly set and still prefers `/dev/shm` otherwise; the shared scratch helper keeps one constructor per intent.
+- **Verification**: `./bin/check -p aibox-core --test tempdir_preferred` and `--test cli_e2e` pass in the `ci-testing` instance with `/dev/shm` remounted `noexec` and `TMPDIR=/tmp`, and the full `./bin/test` exited 0 there. Removing the override reproduces the original `Permission denied` failure.
+
 ### CI Determinism Follow-ups
 
 - **Catalog fallback test**: `apply_snapshot_covers_incremental_parse_alerts_and_catalog_fallback` truncates the configured catalog to one entry before the first apply, so clearing it really falls back to the eight built-in entries. On a clean host the default catalog matched the fallback, making `catalog_changed` false.
