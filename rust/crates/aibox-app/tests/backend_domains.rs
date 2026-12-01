@@ -1752,6 +1752,24 @@ fn task_script_pids(script_path: &Path) -> Vec<i32> {
     pids
 }
 
+/// Session ids of the processes sharing the generated `task.sh` path. Each
+/// detached task starts under `setsid`, so a second task tree always adds a new
+/// session, while the wrapper's own subshells keep the first session.
+fn task_script_session_ids(script_path: &Path) -> Vec<i32> {
+    let mut sessions: Vec<i32> = task_script_pids(script_path)
+        .into_iter()
+        .filter_map(|pid| {
+            let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+            let rest = &stat[stat.rfind(')')? + 2..];
+            // state(3) ppid(4) pgrp(5) session(6)
+            rest.split_whitespace().nth(3)?.parse().ok()
+        })
+        .collect();
+    sessions.sort_unstable();
+    sessions.dedup();
+    sessions
+}
+
 fn test_backend_restart_does_not_duplicate_task() {
     let fixture = Fixture::new("restart-task");
     let first = BackendHandle::new();
@@ -1766,6 +1784,12 @@ fn test_backend_restart_does_not_duplicate_task() {
     assert!(
         !pids_before.is_empty(),
         "the first backend did not launch a detached task"
+    );
+    let sessions_before = task_script_session_ids(&script_path);
+    assert_eq!(
+        sessions_before.len(),
+        1,
+        "the first task must own exactly one session: {pids_before:?}"
     );
     let pid_before = aibox_core::task::files::read_task_pid(&fixture.state);
     assert!(pid_before > 0);
@@ -1788,9 +1812,9 @@ fn test_backend_restart_does_not_duplicate_task() {
         "restart changed the task pid instead of attaching to it"
     );
     assert_eq!(
-        task_script_pids(&script_path),
-        pids_before,
-        "restart launched a duplicate task process"
+        task_script_session_ids(&script_path),
+        sessions_before,
+        "restart launched a second task tree"
     );
 
     second.invoke("cancelTask", json!([]));
