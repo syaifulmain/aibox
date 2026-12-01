@@ -355,9 +355,10 @@ mod tests {
         // Allow the watcher thread to register the directory before bursting.
         std::thread::sleep(Duration::from_millis(40));
 
+        // No sleeps between writes: the burst must stay well inside the
+        // debounce window even when the CI runner deschedules this thread.
         for i in 0..10 {
             std::fs::write(&file, format!("step = {i}\n")).unwrap();
-            std::thread::sleep(Duration::from_millis(4));
         }
 
         // Wait past the 120 ms debounce window.

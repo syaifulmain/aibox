@@ -98,6 +98,11 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 - **Archive flake**: the pinned Arch snapshot install retries up to three times; archive.archlinux.org occasionally stalls a package download for ten seconds.
 - **Proof**: the full `./bin/test` passed in an Arch 6.12.0 instance (`2026/11/22` snapshot) as a non-root builder, and the targeted root packaging run exercises the skip path. The PR CI run on the pinned image validates the same set.
 
+### Watcher Coalescing Burst (CI flake)
+
+- **The flake**: `coalesces_ten_file_events_within_50ms_into_single_reload` slept 4 ms between ten writes. On a loaded runner the burst could stretch past the 120 ms debounce window, so two legitimate callbacks were reported as a coalescing bug.
+- **Invariant**: the writes now run back-to-back and still must produce exactly one reload; the debounce behaviour is unchanged.
+
 ### CI Pins the Qt Toolchain
 
 - **Why**: rolling `archlinux:latest` moved `qmllint` from 6.12.0 to 6.12.1, which added 139 warnings across four categories and failed the per-category baseline even though the QML did not change. The baseline is a regression gate, so the tool must be reproducible.
