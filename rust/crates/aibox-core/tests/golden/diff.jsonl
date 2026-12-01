@@ -2,7 +2,7 @@
 {"args":{"rawText":""},"case":"empty","fn":"Backend::parseDiffExcludes","out":[]}
 {"args":{"rawText":" .git/ , dist/ ; *.log\r\ndist/\n  \nbuild/ "},"case":"mixed_seps_dedup","fn":"Backend::parseDiffExcludes","out":[".git/","dist/","*.log","build/"]}
 {"args":{"excludes":[".git/"," ","  build/  "]},"case":"trimmed","fn":"Backend::buildRsyncExcludeArgs","out":["--exclude=.git/","--exclude=build/"]}
-{"args":{"excludes":[".git/","build/"],"snapPath":"/tmp/snaps/../snap1/","wsPath":"/tmp/ws/box1"},"case":"cleaned_paths","fn":"Backend::buildWorkspaceDiffArgs","out":["-a","-n","--delete","--itemize-changes","--out-format=%i %l %n","--exclude=.git/","--exclude=build/","/tmp/snap1/","/tmp/ws/box1/"]}
+{"args":{"excludes":[".git/","build/"],"snapPath":"/tmp/snaps/../snap1/","wsPath":"/tmp/ws/box1"},"case":"cleaned_paths","fn":"Backend::buildWorkspaceDiffArgs","out":["-a","-n","--delete","--checksum","--itemize-changes","--out-format=%i %l %n","--exclude=.git/","--exclude=build/","/tmp/snap1/","/tmp/ws/box1/"]}
 {"args":{"relativePath":"src/main.cpp"},"case":"valid_nested","fn":"Backend::isSafeRelativePath","out":true}
 {"args":{"relativePath":".../.hidden/a..b.txt"},"case":"valid_dots_in_name","fn":"Backend::isSafeRelativePath","out":true}
 {"args":{"relativePath":""},"case":"empty","fn":"Backend::isSafeRelativePath","out":false}

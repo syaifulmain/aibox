@@ -77,6 +77,7 @@ pub fn build_workspace_diff_args(
         "-a".to_string(),
         "-n".to_string(),
         "--delete".to_string(),
+        "--checksum".to_string(),
         "--itemize-changes".to_string(),
         "--out-format=%i %l %n".to_string(),
     ];
@@ -631,6 +632,14 @@ cLc........ 8 changed_link\n";
 
         fs::write(snap.join("edit.txt"), "v1\n").unwrap();
         fs::write(ws.join("edit.txt"), "v2-edited\n").unwrap();
+        // Same size and same mtime, different content: only --checksum sees it.
+        fs::write(snap.join("quick.txt"), "aaaa\n").unwrap();
+        fs::write(ws.join("quick.txt"), "bbbb\n").unwrap();
+        let _ = Command::new("touch")
+            .arg("-r")
+            .arg(snap.join("quick.txt"))
+            .arg(ws.join("quick.txt"))
+            .status();
         fs::write(snap.join("deleted.txt"), "bye\n").unwrap();
         fs::write(ws.join("added.txt"), "hi\n").unwrap();
         fs::write(ws.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
@@ -641,6 +650,10 @@ cLc........ 8 changed_link\n";
             ws.to_str().unwrap(),
             &default_diff_excludes(),
         );
+        assert!(
+            args.iter().any(|arg| arg == "--checksum"),
+            "diff must compare content, not only size and mtime: {args:?}"
+        );
         let out = Command::new("rsync").args(&args).output().unwrap();
         assert_eq!(out.status.code(), Some(0));
 
@@ -649,9 +662,9 @@ cLc........ 8 changed_link\n";
             DEFAULT_MAX_DIFF_ENTRIES,
         );
         assert_eq!(res.added_count, 1);
-        assert_eq!(res.modified_count, 1);
+        assert_eq!(res.modified_count, 2);
         assert_eq!(res.deleted_count, 1);
-        assert_eq!(res.total_count, 3);
+        assert_eq!(res.total_count, 4);
         let statuses: HashMap<&str, &str> = res
             .entries
             .iter()
@@ -659,6 +672,7 @@ cLc........ 8 changed_link\n";
             .collect();
         assert_eq!(statuses.get("added.txt"), Some(&"added"));
         assert_eq!(statuses.get("edit.txt"), Some(&"modified"));
+        assert_eq!(statuses.get("quick.txt"), Some(&"modified"));
         assert_eq!(statuses.get("deleted.txt"), Some(&"deleted"));
     }
 
