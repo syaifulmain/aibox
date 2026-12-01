@@ -80,13 +80,20 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 | [rust/fuzz/](rust/fuzz) | Fuzz Harness | Standalone Cargo workspace with `cargo-fuzz` targets `incus_list_parse`, `cli_parse_args`, `backup_manifest`, `i18n_catalog`, `backup_archive`, `manifest_toml`, and `theme_toml`, plus a committed seed corpus under `fuzz/seeds/` (about 150 KB) and a small `Cargo.lock`. |
 | [.github/workflows/fuzz.yml](.github/workflows/fuzz.yml) | CI | Weekly and manual `Fuzz` workflow: nightly toolchain, `cargo-fuzz`, stable clippy over `aibox-core --features fuzzing`, 60 seconds per target, artifact upload on failure. |
 | [.github/workflows/visual.yml](.github/workflows/visual.yml) | CI | Weekly and manual `Visual regression` workflow: Arch container pinned to the `2026/11/27` Archive snapshot (Qt 6.12.0, Adwaita Sans, JetBrainsMono Nerd Font), runs `theme_visual_diff -- --ignored` and the `qmllint` baseline; never a pull-request gate. |
-| [bin/install](bin/install) | Script | Standard installation entry point; builds the application and installs it into `~/.local/` (`~/.local/bin/aibox`, desktop entry, icon, and license) without `sudo`, or builds/installs the Arch Linux package with `--system`. In sandbox mode (`AIBOX_INSTALL_SKIP_BUILD=1` or `AIBOX_TEST_MODE=1`) it skips dependency installation and the build, rebases destinations under `DESTDIR`, and takes the binary from `AIBOX_INSTALL_BINARY`. |
+| [.github/workflows/release.yml](.github/workflows/release.yml) | CI | Tag-driven `Release` workflow: pushing `v<workspace version>` builds in an Arch container, rejects a tag/version mismatch, and uploads `aibox-linux-x86_64` plus its `.sha256` for `bin/install` on `master`. |
+| [bin/install](bin/install) | Script | Standard installation entry point; on `master` it downloads and verifies the latest GitHub release binary (`aibox-linux-<arch>` + `.sha256`) instead of building (`AIBOX_INSTALL_FROM_SOURCE=1` forces a build, `AIBOX_RELEASE_TAG` pins a release), on other branches it builds, and either way installs into `~/.local/` (`~/.local/bin/aibox`, desktop entry, icon, and license) without `sudo`, or builds/installs the Arch Linux package with `--system`. In sandbox mode (`AIBOX_INSTALL_SKIP_BUILD=1` or `AIBOX_TEST_MODE=1`) it skips dependency installation and the build/download, rebases destinations under `DESTDIR`, and takes the binary from `AIBOX_INSTALL_BINARY`. |
 | [bin/uninstall](bin/uninstall) | Script | Cleanly removes the user-local `aibox` installation and any legacy `aibox` pacman package (with `--full` option to also remove Incus, UFW rules, and all containers). In sandbox mode (`AIBOX_TEST_MODE=1`) it skips the pacman branch and honours `DESTDIR`/`XDG_*` paths. |
 | [AGENTS.md](AGENTS.md) | Agent Policy | Mandatory workflow, repository layout, style rules, and maintenance guidance for human and AI contributors (English, no emoji). |
 
 ---
 
 ## 3. Changelog
+
+### Release Install on Master and Tag Pipeline
+
+- **`bin/install` follows the branch**: on `master` it downloads `aibox-linux-<arch>` and its mandatory `.sha256` from the latest GitHub release, verifies the checksum, and installs without building. `AIBOX_INSTALL_FROM_SOURCE=1` forces the source build and `AIBOX_RELEASE_TAG=vX.Y.Z` pins a release; every other branch and all sandbox modes keep the previous build/`AIBOX_INSTALL_BINARY` behaviour. A missing release, checksum, asset, or network failure stops before the build with an actionable hint instead of silently falling back.
+- **Tag-driven release**: `.github/workflows/release.yml` runs on `v*` tags in an Arch container, rejects a tag that does not match `rust/Cargo.toml`, builds with `./bin/build`, and uploads the binary plus checksum that `bin/install` expects.
+- **Verification**: `sh -n bin/install`; a simulated `master` worktree with a stub `curl` installed the asset and printed no `Built` line; the same tree without a release failed fast on the 404 with the publish/`AIBOX_INSTALL_FROM_SOURCE=1` hint; `./bin/install` on `develop` still built and installed. Curl now has connect/max timeouts so a stalled release request cannot hang the installer.
 
 ### Full Suite Verification (post-batch 7)
 

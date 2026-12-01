@@ -1,0 +1,50 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+    steps:
+      - name: Install build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            base-devel \
+            clang \
+            curl \
+            git \
+            llvm \
+            lld \
+            qt6-base \
+            qt6-declarative \
+            qt6-wayland \
+            rust
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Verify tag matches the workspace version
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' rust/Cargo.toml | head -n1)"
+          test -n "$version"
+          test "v$version" = "$GITHUB_REF_NAME"
+      - name: Build release binary
+        run: ./bin/build
+      - name: Package release assets
+        run: |
+          asset="aibox-linux-x86_64"
+          install -Dm755 rust/target/release/aibox "$asset"
+          sha256sum "$asset" > "$asset.sha256"
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            aibox-linux-x86_64
+            aibox-linux-x86_64.sha256
+          generate_release_notes: true

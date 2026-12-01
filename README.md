@@ -138,8 +138,16 @@ For headless scripting and terminal workflows, use `aibox [--project <dir>] <com
 ./bin/coverage    # measure aibox-core line coverage (summary, --lcov, --check, --gaps)
 ./bin/fuzz        # run the nightly fuzz targets (--seconds=N, --build, target names)
 ./bin/integration # opt-in real-host Incus suite (requires AIBOX_REAL_HOST=1)
-./bin/install     # build and install into ~/.local/ (or --system for makepkg)
+./bin/install     # install into ~/.local/ (latest release on master, build elsewhere; --system for makepkg)
 ```
+
+On the `master` branch, `bin/install` does not build: it downloads the latest
+GitHub release binary (`aibox-linux-<arch>`) and its `.sha256` from
+`syaifulmain/aibox`, verifies the checksum, then installs it. Run
+`AIBOX_INSTALL_FROM_SOURCE=1 ./bin/install` to force a local build, or pin a
+release with `AIBOX_RELEASE_TAG=vX.Y.Z`. Every other branch always builds from
+source. Publishing a release means pushing a `v<workspace version>` tag; the
+release workflow rejects a mismatched tag and uploads the binary plus checksum.
 
 For sandboxed verification, `bin/install` and `bin/uninstall` accept
 `DESTDIR` plus `XDG_BIN_HOME`, `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, and
@@ -148,7 +156,8 @@ For sandboxed verification, `bin/install` and `bin/uninstall` accept
 installation, and the pacman check; `bin/install` then takes its binary from
 `AIBOX_INSTALL_BINARY` instead of `rust/target/release/aibox`. This is how
 `tests/packaging.rs` exercises a full install/uninstall round-trip in a
-temporary home. Default behaviour is unchanged.
+temporary home. Both modes take precedence over the master-branch release
+download, so sandbox tests never touch the network.
 
 Verification is targeted by default. A feature or fix must add or update the
 tests that cover it and run only those tests (format, the touched crate's
