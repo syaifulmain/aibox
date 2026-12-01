@@ -89,6 +89,12 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### Restart Reattach Session Assertion (CI flake)
+
+- **The flake**: `backend_restart_does_not_duplicate_task` compared the raw set of PIDs whose command line contains `state/task.sh`. The task wrapper forks a subshell, so that set can legitimately grow between the snapshot and the assertion; CI failed with an extra PID and reported a duplicate task.
+- **Invariant**: each detached task runs under `setsid`, so one task tree has exactly one session id. The test now captures the task session before the simulated GUI restart and asserts it afterwards; a real duplicate task would create a second session. PIDs are still used for the non-empty and post-cancel cleanup checks.
+- **Verification**: `./bin/check -p aibox-app --test backend_domains --debug --no-lint` passed four consecutive runs, plus fmt and app clippy. Test-only change; no production code or full suite rerun.
+
 ### Release Install on Master and Tag Pipeline
 
 - **`bin/install` follows the branch**: on `master` it downloads `aibox-linux-<arch>` and its mandatory `.sha256` from the latest GitHub release, verifies the checksum, and installs without building. `AIBOX_INSTALL_FROM_SOURCE=1` forces the source build and `AIBOX_RELEASE_TAG=vX.Y.Z` pins a release; every other branch and all sandbox modes keep the previous build/`AIBOX_INSTALL_BINARY` behaviour. A missing release, checksum, asset, or network failure stops before the build with an actionable hint instead of silently falling back.
