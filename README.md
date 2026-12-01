@@ -152,11 +152,12 @@ temporary home. Default behaviour is unchanged.
 
 Verification is targeted by default. A feature or fix must add or update the
 tests that cover it and run only those tests (format, the touched crate's
-clippy, and the relevant test file or filter). Use `bin/check` to select one
-integration binary (`--test NAME`) or the library unit tests (`--lib`, with an
-optional name filter); it uses nextest when available and otherwise falls back
-to `cargo test`. Add `--no-lint` only for intermediate edit/test iterations,
-then run the same target without it before committing. The full suite
+clippy, and the relevant test file or filter). Use `bin/check` to select
+integration binaries (`--test NAME`, repeatable so several targets share one
+build) or the library unit tests (`--lib`, with an optional name filter); it
+uses nextest when available and otherwise falls back to `cargo test`. Add
+`--no-lint` only for intermediate edit/test iterations, then run the same
+target without it before committing. The full suite
 (`./bin/install`, `./bin/test`, coverage, visual matrix) runs only when you
 explicitly ask for it.
 

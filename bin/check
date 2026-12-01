@@ -6,15 +6,15 @@ MANIFEST="$ROOT/rust/Cargo.toml"
 
 usage() {
     cat >&2 <<'EOF'
-Usage: ./bin/check -p PACKAGE (--lib | --test NAME) [FILTER] [--no-lint] [--debug]
+Usage: ./bin/check -p PACKAGE (--lib | --test NAME [--test NAME ...]) [FILTER] [--no-lint] [--debug]
 
-Run one test target instead of the full suite. nextest is used when installed;
-otherwise the command falls back to cargo test.
+Run one or more test targets in a single build instead of the full suite. nextest
+is used when installed; otherwise the command falls back to cargo test.
 
   -p PACKAGE       aibox-core or aibox-app
   --lib            run the package's library unit tests
-  --test NAME      run one integration test target
-  FILTER           optional test-name substring
+  --test NAME      run one integration test target; repeat to run several
+  FILTER           optional test-name substring shared by all targets
   --no-lint        skip fmt and clippy for a quick edit/test loop
   --debug          build without optimisations (fast inner loop; use release
                    for the final run and for timing-sensitive tests)
@@ -23,13 +23,14 @@ otherwise the command falls back to cargo test.
 Examples:
   ./bin/check -p aibox-core --test privacy_lint
   ./bin/check -p aibox-core --lib config::manifest --no-lint
+  ./bin/check -p aibox-core --test privacy_lint --test file_size_lint --debug
   ./bin/check -p aibox-app --test backend_task_edges task_reattach
 EOF
 }
 
 PACKAGE=""
 TARGET_KIND=""
-TARGET_NAME=""
+TESTS=""
 FILTER=""
 RUN_LINT=1
 PROFILE_FLAG="--release"
@@ -44,22 +45,32 @@ while [ "$#" -gt 0 ]; do
             PACKAGE="$2"
             shift 2
             ;;
-        --lib | --test)
+        --lib)
             if [ -n "$TARGET_KIND" ]; then
                 echo "choose exactly one of --lib or --test" >&2
                 exit 2
             fi
-            TARGET_KIND="$1"
-            if [ "$1" = "--test" ]; then
-                if [ "$#" -lt 2 ] || [ -z "$2" ]; then
-                    echo "--test requires a target name" >&2
-                    exit 2
-                fi
-                TARGET_NAME="$2"
-                shift 2
-            else
-                shift
+            TARGET_KIND="--lib"
+            shift
+            ;;
+        --test)
+            if [ "$TARGET_KIND" = "--lib" ]; then
+                echo "choose exactly one of --lib or --test" >&2
+                exit 2
             fi
+            if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+                echo "--test requires a target name" >&2
+                exit 2
+            fi
+            case "$2" in
+                *[!A-Za-z0-9_-]*)
+                    echo "invalid test target name: $2" >&2
+                    exit 2
+                    ;;
+            esac
+            TARGET_KIND="--test"
+            TESTS="$TESTS $2"
+            shift 2
             ;;
         --no-lint)
             RUN_LINT=0
@@ -131,7 +142,9 @@ set -- "$CARGO" test -p "$PACKAGE" $PROFILE_FLAG --locked --manifest-path "$MANI
 if [ "$TARGET_KIND" = "--lib" ]; then
     set -- "$@" --lib
 else
-    set -- "$@" --test "$TARGET_NAME"
+    for name in $TESTS; do
+        set -- "$@" --test "$name"
+    done
 fi
 
 if "$CARGO" nextest --version >/dev/null 2>&1; then
@@ -140,7 +153,9 @@ if "$CARGO" nextest --version >/dev/null 2>&1; then
     if [ "$TARGET_KIND" = "--lib" ]; then
         set -- "$@" --lib
     else
-        set -- "$@" --test "$TARGET_NAME"
+        for name in $TESTS; do
+            set -- "$@" --test "$name"
+        done
     fi
 else
     RUNNER="cargo test"
@@ -159,7 +174,10 @@ printf 'Running %s (%s, %s' "$PACKAGE" "$RUNNER" "$PROFILE_NAME"
 if [ "$TARGET_KIND" = "--lib" ]; then
     printf ', lib'
 else
-    printf ', test %s' "$TARGET_NAME"
+    printf ', tests'
+    for name in $TESTS; do
+        printf ' %s' "$name"
+    done
 fi
 if [ -n "$FILTER" ]; then
     printf ', filter %s' "$FILTER"

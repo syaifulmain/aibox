@@ -29,8 +29,9 @@ the user explicitly asks for it** (for example "run the full test suite" or
 2. Add or update the tests that cover the change. A feature or behaviour change
    without a related test is not finished.
 
-3. Run only the tests that cover the change. Prefer `bin/check` so one
-   integration binary or unit-test module is selected explicitly:
+3. Run only the tests that cover the change. Prefer `bin/check` so only the
+   integration binaries or unit-test module selected explicitly are built,
+   even when `--test NAME` is repeated to batch several targets:
 
    ```bash
    ./bin/check -p aibox-core --test backup_integrity
@@ -43,8 +44,9 @@ the user explicitly asks for it** (for example "run the full test suite" or
    ```
 
    `bin/check` runs fmt and the touched crate's clippy by default, uses nextest
-   when installed, and falls back to `cargo test`. It never selects the whole
-   workspace. Equivalent direct Cargo commands remain valid.
+   when installed, and falls back to `cargo test`. Repeating `--test NAME`
+   builds all selected targets once; it never selects the whole workspace.
+   Equivalent direct Cargo commands remain valid.
 
    Run `--test golden` only when the change affects golden output, and run the
    visual/QML matrix only when the change touches UI or theme. Do **not** run
