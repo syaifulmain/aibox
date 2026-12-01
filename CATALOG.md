@@ -88,6 +88,12 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### Full Suite Verification (post-batch 7)
+
+- **Commands**: `./bin/install` rebuilt and installed the current HEAD; `./bin/test` (cargo, release) exited 0 across all 47 test targets; `./bin/test --nextest` finished with **937 passed, 12 skipped, 0 failed**.
+- **Clean coverage**: with `cargo llvm-cov clean --workspace`, `aibox-core` measured **95.33%** (37187/39009, gate passed, +0.18 so the ratchet stays 95.15) and `aibox-app` measured **87.35%** (6407/7335, gate passed, +0.58 so `rust/coverage-app-baseline.txt` moved 86.77 → 87.35). No skips were needed because the four former failures are fixed.
+- **Scope**: production changes in this verification are the healthcheck scheme guard and the demo snapshot guards; there is no QML/theme production change, so the visual matrix, `theme_visual_diff`, and `qml_lint` were not rerun. The repeated `Restoring ... Failed` desktop notifications stopped because demo snapshot actions no longer start real tasks.
+
 ### Demo Snapshot Isolation and Load-Safe QML Harness
 
 - **Demo snapshot actions are inert**: `createSnapshot`, `restoreSnapshot`, and `deleteSnapshot` now short-circuit in demo mode with `[Demo]` status text, updating only `demo_environments` (`snapshots`/`workspaceSnapshots`). Previously the QML keyboard scenarios started real detached restore/create/delete tasks against demo environments, failed, and sent real desktop notifications such as `Restoring 'flutter-pos' to snapshot 'clean-sdk' — Failed` on every test run.
