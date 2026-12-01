@@ -15,6 +15,8 @@ jobs:
     env:
       QT_QPA_PLATFORM: offscreen
       CARGO_TERM_COLOR: always
+      # Container /dev/shm is commonly mounted noexec; tests exec fake stubs.
+      TMPDIR: /tmp
       # Pin the toolchain so qmllint 6.12.0 keeps the per-category baseline
       # meaningful instead of chasing rolling Arch.
       ARCHIVE_SNAPSHOT: "2026/11/22"
