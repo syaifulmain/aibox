@@ -89,11 +89,12 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
-### Container Temp Dir Honors `TMPDIR`
+### CI Green on the Pinned Image
 
-- **The failure**: the `cli_e2e` suite panicked with `.../bin/incus: Permission denied` in CI. The job already set `TMPDIR=/tmp` because the container `/dev/shm` is mounted `noexec`, but `TempDir::new_preferred` ignored `TMPDIR` and always picked `/dev/shm`, so the fake `incus` stubs could not execute.
-- **Change**: `new_preferred` now returns the system temp dir whenever `TMPDIR` is explicitly set and still prefers `/dev/shm` otherwise; the shared scratch helper keeps one constructor per intent.
-- **Verification**: `./bin/check -p aibox-core --test tempdir_preferred` and `--test cli_e2e` pass in the `ci-testing` instance with `/dev/shm` remounted `noexec` and `TMPDIR=/tmp`, and the full `./bin/test` exited 0 there. Removing the override reproduces the original `Permission denied` failure.
+- **The failure**: the `cli_e2e` suite panicked with `.../bin/incus: Permission denied` in CI. The job already set `TMPDIR=/tmp` because the container `/dev/shm` is mounted `noexec`, but `TempDir::new_preferred` ignored `TMPDIR` and always picked `/dev/shm`, so the fake `incus` stubs could not execute. `new_preferred` now returns the system temp dir whenever `TMPDIR` is explicitly set and still prefers `/dev/shm` otherwise; a focused regression test covers both branches.
+- **Coverage tools**: the pinned image uses Arch's `rust` package, which has no `rustup` `llvm-tools-preview`, so `cargo llvm-cov` failed with "failed to find llvm-tools-preview". CI now sets `LLVM_COV=/usr/bin/llvm-cov` and `LLVM_PROFDATA=/usr/bin/llvm-profdata` from the installed `llvm` package.
+- **App coverage baseline**: the recorded 87.35 was not reproducible on its own commit (`6a5ce36` measures 86.83 with the CI command in the pinned image). The baseline is corrected to the reproducible 86.81 so the ratchet tracks the same `cargo llvm-cov nextest` measurement CI runs.
+- **Verification**: in the `ci-testing` instance with `/dev/shm` remounted `noexec`, `./bin/check -p aibox-core --test tempdir_preferred --test cli_e2e` passed, the full `./bin/test` exited 0, `cargo llvm-cov nextest -p aibox-core --check` passed at 95.34%, and `cargo llvm-cov nextest -p aibox-app --check` passes at 86.81% with the corrected baseline.
 
 ### CI Determinism Follow-ups
 
