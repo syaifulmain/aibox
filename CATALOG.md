@@ -88,6 +88,25 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### Env Guard Restores Dynamically Set Keys (session 57)
+
+- **`EnvGuard` records every key it touches**: `saved` now stores owned `String` keys, and `set` appends the previous value before mutating when the key is not already tracked. Tests that set a variable outside the six `ENV_KEYS` no longer leak it into the next test in the same process.
+- **Unwind is covered**: a `core_hotspots` test sets a probe key, mutates it inside a caught panic, and asserts the original value is restored after `Drop`; the process-wide lock already recovers from poisoning.
+- **Verification**: `./bin/check -p aibox-core --test core_hotspots --debug --no-lint` (6 passed) and `--test cli_config_e2e` (4 passed). No production code changed; coverage was not measured for this harness-only session, and the full suite was not run.
+
+### Workspace Diff Uses Content Checksums (session 55)
+
+- **Same-size, same-mtime edits are visible**: `build_workspace_diff_args` now passes `--checksum`, so the diff compares file contents instead of trusting rsync's size + mtime quick check. Excludes, `--delete`, itemize format, and restore behaviour are unchanged.
+- **Golden reviewed**: `tests/golden/diff.jsonl` gained exactly one expected `--checksum` argument in `Backend::buildWorkspaceDiffArgs`; no other golden line changed.
+- **Proof**: the real-rsync test now writes a 5-byte `quick.txt` whose workspace copy has the same size and `touch -r` mtime but different content, and asserts it is reported `modified` (plus the `--checksum` argument itself). The 10k-file diff harness stayed green under the same 3-second budget.
+- **Verification**: `./bin/check -p aibox-core --lib workspace::diff --debug --no-lint` (16 passed). Coverage was measured once for the whole batch at session 56; the full suite was not run.
+
+### Secret Temp-File Permissions Fail Closed (session 54)
+
+- **A chmod failure aborts the temp file**: `create_host_temp_secret_file` now removes the file and returns `SecretsError::TempFile` when `set_permissions(0600)` fails, and a `verify_private_mode` check rejects any remaining group/other bits before the content is written. The error carries no path or secret value.
+- **Reads stay fail-closed by design**: a loose environment store is refused with `InsecurePermissions` (the message already includes `chmod 600`), the file's bytes and `0644` mode are untouched, and a later legitimate write repairs it to `0600` before resolving again. No implicit repair on read.
+- **Verification**: `./bin/check -p aibox-core --lib secrets::inject --debug --no-lint` (10 passed) and `--test secrets_store_integrity --debug --no-lint` (22 passed, 2 skipped). Format and clippy passed in the batch-wide run; coverage was measured once at session 56; the full suite was not run.
+
 ### Scheduled Backup Export Uniqueness (session 53)
 
 - **Scheduled exports no longer reuse a name**: `decide_scheduled_backup` delegates to a `scheduled_backup_plan(..., stamp)` helper and builds both destinations through `prepare_unique_archive_paths`, so a taken archive, manifest, or workspace companion makes the next pair use `-2`, `-3`, and so on. The first export keeps the historical `<env>-<stamp>.<ext>` name and the companion shares its suffix.
