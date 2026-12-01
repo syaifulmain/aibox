@@ -377,6 +377,30 @@ pub fn decide_scheduled_backup(
     workspace_path: &str,
     now_epoch: i64,
 ) -> Option<ScheduledBackupPlan> {
+    scheduled_backup_plan(
+        env_name,
+        is_template,
+        auto_snapshot_enabled,
+        policy,
+        backups_dir,
+        workspace_path,
+        now_epoch,
+        &now_compact_stamp(),
+    )
+}
+
+/// Inner planner for scheduled backups, taking an explicit stamp for testability.
+#[allow(clippy::too_many_arguments)]
+fn scheduled_backup_plan(
+    env_name: &str,
+    is_template: bool,
+    auto_snapshot_enabled: bool,
+    policy: &ScheduledBackupPolicy,
+    backups_dir: &str,
+    workspace_path: &str,
+    now_epoch: i64,
+    stamp: &str,
+) -> Option<ScheduledBackupPlan> {
     if !policy.enabled || !auto_snapshot_enabled || is_template || env_name.trim().is_empty() {
         return None;
     }
@@ -392,16 +416,17 @@ pub fn decide_scheduled_backup(
 
     let compression = CompressionCodec::detect();
     let ext = compression.extension();
-    let stamp = now_compact_stamp();
-    let backup_file = format!("{backups_dir}/{clean_name}-{stamp}.{ext}");
-    let ws_archive_file = if policy.include_workspace
+    let include_workspace = policy.include_workspace
         && !workspace_path.trim().is_empty()
-        && Path::new(workspace_path).exists()
-    {
-        format!("{backups_dir}/{clean_name}-{stamp}-workspace.{ext}")
-    } else {
-        String::new()
-    };
+        && Path::new(workspace_path).exists();
+    let paths = prepare_unique_archive_paths(
+        Path::new(backups_dir),
+        &format!("{clean_name}-{stamp}"),
+        ext,
+        include_workspace,
+    );
+    let backup_file = paths.backup_file;
+    let ws_archive_file = paths.workspace_archive_file.unwrap_or_default();
 
     let mut script = build_export_steps_with_options(
         &clean_name,
@@ -927,6 +952,77 @@ mod tests {
             without_workspace.backup_file,
             dir.join(format!("tpl-20261201-011214.{extension}"))
                 .to_string_lossy()
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scheduled_backup_plan_uses_unique_archive_names() {
+        let dir = temp_dir("scheduled-unique");
+        let backups = dir.join("backups");
+        fs::create_dir_all(&backups).expect("mkdir backups");
+        let workspace = dir.join("ws");
+        fs::create_dir_all(&workspace).expect("mkdir workspace");
+        let stamp = "20261201-011214";
+        let ext = CompressionCodec::detect().extension();
+        let primary = backups.join(format!("dev-20261201-011214.{ext}"));
+        let companion = backups.join(format!("dev-20261201-011214-workspace.{ext}"));
+        fs::write(&primary, b"archive").expect("write primary");
+        fs::write(&companion, b"workspace").expect("write companion");
+        fs::write(
+            backups.join(format!("dev-20261201-011214.{ext}.manifest.json")),
+            b"{}",
+        )
+        .expect("write manifest");
+
+        let policy = ScheduledBackupPolicy {
+            enabled: true,
+            interval_secs: 3600,
+            include_workspace: true,
+            keep_count: 3,
+        };
+        let plan = scheduled_backup_plan(
+            "dev",
+            false,
+            true,
+            &policy,
+            &backups.to_string_lossy(),
+            &workspace.to_string_lossy(),
+            10_000_000_000,
+            stamp,
+        )
+        .expect("plan");
+        assert_eq!(
+            Path::new(&plan.backup_file),
+            backups.join(format!("dev-20261201-011214-2.{ext}"))
+        );
+        assert_eq!(
+            Path::new(&plan.workspace_archive_file),
+            backups.join(format!("dev-20261201-011214-2-workspace.{ext}"))
+        );
+        assert!(plan.script.contains("dev-20261201-011214-2."));
+        assert!(plan.script.contains("dev-20261201-011214-2-workspace."));
+
+        let no_workspace_policy = ScheduledBackupPolicy {
+            include_workspace: false,
+            ..policy
+        };
+        let plan2 = scheduled_backup_plan(
+            "dev",
+            false,
+            true,
+            &no_workspace_policy,
+            &backups.to_string_lossy(),
+            &workspace.to_string_lossy(),
+            10_000_000_000,
+            stamp,
+        )
+        .expect("plan2");
+        assert!(plan2.workspace_archive_file.is_empty());
+        assert_eq!(
+            Path::new(&plan2.backup_file),
+            backups.join(format!("dev-20261201-011214-2.{ext}"))
         );
 
         let _ = fs::remove_dir_all(&dir);

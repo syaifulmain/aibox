@@ -59,7 +59,7 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 | [pkgbuild/aibox.svg](pkgbuild/aibox.svg) | Asset | Scalable SVG application icon. |
 | [bin/setup-system](bin/setup-system) | Script | Automated host setup script for Incus, Btrfs storage pool, UFW rules, and GPU/KVM profile. |
 | [bin/build](bin/build) | Script | Compiles the `aibox-app` binary into `rust/target/release/aibox` via `cargo build --release --locked -p aibox-app`. |
-| [bin/check](bin/check) | Script | Runs one explicitly selected package test target (`--lib` or `--test NAME`) with an optional name filter, nextest when available, and a cargo-test fallback. Format and touched-crate clippy run by default; `--no-lint` supports intermediate edit/test loops. It never selects the full workspace. |
+| [bin/check](bin/check) | Script | Runs the explicitly selected package test targets (`--lib` or one or more `--test NAME`) in a single build, with an optional name filter, nextest when available, and a cargo-test fallback. Format and touched-crate clippy run by default; `--no-lint` supports intermediate edit/test loops. It never selects the full workspace. |
 | [bin/test](bin/test) | Script | Runs `cargo fmt --all --check`, `cargo clippy --all-targets -- -D warnings`, then `cargo test --workspace --release --locked` (default), `--lib --tests` (`--fast`), or `cargo nextest run` plus doctests (`--nextest`, falling back to `cargo test` when nextest is absent), with `QT_QPA_PLATFORM=offscreen`. The `--nextest` path uses the `slow` profile and marks tests over 10 s in the final summary. |
 | [bin/integration](bin/integration) | Script | Opt-in runner for the real-host suite: exits with a clean skip unless `AIBOX_REAL_HOST=1`, verifies `cargo` and a reachable `incus`, picks a writable Btrfs scratch when possible, runs `cargo test -p aibox-core --release --locked --test real_host -- --ignored --nocapture --test-threads=1`, and sweeps leftover `aibox-it-*` instances and ACLs from prefix markers on `EXIT`/`INT`/`TERM`. Never used by `./bin/test` or CI. |
 | [rust/crates/aibox-core/tests/real_host.rs](rust/crates/aibox-core/tests/real_host.rs) | Integration Test | Ignored, opt-in scenarios against a real Incus host: capability preflight, create/start/exec/stop/delete from a cached local image, host ↔ guest workspace roundtrip with spaces, paired Incus + Btrfs workspace snapshot/restore, export/SHA-256/import with archive index, ACL lifecycle, and KVM/DRI passthrough. `RealHostGuard` deletes only names with the suite's unique `aibox-it-<pid>-<nanos>-<counter>` prefix and skips cleanly on missing capabilities. |
@@ -87,6 +87,18 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 ---
 
 ## 3. Changelog
+
+### Scheduled Backup Export Uniqueness (session 53)
+
+- **Scheduled exports no longer reuse a name**: `decide_scheduled_backup` delegates to a `scheduled_backup_plan(..., stamp)` helper and builds both destinations through `prepare_unique_archive_paths`, so a taken archive, manifest, or workspace companion makes the next pair use `-2`, `-3`, and so on. The first export keeps the historical `<env>-<stamp>.<ext>` name and the companion shares its suffix.
+- **Deterministic test**: a fixed stamp with an existing primary, manifest, and workspace companion asserts the exact `-2` primary and `-2-workspace` paths plus the script arguments; a no-workspace plan keeps the companion empty. No host clock, Incus, or btrfs dependency.
+- **Verification**: `./bin/check -p aibox-core --lib backup::export` (9 passed, fmt + clippy) and `./bin/check -p aibox-core --test backup_integrity --debug --no-lint` (23 passed). Coverage was not measured per session because the batch measures once at session 56; the full suite was not run.
+
+### Batched Targeted Check Runner (pre-batch 7)
+
+- **`bin/check` accepts repeated `--test NAME`**: several integration targets now build and run in one nextest/cargo invocation instead of one build per target. `--lib` stays exclusive, the shared filter still applies, and an invalid target name is rejected before any build.
+- **Why**: batch verification was paying one compile+link cycle per test binary. One warm invocation per crate removes that overhead without weakening the targeted-test rule: only explicitly named targets are selected, never the workspace.
+- **Verification**: `sh -n bin/check`, the help text, a two-target debug run (`privacy_lint` + `file_size_lint`, 3 tests passed), and the invalid-name/`--lib` exclusivity checks. No production code changed; the full suite was not run.
 
 ### Panic-Safe Custom Test Harnesses (session 52)
 
