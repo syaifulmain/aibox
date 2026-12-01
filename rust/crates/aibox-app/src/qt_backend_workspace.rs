@@ -133,10 +133,10 @@ impl qobject::Backend {
         std::thread::spawn(move || {
             let mut listening = false;
             let deadline = Instant::now() + Duration::from_secs(3);
+            // `spawn_detached` returns right after fork, so the child can still
+            // carry the parent's command line for a moment. Poll the port only;
+            // PID identity is re-checked before any later kill.
             while Instant::now() < deadline {
-                if !file_access_process_alive(pid, &name_s) {
-                    break;
-                }
                 if is_local_tcp_port_listening(port) {
                     listening = true;
                     break;

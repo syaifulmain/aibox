@@ -89,6 +89,12 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### Detached Startup Races
+
+- **Core reattach**: `interrupted_detached_task_reattaches_then_a_new_task_starts` asserted the `Waiting` stage right after `task.pid` appeared, but the wrapper writes the pid before the script emits its first stage line. The test now polls the reattached progress until the stage shows up.
+- **Root file access**: the startup poller sampled `file_access_process_alive` immediately after `spawn_detached`, which returns right after fork; until the child execs, `/proc/<pid>/cmdline` still carries the parent's argv and the listener was treated as dead. The poller now waits on the TCP port only, and PID identity is still re-checked before any later kill.
+- **Verification**: `./bin/check -p aibox-core --test resilience` and `./bin/check -p aibox-app --test backend_ops_edges` pass in the `ci-testing` instance; both suites previously failed intermittently under CI load.
+
 ### CI and Release on the Pinned Image
 
 - **The failure**: the `cli_e2e` suite panicked with `.../bin/incus: Permission denied` in CI. The job already set `TMPDIR=/tmp` because the container `/dev/shm` is mounted `noexec`, but `TempDir::new_preferred` ignored `TMPDIR` and always picked `/dev/shm`, so the fake `incus` stubs could not execute. `new_preferred` now returns the system temp dir whenever `TMPDIR` is explicitly set and still prefers `/dev/shm` otherwise; a focused regression test covers both branches.

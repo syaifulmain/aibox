@@ -562,6 +562,18 @@ fn interrupted_detached_task_reattaches_then_a_new_task_starts() {
     let pid = aibox_core::task::files::read_task_pid(&state);
     assert!(pid > 0, "task.pid has no live pid");
     assert_eq!(is_task_lock_active(&state, false), (true, pid));
+    // The wrapper writes task.pid before the script emits its first stage line,
+    // so poll until the reattached progress reflects it.
+    assert!(
+        wait_until(deadline, || {
+            matches!(
+                evaluate_attach_existing_task(&state, &[], 50),
+                AttachOutcome::StillRunning { progress, .. }
+                    if progress.task_stage.contains("Waiting")
+            )
+        }),
+        "live detached task never reported the Waiting stage"
+    );
     match evaluate_attach_existing_task(&state, &[], 50) {
         AttachOutcome::StillRunning {
             description,
