@@ -94,7 +94,21 @@ pub fn create_host_temp_secret_file(content: &str) -> Result<String, SecretsErro
         .open(&path)
         .map_err(|_| SecretsError::TempFile("Could not create temporary runtime secret file."))?;
 
-    let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+    if file
+        .set_permissions(fs::Permissions::from_mode(0o600))
+        .is_err()
+    {
+        drop(file);
+        let _ = fs::remove_file(&path);
+        return Err(SecretsError::TempFile(
+            "Could not secure temporary runtime secret file.",
+        ));
+    }
+    if let Err(err) = verify_private_mode(Path::new(&path)) {
+        drop(file);
+        let _ = fs::remove_file(&path);
+        return Err(err);
+    }
     if file.write_all(content.as_bytes()).is_err() {
         drop(file);
         let _ = fs::remove_file(&path);
@@ -103,6 +117,17 @@ pub fn create_host_temp_secret_file(content: &str) -> Result<String, SecretsErro
         ));
     }
     Ok(path)
+}
+
+fn verify_private_mode(path: &Path) -> Result<(), SecretsError> {
+    let metadata = fs::metadata(path)
+        .map_err(|_| SecretsError::TempFile("Could not secure temporary runtime secret file."))?;
+    if metadata.permissions().mode() & 0o077 != 0 {
+        return Err(SecretsError::TempFile(
+            "Could not secure temporary runtime secret file.",
+        ));
+    }
+    Ok(())
 }
 
 fn is_writable_dir(dir: &Path) -> bool {
@@ -410,6 +435,30 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).expect("read"), "AIBOX_TEST='1'\n");
         fs::remove_file(&path).expect("remove temp file");
         assert!(!Path::new(&path).exists());
+    }
+
+    #[test]
+    fn private_mode_verification_rejects_group_and_other_bits() {
+        let dir = std::env::temp_dir().join(format!(
+            "aibox-private-mode-{}-{}",
+            std::process::id(),
+            unique_id128()
+        ));
+        fs::create_dir_all(&dir).expect("create probe dir");
+        let path = dir.join("probe.env");
+        fs::write(&path, "A=1\n").expect("write probe");
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("chmod 0644");
+        assert!(
+            verify_private_mode(&path).is_err(),
+            "group/other-readable mode must be refused"
+        );
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("chmod 0600");
+        verify_private_mode(&path).expect("0600 must be private");
+
+        fs::remove_file(&path).expect("remove probe");
+        let _ = fs::remove_dir(&dir);
     }
 
     #[test]

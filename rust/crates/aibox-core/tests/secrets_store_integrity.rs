@@ -920,6 +920,53 @@ fn corrupt_loose_store_is_not_partially_rewritten() {
 }
 
 #[test]
+fn loose_environment_store_is_refused_on_read_without_repair() {
+    let dir = common::TempDir::new("secrets-loose-read");
+    let store = store_path(dir.path());
+    let store_str = path_str(&store);
+    let env_store = PathBuf::from(environment_secrets_store_path(&store_str, "alpha"));
+    let canary = test_canary();
+    save_secrets_store(
+        &path_str(&env_store),
+        &[("LOCAL_KEY".to_string(), canary.clone())],
+        &[],
+        &[],
+    )
+    .expect("seed environment store");
+    fs::set_permissions(&env_store, fs::Permissions::from_mode(0o644)).expect("loosen store mode");
+    let original = fs::read(&env_store).expect("read fixture");
+
+    let state = SecretsState::new(store_str.clone());
+    let err = state
+        .resolve_environment_secrets("alpha", &[], false)
+        .expect_err("loose environment store must be refused on read");
+    assert!(
+        matches!(err, SecretsError::InsecurePermissions { .. }),
+        "{err}"
+    );
+    assert!(err.to_string().contains("chmod 600"), "{err}");
+    assert!(!err.to_string().contains(&canary));
+    assert_eq!(fs::read(&env_store).expect("reread fixture"), original);
+    assert_eq!(
+        mode_of(&env_store),
+        0o644,
+        "reading must not repair the mode silently"
+    );
+
+    let mut state = SecretsState::new(store_str);
+    state
+        .save_environment_secret("alpha", "SECOND_KEY", "value", &[], false)
+        .expect("the write path repairs the mode");
+    assert_eq!(mode_of(&env_store), 0o600);
+    let resolved = state
+        .resolve_environment_secrets("alpha", &[], false)
+        .expect("resolve after repair");
+    assert!(resolved
+        .iter()
+        .any(|(name, value)| name == "LOCAL_KEY" && value == &canary));
+}
+
+#[test]
 fn environment_file_export_hides_secrets() {
     let dir = common::TempDir::new("secrets-env-export");
     let store = store_path(dir.path());
