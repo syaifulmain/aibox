@@ -15,9 +15,9 @@ jobs:
     env:
       QT_QPA_PLATFORM: offscreen
       CARGO_TERM_COLOR: always
-      # Same pinned toolchain as the visual job: qmllint 6.12.0 keeps the
-      # per-category baseline meaningful instead of chasing rolling Arch.
-      ARCHIVE_SNAPSHOT: "2026/11/27"
+      # Pin the toolchain so qmllint 6.12.0 keeps the per-category baseline
+      # meaningful instead of chasing rolling Arch.
+      ARCHIVE_SNAPSHOT: "2026/11/22"
     steps:
       - name: Pin the Arch Linux Archive snapshot
         run: |

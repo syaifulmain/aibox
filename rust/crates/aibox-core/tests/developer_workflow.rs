@@ -153,7 +153,8 @@ fn ci_restores_caches_before_the_first_build() {
     let test = workflow.find("name: Run ./bin/test").expect("test step");
     assert!(target_cache < test);
     assert!(tool_cache < test);
-    assert!(workflow.contains("hashFiles('rust/Cargo.lock') }}-${{ github.sha }}"));
+    assert!(workflow
+        .contains("hashFiles('rust/Cargo.lock') }}-${{ env.ARCHIVE_SNAPSHOT }}-${{ github.sha }}"));
 }
 
 fn lcov_fixture(scratch: &TempDir) -> PathBuf {

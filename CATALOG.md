@@ -89,10 +89,17 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### CI Determinism Follow-ups
+
+- **Catalog fallback test**: `apply_snapshot_covers_incremental_parse_alerts_and_catalog_fallback` truncates the configured catalog to one entry before the first apply, so clearing it really falls back to the eight built-in entries. On a clean host the default catalog matched the fallback, making `catalog_changed` false.
+- **Cache-key contract**: `developer_workflow` now expects the snapshot segment in the target cache key (`…ARCHIVE_SNAPSHOT-github.sha`).
+- **makepkg under root**: the packaging test skips `makepkg --printsrcinfo` when running as root (CI and lab containers), because makepkg refuses root by policy; non-root runs still validate .SRCINFO.
+- **Proof**: the full `./bin/test` passed in an Arch 6.12.0 instance (`2026/11/22` snapshot) as a non-root builder, and the targeted root packaging run exercises the skip path. The PR CI run on the pinned image validates the same set.
+
 ### CI Pins the Qt Toolchain
 
 - **Why**: rolling `archlinux:latest` moved `qmllint` from 6.12.0 to 6.12.1, which added 139 warnings across four categories and failed the per-category baseline even though the QML did not change. The baseline is a regression gate, so the tool must be reproducible.
-- **Change**: CI now pins the same Arch Linux Archive snapshot as the visual job (`2026/11/27`, Qt 6.12.0), and the target cache key includes that snapshot.
+- **Change**: CI now pins the Arch Linux Archive snapshot `2026/11/22` (Qt 6.12.0, Rust 1.100.0), and the target cache key includes that snapshot.
 - **Verification**: `./bin/check -p aibox-app --test qml_lint` and `--test backend_domains` pass on the local 6.12.0 toolchain; the next CI run validates the pinned container.
 
 ### Restart Reattach Session Assertion (CI flake)

@@ -1281,6 +1281,9 @@ mod tests {
     #[test]
     fn apply_snapshot_covers_incremental_parse_alerts_and_catalog_fallback() {
         let (dir, mut engine) = make_test_engine("apply-branches");
+        // A custom catalog must differ from the built-in fallback, otherwise
+        // clearing it cannot change the catalog.
+        engine.config.os_catalog.truncate(1);
         let list = r#"[{"name":"busy","type":"container","status":"Running","config":{},"expanded_devices":{},"snapshots":[],"state":{"disk":{"root":{"usage":9500000000,"total":10000000000}}}}]"#;
         let runner = ParallelRunner::new(list);
         let raw = Engine::fetch_snapshot_parallel(&runner, true, true).expect("fetch");

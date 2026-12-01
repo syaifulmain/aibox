@@ -295,6 +295,13 @@ impl CliIo for QuietIo {
     }
 }
 
+fn running_as_root() -> bool {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata("/proc/self")
+        .map(|meta| meta.uid() == 0)
+        .unwrap_or(false)
+}
+
 #[test]
 fn pkgbuild_tracks_workspace_version_and_installs_documented_files() {
     let root = repo_root();
@@ -331,7 +338,10 @@ fn pkgbuild_tracks_workspace_version_and_installs_documented_files() {
         );
     }
 
-    if tool_available("makepkg") {
+    // makepkg refuses to run as root, which is how CI and lab containers run.
+    if tool_available("makepkg") && running_as_root() {
+        eprintln!("SKIP: makepkg refuses root; --printsrcinfo not checked");
+    } else if tool_available("makepkg") {
         let output = Command::new("makepkg")
             .arg("--printsrcinfo")
             .current_dir(root.join("pkgbuild"))
