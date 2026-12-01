@@ -37,6 +37,19 @@ QQuickItem *find_visible_item(QQuickItem *item, const QString &object_name) {
     return nullptr;
 }
 
+QQuickItem *find_item(QQuickItem *item, const QString &object_name) {
+    if (!item)
+        return nullptr;
+    if (item->objectName() == object_name)
+        return item;
+    const auto children = item->childItems();
+    for (QQuickItem *child : children) {
+        if (QQuickItem *found = find_item(child, object_name))
+            return found;
+    }
+    return nullptr;
+}
+
 // Dialogs load through a Loader, so give the scene a bounded window to finish
 // instantiating instead of assuming a fixed number of event loop turns.
 QQuickItem *wait_for_visible_item(QQuickWindow *win, const QString &object_name, int timeout_ms) {
@@ -59,6 +72,15 @@ QQuickItem *wait_for_visible_item(QQuickWindow *win, const QString &object_name,
             pump_events(slice_ms);
             nudged = true;
         }
+    }
+    return nullptr;
+}
+
+QQuickItem *wait_for_item(QQuickWindow *win, const QString &object_name, int timeout_ms) {
+    for (int elapsed = 0; elapsed <= timeout_ms; elapsed += 20) {
+        if (QQuickItem *found = find_item(win->contentItem(), object_name))
+            return found;
+        pump_events(20);
     }
     return nullptr;
 }

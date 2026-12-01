@@ -850,6 +850,19 @@ fn spawn_listener_stub(name: &str) -> std::process::Child {
         .expect("spawn listener stub")
 }
 
+fn wait_for_listener_stub(pid: u32, name: &str) {
+    let needle = format!("incus file mount {name}");
+    for _ in 0..100 {
+        if let Ok(bytes) = fs::read(format!("/proc/{pid}/cmdline")) {
+            if String::from_utf8_lossy(&bytes).contains(&needle) {
+                return;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    panic!("listener stub '{name}' ({pid}) did not start");
+}
+
 fn test_workspace_file_access_guards_and_demo() {
     let fixture = Fixture::new("ops-workspace-file-access");
     let backend = BackendHandle::new();
@@ -901,6 +914,7 @@ fn test_workspace_file_access_guards_and_demo() {
     let state_dir = fixture.state.to_string_lossy();
     let state_path = PathBuf::from(file_access_state_path(&state_dir, "lab"));
     let mut listener = spawn_listener_stub("lab");
+    wait_for_listener_stub(listener.id(), "lab");
     write_file(
         &state_path,
         &json!({

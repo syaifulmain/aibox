@@ -473,6 +473,45 @@ exit 0
             "[Demo] Root file access enabled for 'flutter-pos'."
         );
         assert!(!state_path.exists(), "demo mode wrote a file access state");
+
+        // Snapshot actions are inert in demo mode: status only, no task, no Incus.
+        backend.invoke("createSnapshot", json!(["flutter-pos", "demo-snap"]));
+        assert_eq!(
+            backend.string_property("statusMessage"),
+            "[Demo] Saved snapshot 'demo-snap' for 'flutter-pos'."
+        );
+        let created_environments = backend.environments_json();
+        let created = harness::find_env(&created_environments, "flutter-pos");
+        assert!(
+            created["snapshots"].as_array().is_some_and(|list| list
+                .iter()
+                .any(|value| { value.get("name").and_then(Value::as_str) == Some("demo-snap") })),
+            "demo snapshot was not added: {created}"
+        );
+
+        backend.invoke(
+            "restoreSnapshot",
+            json!(["flutter-pos", "demo-snap", "both"]),
+        );
+        assert_eq!(
+            backend.string_property("statusMessage"),
+            "[Demo] Restored 'flutter-pos' to snapshot 'demo-snap'."
+        );
+
+        backend.invoke("deleteSnapshot", json!(["flutter-pos", "demo-snap"]));
+        assert_eq!(
+            backend.string_property("statusMessage"),
+            "[Demo] Deleted snapshot 'demo-snap'."
+        );
+        let deleted_environments = backend.environments_json();
+        let deleted = harness::find_env(&deleted_environments, "flutter-pos");
+        assert!(
+            deleted["snapshots"].as_array().is_none_or(|list| list
+                .iter()
+                .all(|value| value.get("name").and_then(Value::as_str) != Some("demo-snap"))),
+            "demo snapshot was not deleted: {deleted}"
+        );
+        assert!(!backend.busy());
         assert_eq!(incus_call_count(&fixture), calls_before);
     });
 }

@@ -107,6 +107,28 @@ impl qobject::Backend {
         if snap.is_empty() {
             snap = format!("snap-{}", now_compact_stamp());
         }
+        if self.demo_mode {
+            let snap_for_row = snap.clone();
+            self.as_mut()
+                .mutate_demo_environment(&name_s, move |object| {
+                    let entry = object
+                        .entry("snapshots")
+                        .or_insert_with(|| serde_json::json!([]));
+                    if let Some(snapshots) = entry.as_array_mut() {
+                        let exists = snapshots.iter().any(|value| {
+                            value.get("name").and_then(|v| v.as_str())
+                                == Some(snap_for_row.as_str())
+                        });
+                        if !exists {
+                            snapshots.push(serde_json::json!({"name": snap_for_row}));
+                        }
+                    }
+                });
+            self.as_mut().sync_demo_environments();
+            self.as_mut()
+                .set_status_message(&format!("[Demo] Saved snapshot '{snap}' for '{name_s}'."));
+            return;
+        }
         let env = environment_by_name(&self.engine.environments, &name_s);
         let ws_path = env
             .map(|e| e.workspace_path.clone())
@@ -132,6 +154,12 @@ impl qobject::Backend {
         let snap_s = snapshot_name.to_string();
         let mode_s = mode.to_string();
         if name_s.is_empty() || snap_s.is_empty() || *self.busy() {
+            return;
+        }
+        if self.demo_mode {
+            self.as_mut().set_status_message(&format!(
+                "[Demo] Restored '{name_s}' to snapshot '{snap_s}'."
+            ));
             return;
         }
         let env = environment_by_name(&self.engine.environments, &name_s);
@@ -171,6 +199,22 @@ impl qobject::Backend {
         let name_s = name.to_string();
         let snap_s = snapshot_name.to_string();
         if name_s.is_empty() || snap_s.is_empty() || *self.busy() {
+            return;
+        }
+        if self.demo_mode {
+            self.as_mut().mutate_demo_environment(&name_s, |object| {
+                for key in ["snapshots", "workspaceSnapshots"] {
+                    if let Some(values) = object.get_mut(key).and_then(|value| value.as_array_mut())
+                    {
+                        values.retain(|value| {
+                            value.get("name").and_then(|v| v.as_str()) != Some(snap_s.as_str())
+                        });
+                    }
+                }
+            });
+            self.as_mut().sync_demo_environments();
+            self.as_mut()
+                .set_status_message(&format!("[Demo] Deleted snapshot '{snap_s}'."));
             return;
         }
         let env = environment_by_name(&self.engine.environments, &name_s);

@@ -88,6 +88,12 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### Demo Snapshot Isolation and Load-Safe QML Harness
+
+- **Demo snapshot actions are inert**: `createSnapshot`, `restoreSnapshot`, and `deleteSnapshot` now short-circuit in demo mode with `[Demo]` status text, updating only `demo_environments` (`snapshots`/`workspaceSnapshots`). Previously the QML keyboard scenarios started real detached restore/create/delete tasks against demo environments, failed, and sent real desktop notifications such as `Restoring 'flutter-pos' to snapshot 'clean-sdk' — Failed` on every test run.
+- **Harness waits survive CPU load**: `wait_for_visible_item` waits up to 5 s, the history/backups dialogs get a post-load layout nudge, and `wait_for_item` locates the history log pane even while a lazily loaded ScrollView is still settling; `backend_ops_edges` waits for the listener stub's `/proc/<pid>/cmdline` before writing live state. These were load-only failures under `nextest` that the serial cargo run did not reproduce.
+- **Proof**: `backend_ops_edges` (with new demo snapshot assertions: exact `[Demo]` messages, demo row add/remove, `busy == false`, unchanged fake-Incus call count) and `qml_interactions` twice, once under concurrent core tests, passed. The full `nextest` run then passed **937/937** (12 skipped).
+
 ### Full-Suite Triage After Batch 7
 
 - **Unsupported URL schemes get the actionable message**: `validate_probe_target` now rejects any non-`http(s)` `scheme://` target before the `host:port` fallback, so `ftp://...` reports `must be http(s)://..., host:port, or a port number` instead of `Invalid port`. The `--set "   "` case now expects the CLI's own `--set requires a URL or port.` message.

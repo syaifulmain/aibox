@@ -15,7 +15,12 @@ namespace qmltest {
 void pump_events(int max_ms = 40);
 
 QQuickItem *find_visible_item(QQuickItem *item, const QString &object_name);
-QQuickItem *wait_for_visible_item(QQuickWindow *win, const QString &object_name, int timeout_ms = 2000);
+QQuickItem *wait_for_visible_item(QQuickWindow *win, const QString &object_name, int timeout_ms = 5000);
+/// Finds an item by name even before layout gives it a non-zero size. Used by
+/// offscreen scenarios that assert a text binding while a lazily loaded pane is
+/// still settling under CPU load.
+QQuickItem *find_item(QQuickItem *item, const QString &object_name);
+QQuickItem *wait_for_item(QQuickWindow *win, const QString &object_name, int timeout_ms = 5000);
 QQuickItem *find_visible_modal(QQuickItem *item);
 /// Card item that owns the active modal's focus scope. `ModalDialog` roots are
 /// QML-defined rectangles whose meta-object class name is not stable, so the

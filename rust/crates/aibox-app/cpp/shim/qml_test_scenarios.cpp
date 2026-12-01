@@ -8,6 +8,7 @@
 #include <QMetaObject>
 #include <QQuickItem>
 #include <QQuickWindow>
+#include <QSize>
 #include <QString>
 #include <QStringList>
 #include <QVariant>
@@ -25,6 +26,16 @@ bool expect(bool condition, const QString &message, QString &err) {
         return true;
     err = message;
     return false;
+}
+
+// Lazily loaded dialogs can settle with zero-width panes under CPU load; a real
+// geometry change forces the layout pass the window manager would normally bring.
+void nudge_dialog_layout(QQuickWindow *win) {
+    const QSize size = win->size();
+    win->resize(size.width() + 1, size.height() + 1);
+    pump_events(60);
+    win->resize(size);
+    pump_events(60);
 }
 
 int dismiss_dialog(QQuickWindow *win, const char *property, const QString &name, QString &err) {
@@ -761,9 +772,11 @@ int scenario_history_tabs(QQuickWindow *win, Backend &backend, QString &err) {
                 QStringLiteral("openHistoryDialog must show the history dialog"), err))
         return 1;
 
+    nudge_dialog_layout(win);
+
     QQuickItem *task_list = wait_for_visible_item(win, QStringLiteral("historyTaskList"));
     QQuickItem *clear = wait_for_visible_item(win, QStringLiteral("historyClearButton"));
-    QQuickItem *log = wait_for_visible_item(win, QStringLiteral("historyLogText"));
+    QQuickItem *log = wait_for_item(win, QStringLiteral("historyLogText"));
     if (!require_item(task_list, QStringLiteral("historyTaskList"), err)
         || !require_item(clear, QStringLiteral("historyClearButton"), err)
         || !require_item(log, QStringLiteral("historyLogText"), err))
@@ -1019,7 +1032,12 @@ int scenario_focus_trap(QQuickWindow *win, Backend &backend, QString &err) {
 int scenario_backups_focus_trap(QQuickWindow *win, Backend &backend, QString &err) {
     backend.setSelectedIndex(0);
     win->setProperty("backupsVisible", true);
-    pump_events(160);
+    if (!wait_for_visible_item(win, QStringLiteral("backupsExportButton"))) {
+        err = QStringLiteral("Backups dialog did not become visible");
+        return 1;
+    }
+    nudge_dialog_layout(win);
+    pump_events(120);
 
     QQuickItem *modal = find_modal_card(win);
     if (!require_item(modal, QStringLiteral("backups modal card"), err))
