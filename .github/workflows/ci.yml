@@ -73,8 +73,9 @@ jobs:
 
       - name: Install test tools
         run: |
-          cargo install cargo-nextest --locked
-          cargo install cargo-llvm-cov --locked
+          export PATH="$HOME/.cargo/bin:$PATH"
+          command -v cargo-nextest >/dev/null || cargo install cargo-nextest --locked
+          command -v cargo-llvm-cov >/dev/null || cargo install cargo-llvm-cov --locked
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - name: Coverage (core)
