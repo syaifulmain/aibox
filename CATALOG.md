@@ -88,6 +88,18 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### Panic-Safe Custom Harnesses Across the Suite (session 58)
+
+- **Six more binaries use `run_scenarios`**: `backend_domains`, `backend_invokables`, `backend_qobject`, `backend_small_domains`, `translator`, and `qml_smoke` now return `ExitCode`, run every scenario inside `catch_unwind`, and always reach `aibox_test_shutdown_gui_app`. A failing assertion prints its location and result summary instead of ending in Qt teardown `SIGSEGV`.
+- **`qml_smoke` kept both fixtures**: the dark Tokyo Night and light Catppuccin Latte smoke runs are now two named scenarios in the same list; assertions and fixture paths are unchanged. `qml_interactions` stays on its C++ per-scenario runner because it consumes an `rc`, not `fn()`.
+- **Verification**: `./bin/check -p aibox-app --test backend_domains --test backend_invokables --test backend_qobject --test backend_small_domains --test translator --test qml_smoke --debug --no-lint` (6 passed) plus fmt and app clippy. Test-only change; coverage was not measured and the full suite was not run.
+
+### Create Fails Closed on Unknown OS (session 56)
+
+- **Stale OS selections are rejected**: `resolve_os_catalog_entry` trims the id; an empty id still selects the first catalog entry (first-run default), but a non-empty id missing from the catalog returns the existing `ProvisionError::UnknownOsEntry(id)` before any task or `incus launch`. An empty catalog still returns `EmptyOsCatalog`.
+- **Backend proof**: a `backend_ops_edges` scenario calls `createEnvironment` with `os_id = "unknown-os"` and asserts the exact `Unknown OS catalog entry: unknown-os` message, `busy == false`, no new fake-Incus calls, and no `fresh-os` environment. This deliberately reverses the fallback pinned as acceptable in session 46; no public key or golden output changed.
+- **Verification and coverage**: `./bin/check -p aibox-core --lib provision::create --debug --no-lint` (8 passed) and `--test backend_ops_edges --debug --no-lint` (1 passed). The batch's single clean core measurement was **95.32%** (37174/39001, gate passed, no ratchet because +0.17 < 0.5). The full suite was not run.
+
 ### Env Guard Restores Dynamically Set Keys (session 57)
 
 - **`EnvGuard` records every key it touches**: `saved` now stores owned `String` keys, and `set` appends the previous value before mutating when the key is not already tracked. Tests that set a variable outside the six `ENV_KEYS` no longer leak it into the next test in the same process.
