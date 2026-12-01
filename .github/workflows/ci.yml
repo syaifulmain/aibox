@@ -26,16 +26,23 @@ jobs:
           cat > /etc/pacman.d/mirrorlist <<EOF
           Server=https://archive.archlinux.org/repos/${ARCHIVE_SNAPSHOT}/\$repo/os/\$arch
           EOF
-          pacman -Syyuu --noconfirm --needed \
-            base-devel \
-            clang \
-            git \
-            llvm \
-            lld \
-            qt6-base \
-            qt6-declarative \
-            rsync \
-            rust
+          for attempt in 1 2 3; do
+            pacman -Syyuu --noconfirm --needed \
+              base-devel \
+              clang \
+              git \
+              llvm \
+              lld \
+              qt6-base \
+              qt6-declarative \
+              rsync \
+              rust && break
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            echo "pacman attempt $attempt failed; retrying..."
+            sleep 10
+          done
 
       - name: Checkout repository
         uses: actions/checkout@v4

@@ -95,6 +95,7 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 - **Cache-key contract**: `developer_workflow` now expects the snapshot segment in the target cache key (`…ARCHIVE_SNAPSHOT-github.sha`).
 - **makepkg under root**: the packaging test skips `makepkg --printsrcinfo` when running as root (CI and lab containers), because makepkg refuses root by policy; non-root runs still validate .SRCINFO.
 - **Container temp dir**: CI sets `TMPDIR=/tmp` because container `/dev/shm` can be mounted `noexec`, which made the fake `incus` stubs fail with `Permission denied`.
+- **Archive flake**: the pinned Arch snapshot install retries up to three times; archive.archlinux.org occasionally stalls a package download for ten seconds.
 - **Proof**: the full `./bin/test` passed in an Arch 6.12.0 instance (`2026/11/22` snapshot) as a non-root builder, and the targeted root packaging run exercises the skip path. The PR CI run on the pinned image validates the same set.
 
 ### CI Pins the Qt Toolchain
