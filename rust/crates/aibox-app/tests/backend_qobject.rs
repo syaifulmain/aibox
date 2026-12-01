@@ -900,9 +900,9 @@ exit 0
     std::env::set_var("PATH", old_path);
 }
 
-fn main() {
+fn main() -> std::process::ExitCode {
     if support::nextest_list_only("backend_qobject") {
-        return;
+        return std::process::ExitCode::SUCCESS;
     }
 
     let _ = aibox_app::ensure_cxx_qt_linked();
@@ -944,11 +944,7 @@ fn main() {
         ),
     ];
 
-    println!("running {} tests", tests.len());
-    for (name, f) in tests {
-        f();
-        println!("test {name} ... ok");
-    }
-    println!("test result: ok. {} passed; 0 failed", tests.len());
+    let code = support::run_scenarios(tests);
     unsafe { aibox_test_shutdown_gui_app() };
+    std::process::ExitCode::from(code)
 }

@@ -1560,9 +1560,9 @@ fn test_watch_window_activity_and_reconfigure_edges() {
     assert!(backend.env_count() >= count);
 }
 
-fn main() {
+fn main() -> std::process::ExitCode {
     if support::nextest_list_only("backend_small_domains") {
-        return;
+        return std::process::ExitCode::SUCCESS;
     }
 
     let _ = aibox_app::ensure_cxx_qt_linked();
@@ -1647,11 +1647,7 @@ fn main() {
         ),
     ];
 
-    println!("running {} tests", tests.len());
-    for (name, f) in tests {
-        f();
-        println!("test {name} ... ok");
-    }
-    println!("test result: ok. {} passed; 0 failed", tests.len());
+    let code = support::run_scenarios(tests);
     unsafe { aibox_test_shutdown_gui_app() };
+    std::process::ExitCode::from(code)
 }
