@@ -25,7 +25,7 @@ fn env_lock() -> &'static Mutex<()> {
 /// every touched variable on drop.
 pub struct EnvGuard {
     _lock: MutexGuard<'static, ()>,
-    saved: Vec<(&'static str, Option<OsString>)>,
+    saved: Vec<(String, Option<OsString>)>,
 }
 
 impl EnvGuard {
@@ -33,12 +33,15 @@ impl EnvGuard {
         let lock = env_lock().lock().unwrap_or_else(|e| e.into_inner());
         let saved = ENV_KEYS
             .iter()
-            .map(|key| (*key, env::var_os(key)))
+            .map(|key| (key.to_string(), env::var_os(key)))
             .collect();
         Self { _lock: lock, saved }
     }
 
     pub fn set(&mut self, key: &str, value: Option<&str>) {
+        if !self.saved.iter().any(|(k, _)| k == key) {
+            self.saved.push((key.to_string(), env::var_os(key)));
+        }
         match value {
             Some(v) => env::set_var(key, v),
             None => env::remove_var(key),

@@ -268,3 +268,28 @@ fn nearest_existing_helpers_walk_up_from_missing_paths() {
     );
     assert_eq!(nearest_existing_dir(&file).as_deref(), Some(dir.path()));
 }
+
+#[test]
+fn env_guard_restores_a_key_recorded_by_set_after_unwinding() {
+    let key = "AIBOX_TEST_ENVGUARD_PROBE";
+    let previous = std::env::var_os(key);
+    std::env::set_var(key, "original");
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut guard = EnvGuard::capture();
+        guard.set(key, Some("mutated"));
+        assert_eq!(std::env::var(key).as_deref(), Ok("mutated"));
+        panic!("unwind so EnvGuard::drop restores the key");
+    }));
+    assert!(result.is_err(), "the probe must unwind");
+    assert_eq!(
+        std::env::var(key).as_deref(),
+        Ok("original"),
+        "a key set through EnvGuard must be restored after a panic"
+    );
+
+    match previous {
+        Some(value) => std::env::set_var(key, value),
+        None => std::env::remove_var(key),
+    }
+}
