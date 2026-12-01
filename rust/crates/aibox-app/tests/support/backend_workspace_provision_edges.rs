@@ -320,6 +320,28 @@ pub fn test_provision_validation_and_resource_bounds() {
         );
         backend.clear_error();
     }
+    let calls_before_os = incus_call_count(&fixture);
+    let mut unknown_os_args = harness::create_args("fresh-os");
+    unknown_os_args.as_array_mut().expect("create args array")[1] = json!("unknown-os");
+    backend.invoke("createEnvironment", unknown_os_args);
+    assert!(
+        error_message(&backend).contains("Unknown OS catalog entry: unknown-os"),
+        "{}",
+        error_message(&backend)
+    );
+    backend.clear_error();
+    assert!(!backend.busy());
+    assert_eq!(incus_call_count(&fixture), calls_before_os);
+    let environments = backend.environments_json();
+    assert!(
+        environments
+            .as_array()
+            .expect("environment list")
+            .iter()
+            .all(|entry| entry.get("name").and_then(Value::as_str) != Some("fresh-os")),
+        "unknown OS must not create an environment: {environments}"
+    );
+
     backend.invoke("downloadOsImage", json!(["unknown-os"]));
     assert!(error_message(&backend).contains("Unknown OS catalog entry: unknown-os"));
     backend.clear_error();

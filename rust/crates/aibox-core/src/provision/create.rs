@@ -142,11 +142,17 @@ fn resolve_os_catalog_entry<'a>(
     os_id: &str,
     os_catalog: &'a [OsEntry],
 ) -> Result<&'a OsEntry, ProvisionError> {
+    let trimmed = os_id.trim();
+    if os_catalog.is_empty() {
+        return Err(ProvisionError::EmptyOsCatalog);
+    }
+    if trimmed.is_empty() {
+        return os_catalog.first().ok_or(ProvisionError::EmptyOsCatalog);
+    }
     os_catalog
         .iter()
-        .find(|entry| entry.id == os_id)
-        .or_else(|| os_catalog.first())
-        .ok_or(ProvisionError::EmptyOsCatalog)
+        .find(|entry| entry.id == trimmed)
+        .ok_or_else(|| ProvisionError::UnknownOsEntry(trimmed.to_string()))
 }
 
 fn resolve_preset_entry<'a>(
@@ -648,6 +654,14 @@ mod tests {
         );
         assert_eq!(
             prepare_create_environment(&CreateEnvironmentRequest {
+                os_id: "unknown-os",
+                ..base_request
+            })
+            .unwrap_err(),
+            ProvisionError::UnknownOsEntry("unknown-os".into())
+        );
+        assert_eq!(
+            prepare_create_environment(&CreateEnvironmentRequest {
                 presets: &[],
                 ..base_request
             })
@@ -666,6 +680,38 @@ mod tests {
             })
             .unwrap_err(),
             ProvisionError::InvalidLoginUser
+        );
+    }
+
+    #[test]
+    fn resolver_rejects_unknown_ids_but_keeps_first_entry_for_an_empty_selection() {
+        let catalog = vec![OsEntry {
+            id: "arch".into(),
+            alias: "archlinux".into(),
+            name: "Arch".into(),
+            badge: "Rolling".into(),
+            description: "Arch Linux".into(),
+        }];
+
+        assert_eq!(
+            resolve_os_catalog_entry("arch", &catalog).unwrap().id,
+            "arch"
+        );
+        assert_eq!(
+            resolve_os_catalog_entry("  arch  ", &catalog).unwrap().id,
+            "arch"
+        );
+        assert_eq!(
+            resolve_os_catalog_entry("   ", &catalog).unwrap().id,
+            "arch"
+        );
+        assert_eq!(
+            resolve_os_catalog_entry("unknown", &catalog).unwrap_err(),
+            ProvisionError::UnknownOsEntry("unknown".into())
+        );
+        assert_eq!(
+            resolve_os_catalog_entry("unknown", &[]).unwrap_err(),
+            ProvisionError::EmptyOsCatalog
         );
     }
 
