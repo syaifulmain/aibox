@@ -2126,7 +2126,7 @@ fn healthcheck_rejects_invalid_targets_on_set_and_probe() {
         ),
         (
             vec!["healthcheck", "web", "--set", "   "],
-            "Health check target cannot be empty.",
+            "--set requires a URL or port.",
         ),
     ] {
         let scripts_before = runner.bash_script_count();

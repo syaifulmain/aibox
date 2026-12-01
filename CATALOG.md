@@ -88,6 +88,14 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### Full-Suite Triage After Batch 7
+
+- **Unsupported URL schemes get the actionable message**: `validate_probe_target` now rejects any non-`http(s)` `scheme://` target before the `host:port` fallback, so `ftp://...` reports `must be http(s)://..., host:port, or a port number` instead of `Invalid port`. The `--set "   "` case now expects the CLI's own `--set requires a URL or port.` message.
+- **Quota cap is explicit**: a size above the 64 TiB cap is invalid and counts as an unbounded root disk, not as a huge quota. The saturation test still proves `saturating_add` via 131 072 valid `64TiB` entries reaching `i64::MAX`.
+- **ACL add dedupe corrected**: adding `1.1.1.1` to an allowlist that already contains `1.1.1.1/32` is a no-op (`None`); a genuinely new `8.8.8.8` is appended. The adversarial test now pins both.
+- **QML banner scenario uses a rejected action again**: demo environments accept root file access since the demo lifecycle reads demo data (session 50), so `environment_selection` now calls `enableFileAccess("missing-env")` to assert the error banner and dismiss path.
+- **Verification**: targeted `cli_e2e`, `health::probe`, `health_checks`, `network_adversarial`, and the full `qml_interactions` binary (34 scenarios) passed. The full-suite rerun follows this change; the full suite was red at HEAD `cfd9e3d` for all four cases.
+
 ### Panic-Safe Custom Harnesses Across the Suite (session 58)
 
 - **Six more binaries use `run_scenarios`**: `backend_domains`, `backend_invokables`, `backend_qobject`, `backend_small_domains`, `translator`, and `qml_smoke` now return `ExitCode`, run every scenario inside `catch_unwind`, and always reach `aibox_test_shutdown_gui_app`. A failing assertion prints its location and result summary instead of ending in Qt teardown `SIGSEGV`.

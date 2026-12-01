@@ -609,8 +609,12 @@ fn acl_diff_and_json_parsing_ignore_garbage_without_panicking() {
     assert_bash_syntax(&script);
     assert_eq!(
         add_egress_destination_allowlist("1.1.1.1/32", "1.1.1.1"),
-        Some("1.1.1.1/32".to_string())
+        None,
+        "an IP already covered by a /32 is a no-op"
     );
+    let added =
+        add_egress_destination_allowlist("1.1.1.1/32", "8.8.8.8").expect("a new IP is added");
+    assert!(added.contains("8.8.8.8"));
     assert_eq!(add_egress_destination_allowlist("", "   "), None);
 }
 

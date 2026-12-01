@@ -1148,8 +1148,9 @@ int scenario_environment_selection(QQuickWindow *win, Backend &backend, QString 
                 QStringLiteral("The list must badge templates"), err))
         return 1;
 
-    // Status banner reflects backend errors and clears on dismiss.
-    backend.enableFileAccess(QStringLiteral("flutter-pos"));
+    // Status banner reflects backend errors and clears on dismiss. A demo
+    // environment now accepts file access, so use a missing one to reject.
+    backend.enableFileAccess(QStringLiteral("missing-env"));
     pump_events(140);
     QQuickItem *banner = wait_for_visible_item(win, QStringLiteral("statusBanner"));
     if (!require_item(banner, QStringLiteral("statusBanner"), err))

@@ -43,6 +43,11 @@ pub fn validate_probe_target(raw: &str) -> Result<String, String> {
         }
         return Ok(trimmed.to_string());
     }
+    if trimmed.contains("://") {
+        return Err(format!(
+            "Health check target must be http(s)://..., host:port, or a port number (got '{trimmed}')."
+        ));
+    }
     if let Some((host, port_s)) = trimmed.rsplit_once(':') {
         let port = port_s
             .parse::<u16>()
@@ -143,6 +148,9 @@ mod tests {
         assert!(validate_probe_target("http://bad url").is_err());
         assert!(validate_probe_target("http://").is_err());
         assert!(validate_probe_target("https:///path").is_err());
+        assert!(validate_probe_target("ftp://example-host/health")
+            .unwrap_err()
+            .contains("must be http(s)"));
         assert!(validate_probe_target("notaport").is_err());
         assert!(validate_probe_target("-e:80").is_err());
         assert!(validate_probe_target("a\";id;:80").is_err());

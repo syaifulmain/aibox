@@ -1431,17 +1431,30 @@ fn pool_quota_sum_handles_malformed_and_overflowing_json() {
         (0, 0)
     );
 
-    let huge = r#"[
+    // A quota above the 64 TiB cap is invalid input, so it counts as unbounded
+    // instead of contributing an absurd total.
+    let over_cap = r#"[
         {"name":"a","expanded_devices":{"root":{"pool":"default","size":"999999999999TiB"}}},
         {"name":"b","expanded_devices":{"root":{"pool":"default","size":"999999999999TiB"}}}
     ]"#;
-    let (total, unbounded) = sum_root_disk_quotas_bytes(huge, "", "default");
+    assert_eq!(sum_root_disk_quotas_bytes(over_cap, "", "default"), (0, 2));
+
+    // Appending valid 64 TiB quotas still saturates instead of panicking.
+    let mut saturated = String::from("[");
+    for i in 0..131_072 {
+        if i > 0 {
+            saturated.push(',');
+        }
+        saturated.push_str(&format!(
+            r#"{{"name":"e{i}","expanded_devices":{{"root":{{"pool":"default","size":"64TiB"}}}}}}"#
+        ));
+    }
+    saturated.push(']');
     assert_eq!(
-        total,
-        i64::MAX,
+        sum_root_disk_quotas_bytes(&saturated, "", "default"),
+        (i64::MAX, 0),
         "quota totals saturate instead of panicking"
     );
-    assert_eq!(unbounded, 0);
 
     let mixed = r#"[
         {"name":"quota","expanded_devices":{"root":{"pool":"default","size":"20GiB"}}},
