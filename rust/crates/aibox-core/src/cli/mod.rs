@@ -40,6 +40,7 @@ pub enum Command {
     #[default]
     None,
     Help,
+    BackupSchedule,
     List,
     Check,
     Enter,
@@ -50,7 +51,13 @@ pub enum Command {
     Snapshots,
     Restore,
     Diff,
+    ExportConfig,
+    Healthcheck,
+    Run,
+    SshConfig,
+    Svc,
     Theme,
+    Up,
     Completions,
 }
 
@@ -59,6 +66,7 @@ impl Command {
         match self {
             Command::None => "none",
             Command::Help => "help",
+            Command::BackupSchedule => "backup-schedule",
             Command::List => "list",
             Command::Check => "check",
             Command::Enter => "enter",
@@ -69,7 +77,13 @@ impl Command {
             Command::Snapshots => "snapshots",
             Command::Restore => "restore",
             Command::Diff => "diff",
+            Command::ExportConfig => "export-config",
+            Command::Healthcheck => "healthcheck",
+            Command::Run => "run",
+            Command::SshConfig => "ssh-config",
+            Command::Svc => "svc",
             Command::Theme => "theme",
+            Command::Up => "up",
             Command::Completions => "completions",
         }
     }
@@ -86,6 +100,21 @@ pub struct ParsedArgs {
     pub env_name: String,
     pub snapshot_name: String,
     pub exec_command: Vec<String>,
+    pub timeout_secs: Option<u64>,
+    pub summary: bool,
+    pub svc_action: String,
+    pub svc_unit: String,
+    pub log_lines: usize,
+    pub ephemeral: bool,
+    pub from_template: String,
+    pub keep_on_fail: bool,
+    pub manifest_path: String,
+    pub health_url: String,
+    pub health_set: bool,
+    pub health_off: bool,
+    pub auto_restart: bool,
+    pub schedule_cadence: String,
+    pub backup_keep: usize,
     pub theme_subcommand: String,
     pub theme_path: String,
     pub output_path: String,
@@ -95,6 +124,7 @@ pub struct ParsedArgs {
     pub system_only: bool,
     pub workspace_only: bool,
     pub yes: bool,
+    pub dry_run: bool,
 }
 
 impl Default for ParsedArgs {
@@ -109,6 +139,21 @@ impl Default for ParsedArgs {
             env_name: String::new(),
             snapshot_name: String::new(),
             exec_command: Vec::new(),
+            timeout_secs: None,
+            summary: false,
+            svc_action: String::new(),
+            svc_unit: String::new(),
+            log_lines: 50,
+            ephemeral: false,
+            from_template: String::new(),
+            keep_on_fail: false,
+            manifest_path: String::new(),
+            health_url: String::new(),
+            health_set: false,
+            health_off: false,
+            auto_restart: false,
+            schedule_cadence: String::new(),
+            backup_keep: 7,
             theme_subcommand: String::new(),
             theme_path: String::new(),
             output_path: String::new(),
@@ -118,6 +163,7 @@ impl Default for ParsedArgs {
             system_only: false,
             workspace_only: false,
             yes: false,
+            dry_run: false,
         }
     }
 }
@@ -437,6 +483,113 @@ mod tests {
             assert_eq!(p.command, Command::Help);
             assert_eq!(p.help_target, Command::Restore);
         }
+        {
+            let p = parse_args(&svec(&["ssh-config"]));
+            assert!(p.valid);
+            assert_eq!(p.command, Command::SshConfig);
+            assert!(p.env_name.is_empty());
+        }
+        {
+            let p = parse_args(&svec(&["ssh-config", "dev-box"]));
+            assert!(p.valid);
+            assert_eq!(p.command, Command::SshConfig);
+            assert_eq!(p.env_name, "dev-box");
+        }
+        {
+            let p = parse_args(&svec(&[
+                "exec",
+                "--timeout",
+                "30m",
+                "--summary",
+                "dev-box",
+                "--",
+                "echo",
+                "hi",
+            ]));
+            assert!(p.valid);
+            assert!(p.summary);
+            assert_eq!(p.command, Command::Exec);
+            assert_eq!(p.timeout_secs, Some(1800));
+            assert_eq!(p.env_name, "dev-box");
+        }
+        {
+            let p = parse_args(&svec(&["exec", "--timeout=1h30m", "dev-box", "--", "true"]));
+            assert!(p.valid);
+            assert_eq!(p.timeout_secs, Some(5400));
+        }
+        {
+            let p = parse_args(&svec(&["svc", "web", "list", "--json"]));
+            assert!(p.valid);
+            assert_eq!(p.command, Command::Svc);
+            assert_eq!(p.env_name, "web");
+            assert_eq!(p.svc_action, "list");
+            assert!(p.json_output);
+        }
+        {
+            let p = parse_args(&svec(&["svc", "web", "logs", "nginx", "--lines", "100"]));
+            assert!(p.valid);
+            assert_eq!(p.svc_action, "logs");
+            assert_eq!(p.svc_unit, "nginx");
+            assert_eq!(p.log_lines, 100);
+        }
+        {
+            let p = parse_args(&svec(&[
+                "run",
+                "--ephemeral",
+                "--from",
+                "arch-tpl",
+                "--keep-on-fail",
+                "--",
+                "pytest",
+            ]));
+            assert!(p.valid);
+            assert_eq!(p.command, Command::Run);
+            assert!(p.ephemeral);
+            assert_eq!(p.from_template, "arch-tpl");
+            assert!(p.keep_on_fail);
+            assert_eq!(p.exec_command, svec(&["pytest"]));
+        }
+        {
+            let p = parse_args(&svec(&[
+                "export-config",
+                "dev",
+                "--output",
+                "/tmp/aibox.toml",
+            ]));
+            assert!(p.valid);
+            assert_eq!(p.command, Command::ExportConfig);
+            assert_eq!(p.env_name, "dev");
+            assert_eq!(p.output_path, "/tmp/aibox.toml");
+        }
+        {
+            let p = parse_args(&svec(&["up", "/tmp/aibox.toml"]));
+            assert!(p.valid);
+            assert_eq!(p.command, Command::Up);
+            assert_eq!(p.manifest_path, "/tmp/aibox.toml");
+        }
+        {
+            let p = parse_args(&svec(&[
+                "healthcheck",
+                "web",
+                "--set",
+                "http://127.0.0.1:8080/health",
+                "--auto-restart",
+            ]));
+            assert!(p.valid);
+            assert_eq!(p.command, Command::Healthcheck);
+            assert_eq!(p.env_name, "web");
+            assert!(p.health_set);
+            assert!(p.auto_restart);
+            assert_eq!(p.health_url, "http://127.0.0.1:8080/health");
+        }
+        {
+            let p = parse_args(&svec(&["backup-schedule", "db", "weekly", "--keep", "14"]));
+            assert!(p.valid);
+            assert_eq!(p.command, Command::BackupSchedule);
+            assert_eq!(p.env_name, "db");
+            assert_eq!(p.schedule_cadence, "weekly");
+            assert_eq!(p.backup_keep, 14);
+        }
 
         let bad_cases = [
             svec(&["unknowncmd"]),
@@ -447,6 +600,24 @@ mod tests {
             svec(&["exec", "dev-box", "--"]),
             svec(&["exec", "--", "ls"]),
             svec(&["start", "dev-box", "--json"]),
+            svec(&["start", "dev-box", "--timeout", "10s"]),
+            svec(&["start", "dev-box", "--summary"]),
+            svec(&["healthcheck"]),
+            svec(&["healthcheck", "web", "--set", "3000", "--off"]),
+            svec(&["start", "web", "--auto-restart"]),
+            svec(&["backup-schedule", "db", "hourly"]),
+            svec(&["backup-schedule", "db", "daily", "--keep", "0"]),
+            svec(&["start", "db", "--keep", "5"]),
+            svec(&["exec", "--timeout", "0s", "dev-box", "--", "true"]),
+            svec(&["exec", "--timeout", "25h", "dev-box", "--", "true"]),
+            svec(&["exec", "--timeout", "abc", "dev-box", "--", "true"]),
+            svec(&["svc", "web"]),
+            svec(&["svc", "web", "restart"]),
+            svec(&["svc", "web", "list", "nginx"]),
+            svec(&["run", "--from", "tpl", "--", "true"]),
+            svec(&["run", "--ephemeral", "--", "true"]),
+            svec(&["run", "--ephemeral", "--from", "tpl"]),
+            svec(&["start", "dev", "--ephemeral"]),
             svec(&[
                 "restore",
                 "dev-box",
@@ -577,6 +748,37 @@ mod tests {
             "/tmp",
         );
         assert_eq!(rc_fail, 1);
+
+        // exec --timeout wraps incus in `timeout` and warns on exit code 124
+        let mut io_to = TestCliIo::new();
+        io_to.forwarded_exit_code = 124;
+        let rc_to = execute_with(
+            &parse_args(&svec(&[
+                "--project",
+                &proj_str,
+                "exec",
+                "--timeout",
+                "5m",
+                "dev",
+                "--",
+                "sleep",
+                "999",
+            ])),
+            &mut io_to,
+            &runner,
+            "/tmp",
+        );
+        assert_eq!(rc_to, 124);
+        assert_eq!(io_to.forwarded_calls[0].0, "timeout");
+        assert!(io_to.forwarded_calls[0].1.starts_with(&svec(&[
+            "--signal=TERM",
+            "--kill-after=10s",
+            "300s",
+            "incus"
+        ])));
+        assert!(io_to
+            .stderr_str()
+            .contains("Warning: Command timed out after 300s."));
 
         // missing & template -> exit 4
         let mut io4 = TestCliIo::new();
@@ -872,6 +1074,22 @@ mod tests {
         assert_eq!(ExitCode::Busy.as_i32(), 3);
         assert_eq!(ExitCode::NotFound.as_i32(), 4);
         assert_eq!(i32::from(ExitCode::Busy), 3);
+    }
+
+    #[test]
+    fn cli_no_command_dispatches_to_usage_help() {
+        let runner = StubRunner::new("[]".to_string());
+        let mut io = TestCliIo::new();
+        assert_eq!(
+            execute_with(&ParsedArgs::default(), &mut io, &runner, "/tmp"),
+            ExitCode::Usage.as_i32()
+        );
+        assert!(io.stdout_str().is_empty());
+        assert!(io.stderr_str().is_empty());
+
+        // `run` parses and dispatches through the standard I/O implementation;
+        // an empty argv must not execute anything or write to stderr.
+        assert_eq!(run(&[]), ExitCode::Usage.as_i32());
     }
 
     #[test]

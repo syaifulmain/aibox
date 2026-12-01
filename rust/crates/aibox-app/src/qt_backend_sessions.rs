@@ -6,9 +6,9 @@ use cxx_qt_lib::{QList, QString, QVariant};
 
 use aibox_core::history::read_operation_log;
 use aibox_core::session::{
-    build_replay_command, delete_recorded_session, read_recorded_session_log, sessions_dir_path,
+    build_replay_command, build_set_session_recording_script, delete_recorded_session,
+    normalize_session_record_override, read_recorded_session_log, sessions_dir_path,
 };
-use aibox_core::util::shell::shell_quote;
 
 use crate::qt_backend::{find_executable, launch_command_in_terminal, qobject};
 
@@ -26,7 +26,12 @@ impl qobject::Backend {
     }
 
     pub fn clear_operation_history(mut self: Pin<&mut Self>) {
-        if !self.demo_mode {
+        if self.demo_mode {
+            self.as_mut()
+                .rust_mut()
+                .engine
+                .set_history_cache(Vec::new());
+        } else {
             self.as_mut().rust_mut().engine.clear_history();
         }
         {
@@ -56,36 +61,40 @@ impl qobject::Backend {
         name: &QString,
         mode: &QString,
     ) {
-        let name_s = name.to_string();
-        if name_s.is_empty() {
+        let environment_name = name.to_string();
+        if environment_name.is_empty() {
             return;
         }
-        let norm = mode.to_string().trim().to_ascii_lowercase();
-        let val = match norm.as_str() {
-            "on" | "true" | "1" => "true",
-            "off" | "false" | "0" => "false",
-            _ => "inherit",
-        };
+        let normalized_mode = normalize_session_record_override(&mode.to_string());
         if self.demo_mode {
             let global_enabled = *self.record_sessions();
             let mut updated = false;
             {
                 let mut rust = self.as_mut().rust_mut();
-                for env in &mut rust.engine.environments {
-                    if env.name == name_s {
-                        env.record_override = val.to_string();
-                        env.record_enabled = if val == "inherit" {
-                            global_enabled
-                        } else {
-                            val == "true"
-                        };
-                        updated = true;
+                let is_enabled = if normalized_mode == "inherit" {
+                    global_enabled
+                } else {
+                    normalized_mode == "true"
+                };
+                for env in &mut rust.demo_environments {
+                    if env.get("name").and_then(|v| v.as_str()) == Some(environment_name.as_str()) {
+                        if let Some(obj) = env.as_object_mut() {
+                            obj.insert(
+                                "recordOverride".to_string(),
+                                serde_json::Value::String(normalized_mode.to_string()),
+                            );
+                            obj.insert(
+                                "recordEnabled".to_string(),
+                                serde_json::Value::Bool(is_enabled),
+                            );
+                            updated = true;
+                        }
                         break;
                     }
                 }
             }
             if updated {
-                self.as_mut().sync_environments_from_engine();
+                self.as_mut().sync_demo_environments();
             }
             return;
         }
@@ -93,25 +102,12 @@ impl qobject::Backend {
         if *self.busy() {
             return;
         }
-        let q_name = shell_quote(&name_s);
-        let script = if val == "inherit" {
-            format!(
-                "set -euo pipefail\necho '@@STAGE:50:Updating session recording setting...'\n\
-                 incus config unset {q_name} user.aibox.record >/dev/null 2>&1 || true\n\
-                 echo '@@STAGE:100:Session recording updated.'"
-            )
-        } else {
-            format!(
-                "set -euo pipefail\necho '@@STAGE:50:Updating session recording setting...'\n\
-                 incus config set {q_name} user.aibox.record {val}\n\
-                 echo '@@STAGE:100:Session recording updated.'"
-            )
-        };
+        let script = build_set_session_recording_script(&environment_name, normalized_mode);
         self.as_mut().run_shell_task(
-            &format!("Updating session recording for '{name_s}'"),
+            &format!("Updating session recording for '{environment_name}'"),
             &script,
             "",
-            &name_s,
+            &environment_name,
         );
     }
 

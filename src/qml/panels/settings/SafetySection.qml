@@ -12,7 +12,7 @@ ColumnLayout {
     spacing: Style.gap
 
     function reload() {
-        app.autoSnapEnabledDraft = backend.autoSnapshotEnabled
+        app.isAutoSnapshotEnabledDraft = backend.autoSnapshotEnabled
         autoSnapKeepField.text = String(backend.autoSnapshotKeep)
         app.watchdogEnabledDraft = backend.watchdogEnabled
         app.watchdogAutoStopDraft = backend.watchdogAutoStop
@@ -37,10 +37,11 @@ ColumnLayout {
         }
 
         CheckRow {
+            objectName: "settingsAutoSnapshotToggle"
             Layout.fillWidth: true
-            checked: app.autoSnapEnabledDraft
+            checked: app.isAutoSnapshotEnabledDraft
             text: qsTr("Enable auto-snapshots by default")
-            onToggled: app.autoSnapEnabledDraft = !app.autoSnapEnabledDraft
+            onToggled: app.isAutoSnapshotEnabledDraft = !app.isAutoSnapshotEnabledDraft
         }
 
         FormRow {
@@ -212,21 +213,22 @@ ColumnLayout {
         Item { Layout.fillWidth: true }
 
         ActionButton {
+            objectName: "settingsSaveSafetyButton"
             label: qsTr("Save Safety Settings")
             variant: "primary"
             onClicked: {
                 const parsedKeep = parseInt(autoSnapKeepField.text.trim(), 10)
                 const keep = isNaN(parsedKeep)
-                             ? (app.autoSnapEnabledDraft ? 0 : backend.autoSnapshotKeep)
+                             ? (app.isAutoSnapshotEnabledDraft ? 0 : backend.autoSnapshotKeep)
                              : parsedKeep
-                const snapErr = backend.saveAutoSnapshotSettings(app.autoSnapEnabledDraft, keep)
-                if (snapErr.length > 0) {
-                    app.showConfigNotice(snapErr, true)
+                const snapshotError = backend.saveAutoSnapshotSettings(app.isAutoSnapshotEnabledDraft, keep)
+                if (snapshotError.length > 0) {
+                    app.showConfigNotice(snapshotError, true)
                     return
                 }
                 const parsedWarn = parseInt(watchdogWarnField.text.trim(), 10)
                 const parsedCrit = parseInt(watchdogCritField.text.trim(), 10)
-                const wdErr = backend.saveWatchdogSettings(
+                const watchdogError = backend.saveWatchdogSettings(
                     app.watchdogEnabledDraft,
                     isNaN(parsedWarn)
                     ? (app.watchdogEnabledDraft ? 0 : backend.watchdogDiskWarn)
@@ -235,8 +237,8 @@ ColumnLayout {
                     ? (app.watchdogEnabledDraft ? 0 : backend.watchdogDiskCritical)
                     : parsedCrit,
                     app.watchdogAutoStopDraft)
-                if (wdErr.length > 0) {
-                    app.showConfigNotice(wdErr, true)
+                if (watchdogError.length > 0) {
+                    app.showConfigNotice(watchdogError, true)
                     return
                 }
                 const idleErr = backend.saveIdleStopSettings(app.idleStopMinutesDraft)

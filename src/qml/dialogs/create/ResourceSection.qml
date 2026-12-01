@@ -149,10 +149,10 @@ ColumnLayout {
                         Layout.fillWidth: true
                         Layout.preferredWidth: 0
                         text: modelData
-                        selected: root.app.newEnvProcLimit === modelData
+                        selected: root.app.newEnvProcessLimit === modelData
                         stretchText: true
                         compact: true
-                        onClicked: root.app.newEnvProcLimit = modelData
+                        onClicked: root.app.newEnvProcessLimit = modelData
                     }
                 }
             }
@@ -240,23 +240,23 @@ ColumnLayout {
 
     // Storage pool overcommit warning (non-blocking)
     Rectangle {
-        readonly property string warnMsg: root.app.createVisible ? backend.poolWarningForCreate(root.app.newEnvDisk) : ""
-        visible: warnMsg.length > 0
+        readonly property string poolWarningMessage: root.app.createVisible ? backend.poolWarningForCreate(root.app.newEnvDisk) : ""
+        visible: poolWarningMessage.length > 0
         Layout.fillWidth: true
-        implicitHeight: createPoolWarnTxt.implicitHeight + Style.padSection
+        implicitHeight: createPoolWarningText.implicitHeight + Style.padSection
         radius: Math.min(Style.radiusMd, theme.radius)
         color: theme.warningSurface
         border.width: Style.hairline
         border.color: theme.warningBorder
 
         Text {
-            id: createPoolWarnTxt
+            id: createPoolWarningText
             anchors.fill: parent
             anchors.margins: Style.gapMd
             anchors.leftMargin: Style.padCard
             anchors.rightMargin: Style.padCard
             wrapMode: Text.WordWrap
-            text: parent.warnMsg
+            text: parent.poolWarningMessage
             color: theme.warningText
             font.family: Style.fontSans
             font.pixelSize: Style.fontSmall

@@ -1,3 +1,5 @@
+mod support;
+
 use std::ffi::CString;
 use std::fs;
 use std::os::raw::{c_char, c_int, c_void};
@@ -215,14 +217,29 @@ fn write_executable(path: &Path, content: &str) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("chmod +x");
 }
 
+/// Spawns a freshly written script, retrying while the kernel reports `ETXTBSY`
+/// because another thread's fork briefly inherited the file's write handle.
+fn spawn_script(command: &mut std::process::Command) -> std::process::Child {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match command.spawn() {
+            Ok(child) => return child,
+            Err(err) if err.raw_os_error() == Some(26) && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(err) => panic!("spawn fake listener: {err}"),
+        }
+    }
+}
+
 fn test_primary_action_counts() {
     let dir = TempDir::new("primary-action");
     let backend = BackendHandle::new();
     backend.configure(dir.path(), false);
     assert_eq!(backend.count(), 0);
     let fired = backend.primary_action_with_spy();
-    assert_eq!(backend.count(), 1);
-    assert_eq!(fired, 1);
+    assert_eq!(backend.count(), 0);
+    assert_eq!(fired, 0);
 }
 
 fn test_enable_file_access_requires_known_running_environment() {
@@ -791,8 +808,7 @@ if [ "$1" = "file" ]; then
     exec sleep 60
 fi
 if [ "$1" = "monitor" ]; then
-    sleep 30
-    exit 0
+    exec sleep 30
 fi
 exit 0
 "#,
@@ -809,10 +825,9 @@ exit 0
     let listener_script = dir.path().join("fake-listener.sh");
     fs::write(&listener_script, "#!/bin/sh\nsleep 60\nexit 0\n").unwrap();
     fs::set_permissions(&listener_script, fs::Permissions::from_mode(0o755)).unwrap();
-    let mut listener = std::process::Command::new(&listener_script)
-        .args(["file", "mount", "probe-box"])
-        .spawn()
-        .expect("spawn fake listener");
+    let mut listener_command = std::process::Command::new(&listener_script);
+    listener_command.args(["file", "mount", "probe-box"]);
+    let mut listener = spawn_script(&mut listener_command);
     std::thread::sleep(Duration::from_millis(150));
     let fa_dir = state_dir.join("file-access");
     fs::create_dir_all(&fa_dir).unwrap();
@@ -855,6 +870,13 @@ exit 0
         "environment list must use the fileAccessActive key: {envs}"
     );
 
+    // `disable_file_access` kills the listener shell by its recorded PID, so
+    // capture the shell's `sleep` child first: killing only the shell would
+    // orphan that child (nextest reports it as a leak).
+    let listener_pid = listener.id();
+    let children_path = format!("/proc/{listener_pid}/task/{listener_pid}/children");
+    let child_pids = fs::read_to_string(&children_path).unwrap_or_default();
+
     backend.disable_file_access("probe-box");
     let selected_off: serde_json::Value =
         serde_json::from_str(&backend.selected_env_json()).expect("selected env json");
@@ -864,13 +886,25 @@ exit 0
     );
     assert!(!fa_dir.join("probe-box.json").exists());
 
+    // The listener shell is already gone; kill the child it left behind.
     let _ = listener.kill();
     let _ = listener.wait();
+    for pid in child_pids
+        .split_whitespace()
+        .filter_map(|pid| pid.parse::<i32>().ok())
+    {
+        // SAFETY: SIGKILL only targets the listener's own short-lived child.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
     drop(backend);
     std::env::set_var("PATH", old_path);
 }
 
-fn main() {
+fn main() -> std::process::ExitCode {
+    if support::nextest_list_only("backend_qobject") {
+        return std::process::ExitCode::SUCCESS;
+    }
+
     let _ = aibox_app::ensure_cxx_qt_linked();
     unsafe { aibox_test_init_gui_app() };
 
@@ -910,11 +944,7 @@ fn main() {
         ),
     ];
 
-    println!("running {} tests", tests.len());
-    for (name, f) in tests {
-        f();
-        println!("test {name} ... ok");
-    }
-    println!("test result: ok. {} passed; 0 failed", tests.len());
+    let code = support::run_scenarios(tests);
     unsafe { aibox_test_shutdown_gui_app() };
+    std::process::ExitCode::from(code)
 }

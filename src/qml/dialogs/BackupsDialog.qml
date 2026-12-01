@@ -9,8 +9,12 @@ ModalDialog {
     open: app.backupsVisible
     zOrder: 62
     size: "md"
-    cardHeight: Math.min(parent.height - Style.modalGutter, 600)
+    cardHeight: Math.min(parent.height - Style.modalGutter, Style.modalHeightBackups)
     onDismissed: app.backupsVisible = false
+    Component.onCompleted: {
+        if (exportCard.selectedEnvName.length > 0)
+            backend.refreshExportSpace(exportCard.selectedEnvName, app.backupIncludeWorkspace)
+    }
 
     ModalHeader {
         title: qsTr("Environment Backups")
@@ -50,9 +54,12 @@ ModalDialog {
         border.width: Style.hairline
         border.color: theme.borderSubtle
 
-        readonly property var spaceInfo: (app.backupsVisible && backend.selectedEnvironment && backend.selectedEnvironment.name)
-            ? backend.checkExportSpace(backend.selectedEnvironment.name, app.backupIncludeWorkspace)
-            : ({ ok: true, estimatedDisplay: "—", availableDisplay: "—", message: "" })
+        readonly property string selectedEnvName: backend.selectedEnvironment.name || ""
+        readonly property var spaceInfo: backend.exportSpaceInfo
+        onSelectedEnvNameChanged: {
+            if (app.backupsVisible)
+                backend.refreshExportSpace(selectedEnvName, app.backupIncludeWorkspace)
+        }
 
         ColumnLayout {
             id: exportCol
@@ -63,8 +70,8 @@ ModalDialog {
             Text {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
-                text: (backend.selectedEnvironment && backend.selectedEnvironment.name)
-                      ? qsTr("Export '%1'").arg(backend.selectedEnvironment.name)
+                text: exportCard.selectedEnvName.length > 0
+                      ? qsTr("Export '%1'").arg(exportCard.selectedEnvName)
                       : qsTr("No environment selected to export")
                 color: theme.textPrimary
                 font.family: Style.fontSans
@@ -79,7 +86,7 @@ ModalDialog {
                 text: qsTr("Est. size: %1  •  Free: %2")
                       .arg(exportCard.spaceInfo.estimatedDisplay || "—")
                       .arg(exportCard.spaceInfo.availableDisplay || "—")
-                color: exportCard.spaceInfo.ok ? theme.textMuted : theme.dangerText
+                color: exportCard.spaceInfo.ok !== false ? theme.textMuted : theme.dangerText
                 font.family: Style.fontMono
                 font.pixelSize: Style.fontSmall
                 elide: Text.ElideRight
@@ -88,7 +95,7 @@ ModalDialog {
     }
 
     Text {
-        text: qsTr("Saved Backup Archives (%1)").arg(backend.backupArchives.length)
+        text: qsTr("Saved Backup Archives (%1)").arg(archivesListView.count)
         color: theme.textMuted
         font.family: Style.fontSans
         font.pixelSize: Style.fontSmall
@@ -104,8 +111,9 @@ ModalDialog {
         border.color: theme.borderSubtle
 
         Text {
+            objectName: "backupsEmptyText"
             anchors.centerIn: parent
-            visible: backend.backupArchives.length === 0
+            visible: archivesListView.count === 0
             text: qsTr("No backup archives found in %1").arg(backend.backupsDirPath)
             color: theme.textMuted
             font.family: Style.fontSans
@@ -113,6 +121,8 @@ ModalDialog {
         }
 
         ListView {
+            id: archivesListView
+            objectName: "backupsArchivesList"
             anchors.fill: parent
             anchors.margins: Style.gapSm
             clip: true
@@ -171,10 +181,11 @@ ModalDialog {
                     }
 
                     ActionButton {
+                        objectName: "backupsSelectButton"
                         label: qsTr("Select")
                         onClicked: {
                             app.importBackupFile = modelData.filePath || ""
-                            app.importWsFile = modelData.workspaceArchivePath || ""
+                            app.importWorkspaceFile = modelData.workspaceArchivePath || ""
                             app.importNewName = (modelData.envName || "restored") + "-restored"
                             app.backupError = ""
                         }
@@ -184,7 +195,15 @@ ModalDialog {
                         label: qsTr("Delete")
                         variant: "danger"
                         disabled: backend.busy
-                        onClicked: backend.deleteBackup(modelData.filePath || "", modelData.workspaceArchivePath || "")
+                        onClicked: {
+                            const archivePath = modelData.filePath || ""
+                            backend.deleteBackup(archivePath, modelData.workspaceArchivePath || "")
+                            if (app.importBackupFile === archivePath) {
+                                app.importBackupFile = ""
+                                app.importWorkspaceFile = ""
+                                app.importNewName = ""
+                            }
+                        }
                     }
                 }
             }
@@ -219,13 +238,14 @@ ModalDialog {
                 }
 
                 FlatInput {
+                    objectName: "backupsImportPathField"
                     Layout.fillWidth: true
                     text: app.importBackupFile
                     placeholder: "/path/to/env-backup.tar.gz"
                     onTextChanged: {
                         if (text !== app.importBackupFile) {
                             app.importBackupFile = text
-                            app.importWsFile = ""
+                            app.importWorkspaceFile = ""
                         }
                     }
                 }
@@ -249,6 +269,7 @@ ModalDialog {
                 }
 
                 FlatInput {
+                    objectName: "backupsImportNameField"
                     Layout.fillWidth: true
                     text: app.importNewName
                     placeholder: "restored-env"
@@ -259,13 +280,17 @@ ModalDialog {
                 }
 
                 ActionButton {
+                    objectName: "backupsImportButton"
                     label: qsTr("Import Backup")
                     disabled: backend.busy || app.importBackupFile.trim().length === 0 || app.importNewName.trim().length === 0
                     onClicked: {
-                        const err = backend.importEnvironment(app.importBackupFile, app.importNewName, app.importWsFile)
+                        const err = backend.importEnvironment(app.importBackupFile, app.importNewName, app.importWorkspaceFile)
                         if (err.length > 0) {
                             app.backupError = err
                         } else {
+                            app.importBackupFile = ""
+                            app.importWorkspaceFile = ""
+                            app.importNewName = ""
                             app.backupsVisible = false
                         }
                     }
@@ -278,15 +303,19 @@ ModalDialog {
         leftActions: ToggleChip {
             label: qsTr("Include Workspace")
             checked: app.backupIncludeWorkspace
-            onToggled: app.backupIncludeWorkspace = !app.backupIncludeWorkspace
+            onToggled: {
+                app.backupIncludeWorkspace = !app.backupIncludeWorkspace
+                backend.refreshExportSpace(exportCard.selectedEnvName, app.backupIncludeWorkspace)
+            }
         }
 
         ActionButton {
+            objectName: "backupsExportButton"
             label: qsTr("Export Backup")
             variant: "primary"
-            disabled: backend.busy || !(backend.selectedEnvironment && backend.selectedEnvironment.name) || !exportCard.spaceInfo.ok
+            disabled: backend.busy || exportCard.selectedEnvName.length === 0 || exportCard.spaceInfo.ok === false
             onClicked: {
-                const err = backend.exportEnvironment(backend.selectedEnvironment.name, app.backupIncludeWorkspace)
+                const err = backend.exportEnvironment(exportCard.selectedEnvName, app.backupIncludeWorkspace)
                 if (err.length > 0) {
                     app.backupError = err
                 } else {
@@ -300,10 +329,10 @@ ModalDialog {
         id: backupBrowseDialog
         title: qsTr("Choose Environment Backup Archive")
         currentFolder: backend.pathToUrl(backend.backupsDirPath)
-        nameFilters: [qsTr("Backup archives (*.tar.gz)"), qsTr("All files (*)")]
+        nameFilters: [qsTr("Backup archives (*.tar.zst *.tar.gz)"), qsTr("All files (*)")]
         onAccepted: {
             app.importBackupFile = backend.localPath(selectedFile)
-            app.importWsFile = ""
+            app.importWorkspaceFile = ""
             if (app.importNewName.trim().length === 0)
                 app.importNewName = "restored-env"
         }

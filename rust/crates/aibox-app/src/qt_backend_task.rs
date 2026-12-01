@@ -9,6 +9,10 @@ use std::time::Duration;
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
 
+use aibox_core::display::{
+    combine_scripts, detect_host_dbus, stop_dbus_bridge_script_with, SessionBridgePlans,
+    SessionBridgeSpec,
+};
 use aibox_core::health::idle::{
     effective_idle_stop_minutes, evaluate_idle_decision, parse_active_incus_exec_envs,
     parse_idle_stop_override, IdleCpuSample, IdleDecisionInput,
@@ -21,13 +25,18 @@ use aibox_core::network::allowlist::{
     SystemResolver,
 };
 use aibox_core::provision::lifecycle::{
-    build_enter_command, build_prepare_script, stop_environment_script,
+    build_enter_shell_command, build_prepare_enter_script, build_stop_environment_script,
+    DesktopRefreshMode, EnterCommandSpec, PrepareEnterScriptSpec,
 };
-use aibox_core::secrets::inject::{build_secret_env_file_content, create_host_temp_secret_file};
+use aibox_core::provision::user::build_runtime_dir_owner_snippet;
+use aibox_core::secrets::inject::{
+    build_incus_file_push_args_for_owner, build_secret_env_file_content,
+    create_host_temp_secret_file,
+};
 use aibox_core::session::{
     build_session_wrap_command, prepare_recorded_session_paths, sessions_dir_path,
 };
-use aibox_core::snapshot::auto::decide_auto_snapshot;
+use aibox_core::snapshot::auto::{decide_auto_snapshot, AutoSnapshotRequest};
 use aibox_core::task::files::read_task_meta;
 use aibox_core::task::lock::is_task_lock_active;
 use aibox_core::task::progress::{
@@ -38,12 +47,31 @@ use aibox_core::task::runner::{prepare_shell_task, PrepareShellTaskParams};
 use aibox_core::util::shell::shell_quote;
 use aibox_core::util::time::{now_compact_stamp, now_epoch_millis, now_epoch_secs, now_utc_iso};
 
-use crate::qt_backend::{find_executable, launch_command_in_terminal, qobject, spawn_detached};
+use crate::qt_backend::{find_executable, qobject};
 use crate::qt_convert::json_array_to_qvariant_list;
 
 static REMOTE_ENV_SEQ: AtomicU64 = AtomicU64::new(1);
 
-struct NoopResolver;
+fn session_bridge_spec_for(
+    backend: &qobject::Backend,
+    environment_name: &str,
+) -> SessionBridgeSpec {
+    match backend
+        .engine
+        .environments
+        .iter()
+        .find(|env| env.name == environment_name)
+    {
+        Some(env) => SessionBridgeSpec::from_environment(env),
+        None => SessionBridgeSpec {
+            environment_name: environment_name.to_string(),
+            audio_mode: "off".to_string(),
+            ..SessionBridgeSpec::default()
+        },
+    }
+}
+
+pub(crate) struct NoopResolver;
 
 impl HostResolver for NoopResolver {
     fn resolve_ipv4(&self, _host: &str) -> Vec<String> {
@@ -97,10 +125,18 @@ impl qobject::Backend {
         reason: &str,
     ) {
         if *self.busy() {
+            if !self.downloading_os_id.is_empty() {
+                self.as_mut().rust_mut().downloading_os_id = QString::default();
+                self.as_mut().rebuild_os_catalog();
+            }
             return;
         }
         let state_dir = self.engine.paths.state_dir.clone();
         if is_task_lock_active(Path::new(&state_dir), *self.busy()).0 {
+            if !self.downloading_os_id.is_empty() {
+                self.as_mut().rust_mut().downloading_os_id = QString::default();
+                self.as_mut().rebuild_os_catalog();
+            }
             self.as_mut()
                 .set_error_message("Another AIBox task is currently running.");
             return;
@@ -133,10 +169,14 @@ impl qobject::Backend {
         }) {
             Ok(cmd) => cmd,
             Err(err) => {
+                let had_dl = !self.downloading_os_id.is_empty();
                 {
                     let mut rust = self.as_mut().rust_mut();
                     rust.pending_env_name = QString::default();
                     rust.downloading_os_id = QString::default();
+                }
+                if had_dl {
+                    self.as_mut().rebuild_os_catalog();
                 }
                 self.as_mut().set_busy(false, "");
                 self.as_mut().set_error_message(&err);
@@ -145,9 +185,28 @@ impl qobject::Backend {
         };
 
         if !launch_cmd.is_empty() {
-            let _ = Command::new("/bin/sh").arg("-c").arg(&launch_cmd).status();
+            let launch_ok = Command::new("/bin/sh")
+                .arg("-c")
+                .arg(&launch_cmd)
+                .status()
+                .is_ok_and(|s| s.success());
+            if !launch_ok {
+                let had_dl = !self.downloading_os_id.is_empty();
+                {
+                    let mut rust = self.as_mut().rust_mut();
+                    rust.pending_env_name = QString::default();
+                    rust.downloading_os_id = QString::default();
+                }
+                if had_dl {
+                    self.as_mut().rebuild_os_catalog();
+                }
+                self.as_mut().set_busy(false, "");
+                self.as_mut()
+                    .set_error_message("Could not launch background task.");
+                return;
+            }
         }
-        self.task_watch_active.store(true, Ordering::Relaxed);
+        self.set_task_watch_active(true);
     }
 
     pub(crate) fn attach_existing_task(mut self: Pin<&mut Self>) {
@@ -183,8 +242,8 @@ impl qobject::Backend {
                 }
                 self.as_mut().set_busy(true, &description);
                 self.as_mut().task_progress_changed();
-                self.as_mut().os_catalog_changed();
-                self.task_watch_active.store(true, Ordering::Relaxed);
+                self.as_mut().rebuild_os_catalog();
+                self.set_task_watch_active(true);
             }
             AttachOutcome::Finished {
                 env_name,
@@ -214,7 +273,7 @@ impl qobject::Backend {
                     rust.last_exit_code = exit_code;
                     rust.task_log = QString::from(task_log.as_str());
                 }
-                self.as_mut().os_catalog_changed();
+                self.as_mut().rebuild_os_catalog();
                 self.as_mut().set_busy(false, "");
                 if has_exit_code && exit_code == 0 {
                     let msg = if env_name.is_empty() {
@@ -223,17 +282,26 @@ impl qobject::Backend {
                         format!("Environment '{env_name}' finished creating in the background.")
                     };
                     self.as_mut().set_status_message(&msg);
-                } else if has_exit_code && exit_code != 0 {
-                    self.as_mut().set_error_message(&format!(
-                        "Previous background operation failed: {task_log}"
-                    ));
+                } else if exit_code != 0 {
+                    let msg = if task_log.trim().is_empty() {
+                        format!("Operation failed (exit code {exit_code}).")
+                    } else {
+                        format!("Previous background operation failed: {task_log}")
+                    };
+                    self.as_mut().set_error_message(&msg);
                 }
             }
         }
     }
 
     pub(crate) fn check_background_task(mut self: Pin<&mut Self>) {
-        if !self.task_watch_active.load(Ordering::Relaxed) {
+        let watch_active = self
+            .task_watch_state
+            .0
+            .lock()
+            .map(|w| w.active)
+            .unwrap_or(false);
+        if !watch_active {
             return;
         }
         let state = TaskProgressState {
@@ -273,7 +341,7 @@ impl qobject::Backend {
             return;
         }
 
-        self.task_watch_active.store(false, Ordering::Relaxed);
+        self.set_task_watch_active(false);
         if !res.history_json.is_empty() {
             if let Ok(serde_json::Value::Array(arr)) = serde_json::from_str(&res.history_json) {
                 let q_hist = json_array_to_qvariant_list(&arr);
@@ -293,7 +361,7 @@ impl qobject::Backend {
             rust.log_offset = 0;
             rust.line_buffer.clear();
         }
-        self.as_mut().os_catalog_changed();
+        self.as_mut().rebuild_os_catalog();
         self.as_mut().set_busy(false, "");
         self.as_mut().refresh();
         self.as_mut().refresh_backups();
@@ -322,29 +390,17 @@ impl qobject::Backend {
         if !*self.busy() {
             return;
         }
-        self.task_watch_active.store(false, Ordering::Relaxed);
+        self.preflight_generation.fetch_add(1, Ordering::AcqRel);
+        self.set_task_watch_active(false);
         let state_dir = self.engine.paths.state_dir.clone();
         let task_stage = self.task_stage().to_string();
         let cleanup_name = self.pending_env_name().to_string();
+        let ws_path = if cleanup_name.is_empty() {
+            String::new()
+        } else {
+            self.workspace_path_for(&cleanup_name)
+        };
         let secret_values = self.engine.secrets.all_secret_values();
-        let hist_json = cancel_running_task(
-            Path::new(&state_dir),
-            &task_stage,
-            &cleanup_name,
-            &secret_values,
-            50,
-        );
-        if !hist_json.is_empty() {
-            if let Ok(serde_json::Value::Array(arr)) = serde_json::from_str(&hist_json) {
-                let q_hist = json_array_to_qvariant_list(&arr);
-                {
-                    let mut rust = self.as_mut().rust_mut();
-                    rust.engine.set_history_cache(arr);
-                    rust.operation_history = q_hist;
-                }
-                self.as_mut().operation_history_changed();
-            }
-        }
 
         {
             let mut rust = self.as_mut().rust_mut();
@@ -353,28 +409,58 @@ impl qobject::Backend {
             rust.log_offset = 0;
             rust.line_buffer.clear();
         }
-        self.as_mut().os_catalog_changed();
+        self.as_mut().rebuild_os_catalog();
         self.as_mut().set_busy(false, "Operation cancelled.");
 
-        if !cleanup_name.is_empty() {
-            let ws_path = self.workspace_path_for(&cleanup_name);
-            let cmd = format!(
-                "incus delete {} --force >/dev/null 2>&1 || true; rmdir {} 2>/dev/null || true",
-                shell_quote(&cleanup_name),
-                shell_quote(&ws_path)
+        let qt_thread = self.qt_thread();
+        std::thread::spawn(move || {
+            let hist_json = cancel_running_task(
+                Path::new(&state_dir),
+                &task_stage,
+                &cleanup_name,
+                &secret_values,
+                50,
             );
-            let _ = spawn_detached("/bin/bash", &["-c", &cmd], None);
-        }
-
-        self.as_mut()
-            .schedule_refresh(Duration::from_millis(800), true);
-        self.as_mut()
-            .schedule_status_clear(Duration::from_millis(3000));
+            if !cleanup_name.is_empty() {
+                let cmd = format!(
+                    "incus delete {} --force >/dev/null 2>&1 || true; rmdir {} 2>/dev/null || true",
+                    shell_quote(&cleanup_name),
+                    shell_quote(&ws_path)
+                );
+                let _ = spawn_detached("/bin/bash", &["-c", &cmd], None);
+            }
+            let _ = qt_thread.queue(move |mut backend| {
+                if !hist_json.is_empty() {
+                    if let Ok(serde_json::Value::Array(arr)) = serde_json::from_str(&hist_json) {
+                        let q_hist = json_array_to_qvariant_list(&arr);
+                        {
+                            let mut rust = backend.as_mut().rust_mut();
+                            rust.engine.set_history_cache(arr);
+                            rust.operation_history = q_hist;
+                        }
+                        backend.as_mut().operation_history_changed();
+                    }
+                }
+                backend
+                    .as_mut()
+                    .schedule_refresh(Duration::from_millis(800), true);
+                backend
+                    .as_mut()
+                    .schedule_status_clear(Duration::from_millis(3000));
+            });
+        });
     }
 
     pub fn enter_environment(mut self: Pin<&mut Self>, name: &QString) {
         let name_s = name.to_string();
         if name_s.is_empty() {
+            return;
+        }
+        if self.demo_mode {
+            self.as_mut()
+                .set_status_message(&format!("[Demo] Opened terminal in '{name_s}'."));
+            self.as_mut()
+                .schedule_status_clear(Duration::from_millis(3000));
             return;
         }
         if !self.enter_env_name.is_empty() {
@@ -459,20 +545,43 @@ impl qobject::Backend {
             .iter()
             .find(|e| e.name == env_name)
             .and_then(|env| {
-                decide_auto_snapshot(
-                    &env.name,
-                    env.is_template,
-                    env.auto_snapshot_enabled,
-                    &env.snapshots,
-                    &env.workspace_path,
-                    env.workspace_snapshot_enabled,
-                    self.engine.config.auto_snapshot_keep,
-                    None,
-                    now_epoch_secs(),
-                    &now_compact_stamp(),
-                )
+                let now_stamp = now_compact_stamp();
+                decide_auto_snapshot(&AutoSnapshotRequest {
+                    environment_name: &env.name,
+                    is_template: env.is_template,
+                    is_auto_snapshot_enabled: env.auto_snapshot_enabled,
+                    snapshots: &env.snapshots,
+                    workspace_path: &env.workspace_path,
+                    is_workspace_snapshot_enabled: env.workspace_snapshot_enabled,
+                    keep_count: self.engine.config.auto_snapshot_keep,
+                    last_attempt_epoch: None,
+                    now_epoch: now_epoch_secs(),
+                    now_local_stamp: &now_stamp,
+                })
             })
             .unwrap_or_default()
+    }
+
+    pub(crate) fn dbus_stop_script_for_env(&self, env_name: &str) -> String {
+        let enabled = self
+            .engine
+            .environments
+            .iter()
+            .find(|env| env.name == env_name)
+            .is_some_and(|env| {
+                env.dbus_enabled && !aibox_core::provision::is_vm_environment_type(&env.env_type)
+            });
+        if enabled {
+            stop_dbus_bridge_script_with(env_name, &detect_host_dbus())
+        } else {
+            String::new()
+        }
+    }
+
+    /// Applies display, audio, appearance, download, filtered-bus, and opt-in
+    /// extra devices for GUI Start, not only Enter.
+    pub(crate) fn session_bridge_script_for_env(&self, env_name: &str) -> String {
+        SessionBridgePlans::for_spec(&session_bridge_spec_for(self, env_name)).build_bridge_script()
     }
 
     fn start_enter_prepare_worker(self: Pin<&mut Self>) {
@@ -481,14 +590,37 @@ impl qobject::Backend {
             return;
         }
         let auto_snap = self.auto_snapshot_snippet_for(&env_name);
-        let script = build_prepare_script(&env_name, &auto_snap, &self.enter_allowlist_snippet);
+        let allowlist_snippet = self.enter_allowlist_snippet.clone();
+        let bridge_spec = session_bridge_spec_for(&self, &env_name);
+        let login_user = self
+            .engine
+            .environments
+            .iter()
+            .find(|e| e.name == env_name)
+            .and_then(|e| e.login_user());
         let qt_thread = self.qt_thread();
         std::thread::spawn(move || {
+            let (mut session_script, session_env) =
+                SessionBridgePlans::for_spec(&bridge_spec).build_bridge_and_env();
+            if let Some(ref user) = login_user {
+                let runtime_dir_snippet =
+                    build_runtime_dir_owner_snippet(&env_name, user, &session_env);
+                if !runtime_dir_snippet.is_empty() {
+                    session_script = combine_scripts(&[session_script, runtime_dir_snippet]);
+                }
+            }
+            let script = build_prepare_enter_script(&PrepareEnterScriptSpec {
+                environment_name: &env_name,
+                auto_snapshot_snippet: &auto_snap,
+                allowlist_refresh_snippet: &allowlist_snippet,
+                desktop_refresh: DesktopRefreshMode::BridgeScript(&session_script),
+            });
             let output = Command::new("/bin/bash").arg("-c").arg(&script).output();
             let _ = qt_thread.queue(move |mut backend| {
                 if backend.enter_env_name != env_name {
                     return;
                 }
+                backend.as_mut().rust_mut().enter_session_env = session_env;
                 let Ok(out) = output else {
                     backend
                         .as_mut()
@@ -572,13 +704,23 @@ impl qobject::Backend {
             std::process::id(),
             now_epoch_secs()
         );
-        let dest = format!("{env_name}{remote_env_path}");
+        let owner = self
+            .engine
+            .environments
+            .iter()
+            .find(|e| e.name == env_name)
+            .and_then(|e| e.login_user())
+            .map(|u| (u.uid, u.gid));
+        let push_args = build_incus_file_push_args_for_owner(
+            &host_secret_file,
+            &env_name,
+            &remote_env_path,
+            owner,
+        );
 
         let qt_thread = self.qt_thread();
         std::thread::spawn(move || {
-            let output = Command::new("incus")
-                .args(["file", "push", "--mode", "0400", &host_secret_file, &dest])
-                .output();
+            let output = Command::new("incus").args(&push_args).output();
             let _ = std::fs::remove_file(&host_secret_file);
 
             let _ = qt_thread.queue(move |mut backend| {
@@ -613,7 +755,20 @@ impl qobject::Backend {
         if name.is_empty() {
             return;
         }
-        let mut enter_cmd = build_enter_command(&name, remote_env_path);
+        let session_env = std::mem::take(&mut self.as_mut().rust_mut().enter_session_env);
+        let login_user = self
+            .engine
+            .environments
+            .iter()
+            .find(|e| e.name == name)
+            .and_then(|e| e.login_user());
+        let mut enter_cmd = build_enter_shell_command(&EnterCommandSpec {
+            environment_name: &name,
+            remote_env_path,
+            extra_env: &session_env,
+            login_user: login_user.as_ref(),
+            use_legacy_display_fallback: false,
+        });
         let record_enabled = self
             .engine
             .environments
@@ -695,9 +850,20 @@ impl qobject::Backend {
         let busy = *self.busy();
         let batch = evaluate_all_watchdogs(&inputs, disk_warn, disk_critical, 95, 92, busy);
 
+        let live_names: std::collections::HashSet<&str> =
+            inputs.iter().map(|i| i.name.as_str()).collect();
         let mut alert_changed = false;
         {
             let mut rust = self.as_mut().rust_mut();
+            let prune = |map: &mut std::collections::HashMap<String, i32>| {
+                map.retain(|k, _| live_names.contains(k.as_str()));
+            };
+            prune(&mut rust.watchdog_disk_level);
+            prune(&mut rust.watchdog_cpu_level);
+            prune(&mut rust.watchdog_cpu_high_streak);
+            prune(&mut rust.watchdog_ram_level);
+            prune(&mut rust.watchdog_ram_high_streak);
+
             for (idx, er) in batch.envs.iter().enumerate() {
                 rust.watchdog_disk_level
                     .insert(er.name.clone(), er.new_disk_level);
@@ -762,12 +928,10 @@ impl qobject::Backend {
                 "Watchdog auto-stopping '{}' (disk >= {}%)",
                 batch.auto_stop_target, disk_critical
             );
-            self.as_mut().run_shell_task(
-                &desc,
-                &batch.auto_stop_script,
-                "",
-                &batch.auto_stop_target,
-            );
+            let dbus_stop = self.dbus_stop_script_for_env(&batch.auto_stop_target);
+            let stop_script = combine_scripts(&[dbus_stop, batch.auto_stop_script]);
+            self.as_mut()
+                .run_shell_task(&desc, &stop_script, "", &batch.auto_stop_target);
         }
     }
 
@@ -813,10 +977,16 @@ impl qobject::Backend {
                 }
                 _ => BTreeSet::new(),
             };
-            in_flight.store(false, Ordering::SeqCst);
-            let _ = qt_thread.queue(move |mut backend| {
-                backend.as_mut().apply_idle_auto_stops(active_exec_envs);
-            });
+            let in_flight_cb = Arc::clone(&in_flight);
+            if qt_thread
+                .queue(move |mut backend| {
+                    in_flight_cb.store(false, Ordering::SeqCst);
+                    backend.as_mut().apply_idle_auto_stops(active_exec_envs);
+                })
+                .is_err()
+            {
+                in_flight.store(false, Ordering::SeqCst);
+            }
         });
     }
 
@@ -824,8 +994,9 @@ impl qobject::Backend {
         if self.demo_mode {
             return;
         }
+        const IDLE_SAMPLE_RETENTION_MS: i64 = 25 * 60 * 60 * 1000;
         let now_ms = now_epoch_millis();
-        let cutoff_ms = now_ms - 25 * 60 * 60 * 1000;
+        let cutoff_ms = now_ms - IDLE_SAMPLE_RETENTION_MS;
         let busy = *self.busy();
         let active_task_env = if busy {
             read_task_meta(Path::new(&self.engine.paths.state_dir))
@@ -923,9 +1094,78 @@ impl qobject::Backend {
         if !idle_stop_target.is_empty() {
             let desc = format!("Idle auto-stopping '{idle_stop_target}' (reason: idle)");
             let auto_snap = self.auto_snapshot_snippet_for(&idle_stop_target);
-            let script = stop_environment_script(&idle_stop_target, true, &auto_snap);
+            let dbus_stop = self.dbus_stop_script_for_env(&idle_stop_target);
+            let script =
+                build_stop_environment_script(&idle_stop_target, true, &auto_snap, &dbus_stop);
             self.as_mut()
                 .run_shell_task_with_reason(&desc, &script, "", &idle_stop_target, "idle");
         }
+    }
+}
+
+fn detached_reaper_tx() -> &'static std::sync::mpsc::Sender<std::process::Child> {
+    static REAPER: std::sync::OnceLock<std::sync::mpsc::Sender<std::process::Child>> =
+        std::sync::OnceLock::new();
+    REAPER.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<std::process::Child>();
+        std::thread::spawn(move || {
+            let mut active: Vec<std::process::Child> = Vec::new();
+            loop {
+                if active.is_empty() {
+                    let Ok(child) = rx.recv() else {
+                        break;
+                    };
+                    active.push(child);
+                } else {
+                    match rx.recv_timeout(std::time::Duration::from_millis(250)) {
+                        Ok(child) => active.push(child),
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                    }
+                }
+                while let Ok(child) = rx.try_recv() {
+                    active.push(child);
+                }
+                active.retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_)) | Err(_)));
+            }
+        });
+        tx
+    })
+}
+
+pub(crate) fn spawn_detached(
+    program: &str,
+    args: &[&str],
+    cwd: Option<&str>,
+) -> Result<u32, String> {
+    use std::os::unix::process::CommandExt;
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(args);
+    if let Some(dir) = cwd {
+        if !dir.is_empty() {
+            cmd.current_dir(dir);
+        }
+    }
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    // SAFETY: `setsid()` is async-signal-safe and detaches the child into its own session.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    let child = cmd.spawn().map_err(|e| e.to_string())?;
+    let pid = child.id();
+    let _ = detached_reaper_tx().send(child);
+    Ok(pid)
+}
+
+pub(crate) fn launch_command_in_terminal(shell_cmd: &str) {
+    if find_executable("xdg-terminal-exec").is_some() {
+        let _ = spawn_detached("xdg-terminal-exec", &["sh", "-c", shell_cmd], None);
+    } else if find_executable("foot").is_some() {
+        let _ = spawn_detached("foot", &["sh", "-c", shell_cmd], None);
     }
 }

@@ -15,9 +15,9 @@ ColumnLayout {
     Layout.fillWidth: true
     spacing: Style.gap
 
-    function setPaths(wsPath, osPath) {
-        workspacePathField.text = wsPath
-        osStoragePathField.text = osPath
+    function setPaths(workspacePath, osStoragePath) {
+        workspacePathField.text = workspacePath
+        osStoragePathField.text = osStoragePath
     }
 
     function reload() {

@@ -10,7 +10,7 @@ use std::time::UNIX_EPOCH;
 use crate::snapshot::workspace::workspace_snapshot_dir;
 use crate::util::paths::clean_path;
 
-use super::file::is_safe_relative_path;
+use super::file::{is_safe_relative_path, is_safe_snapshot_name};
 
 fn to_cstring(s: &str) -> Result<CString, String> {
     CString::new(s).map_err(|_| format!("Invalid path component containing NUL byte: {s}"))
@@ -185,7 +185,10 @@ pub fn restore_single_file(
     ws_path: &str,
     relative_path: &str,
 ) -> Result<String, String> {
-    if name.is_empty() || snapshot_name.is_empty() || !is_safe_relative_path(relative_path) {
+    if name.is_empty()
+        || !is_safe_snapshot_name(snapshot_name)
+        || !is_safe_relative_path(relative_path)
+    {
         return Err("Invalid file restore request.".to_string());
     }
 
@@ -203,6 +206,12 @@ pub fn restore_single_file(
 
     if src_meta.is_dir() {
         return Err("Cannot single-restore a directory; use Snapshot Restore instead.".to_string());
+    }
+    if !src_meta.file_type().is_symlink() && !src_meta.is_file() {
+        return Err(
+            "Cannot restore special file; only regular files and symlinks are supported."
+                .to_string(),
+        );
     }
 
     let ws_root_canon = fs::canonicalize(&clean_ws)
@@ -236,6 +245,14 @@ pub fn restore_single_file(
         let Ok(target) = fs::read_link(src_path) else {
             return Err(format!("Could not restore symlink: {relative_path}"));
         };
+        // Decision A (session 28): a snapshot symlink whose target resolves
+        // outside the workspace is refused, so restore cannot plant an escape
+        // route in the workspace for a later operation to follow.
+        if symlink_escapes_root(&ws_root_canon, &parent_canon, &target) {
+            return Err(format!(
+                "Refusing to restore symlink pointing outside workspace: {relative_path}"
+            ));
+        }
         let c_target = to_cstring(&target.to_string_lossy())?;
         // SAFETY: `c_target`, `cur_fd`, and `c_tmp` are valid.
         let sym_rc =
@@ -310,6 +327,7 @@ pub fn restore_single_file(
 mod tests {
     use super::*;
     use crate::workspace::diff::file::{prepare_file_diff, shape_file_diff_output, FileDiffPrep};
+    use std::ffi::CString;
     use std::os::unix::fs::symlink;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
@@ -443,6 +461,68 @@ mod tests {
     }
 
     #[test]
+    fn restore_single_file_traversal_absolute_links_and_hardlinks_stay_contained() {
+        let dir = TempDirGuard::new("restore-hostile");
+        let outside = dir.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("sentinel.txt"), "unchanged\n").unwrap();
+
+        let ws = dir.path().join("workspaces/box1");
+        let snap_dir = workspace_snapshot_dir(ws.to_str().unwrap(), "box1");
+        let snap = Path::new(&snap_dir).join("s1");
+        fs::create_dir_all(&ws).unwrap();
+        fs::create_dir_all(&snap).unwrap();
+        fs::write(snap.join("plain.txt"), "plain\n").unwrap();
+
+        let ws_str = ws.to_str().unwrap();
+        for bad in ["../escape", "/etc/passwd", "a/../../b", ""] {
+            assert!(
+                restore_single_file("box1", "s1", ws_str, bad).is_err(),
+                "expected rejection for {bad:?}"
+            );
+        }
+
+        // Session 28 decision A: a snapshot symlink resolving outside the
+        // workspace is refused, so no escape route is planted in the workspace.
+        symlink(&outside, snap.join("dir_link")).unwrap();
+        let err = restore_single_file("box1", "s1", ws_str, "dir_link")
+            .expect_err("snapshot symlink escaping the workspace must be rejected");
+        assert!(err.contains("outside workspace"), "unexpected err: {err}");
+        assert!(!ws.join("dir_link").exists());
+        assert_eq!(
+            fs::read_to_string(outside.join("sentinel.txt")).unwrap(),
+            "unchanged\n"
+        );
+
+        // Chained destination symlinks that eventually escape the workspace
+        // must be rejected before the atomic rename.
+        fs::write(snap.join("a"), "restored\n").unwrap();
+        symlink("b", ws.join("a")).unwrap();
+        symlink(outside.join("sentinel.txt"), ws.join("b")).unwrap();
+        let err = restore_single_file("box1", "s1", ws_str, "a")
+            .expect_err("chained escaping symlink must be rejected");
+        assert!(err.contains("outside workspace"), "unexpected err: {err}");
+        assert_eq!(
+            fs::read_to_string(outside.join("sentinel.txt")).unwrap(),
+            "unchanged\n"
+        );
+
+        // A hardlinked snapshot file is copied, not re-linked, so writing the
+        // restored file cannot modify the outside sibling.
+        fs::hard_link(outside.join("sentinel.txt"), snap.join("hard.txt")).unwrap();
+        restore_single_file("box1", "s1", ws_str, "hard.txt").unwrap();
+        fs::write(ws.join("hard.txt"), "modified\n").unwrap();
+        assert_eq!(
+            fs::read_to_string(outside.join("sentinel.txt")).unwrap(),
+            "unchanged\n"
+        );
+        assert_eq!(
+            fs::read_to_string(ws.join("hard.txt")).unwrap(),
+            "modified\n"
+        );
+    }
+
+    #[test]
     fn restore_single_file_symlink_race_never_writes_outside_root() {
         let dir = TempDirGuard::new("sym-race");
         let outside = dir.path().join("outside");
@@ -481,5 +561,99 @@ mod tests {
         racer.join().unwrap();
 
         assert_eq!(fs::read_to_string(&outside_file).unwrap(), "intact\n");
+    }
+
+    #[test]
+    fn restore_creates_parents_and_rejects_special_files_and_escapes() {
+        let dir = TempDirGuard::new("restore-edge");
+        let ws = dir.path().join("workspaces/box1");
+        let ws_str = ws.to_str().unwrap();
+        let snap_dir = workspace_snapshot_dir(ws_str, "box1");
+        let snap = Path::new(&snap_dir).join("s1");
+        fs::create_dir_all(&ws).unwrap();
+        fs::create_dir_all(&snap).unwrap();
+
+        fs::create_dir_all(snap.join("deep/nested")).unwrap();
+        fs::write(snap.join("deep/nested/file.txt"), "nested bytes\n").unwrap();
+        fs::set_permissions(
+            snap.join("deep/nested/file.txt"),
+            fs::Permissions::from_mode(0o640),
+        )
+        .unwrap();
+        restore_single_file("box1", "s1", ws_str, "deep/nested/file.txt").unwrap();
+        assert_eq!(
+            fs::read_to_string(ws.join("deep/nested/file.txt")).unwrap(),
+            "nested bytes\n"
+        );
+        assert_eq!(
+            fs::metadata(ws.join("deep/nested/file.txt"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o640
+        );
+
+        fs::create_dir_all(snap.join("blocker")).unwrap();
+        fs::write(snap.join("blocker/payload.txt"), "must not land\n").unwrap();
+        fs::write(ws.join("blocker"), "regular file\n").unwrap();
+        let err = restore_single_file("box1", "s1", ws_str, "blocker/payload.txt").unwrap_err();
+        assert!(err.contains("Refusing to traverse symlink"), "err: {err}");
+        assert_eq!(
+            fs::read_to_string(ws.join("blocker")).unwrap(),
+            "regular file\n"
+        );
+
+        let fifo = snap.join("pipe");
+        let c_fifo = CString::new(fifo.to_string_lossy().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+        let err = restore_single_file("box1", "s1", ws_str, "pipe").unwrap_err();
+        assert!(err.contains("Cannot restore special file"), "err: {err}");
+
+        let missing_ws = dir.path().join("workspaces/missing-box");
+        let missing_ws_str = missing_ws.to_str().unwrap();
+        let missing_snap_dir = workspace_snapshot_dir(missing_ws_str, "missing-box");
+        let missing_snap = Path::new(&missing_snap_dir).join("s1");
+        fs::create_dir_all(&missing_snap).unwrap();
+        fs::write(missing_snap.join("orphan.txt"), "orphan\n").unwrap();
+        let err =
+            restore_single_file("missing-box", "s1", missing_ws_str, "orphan.txt").unwrap_err();
+        assert!(
+            err.contains("Workspace directory does not exist"),
+            "err: {err}"
+        );
+
+        let outside = dir.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("secret.txt"), "outside\n").unwrap();
+        fs::write(ws.join("shared.txt"), "inside\n").unwrap();
+
+        fs::create_dir_all(snap.join("data")).unwrap();
+        symlink("../shared.txt", snap.join("data/link.txt")).unwrap();
+        restore_single_file("box1", "s1", ws_str, "data/link.txt").unwrap();
+        assert_eq!(
+            fs::read_link(ws.join("data/link.txt")).unwrap(),
+            Path::new("../shared.txt")
+        );
+
+        fs::create_dir_all(snap.join("chain")).unwrap();
+        symlink(&outside, ws.join("inner")).unwrap();
+        symlink("../inner/secret.txt", snap.join("chain/link.txt")).unwrap();
+        let err = restore_single_file("box1", "s1", ws_str, "chain/link.txt").unwrap_err();
+        assert!(err.contains("outside workspace"), "err: {err}");
+        assert!(!ws.join("chain/link.txt").exists());
+
+        let absolute_target = ws.join("shared.txt");
+        symlink(&absolute_target, snap.join("abs-link.txt")).unwrap();
+        restore_single_file("box1", "s1", ws_str, "abs-link.txt").unwrap();
+        assert_eq!(
+            fs::read_link(ws.join("abs-link.txt")).unwrap(),
+            absolute_target
+        );
+
+        fs::create_dir_all(ws.join("existing-dir")).unwrap();
+        fs::write(snap.join("existing-dir"), "file payload\n").unwrap();
+        let err = restore_single_file("box1", "s1", ws_str, "existing-dir").unwrap_err();
+        assert!(err.contains("Could not overwrite directory"), "err: {err}");
     }
 }

@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Controls
 import "../components"
 
 // Network mode, address and per-environment network actions.
@@ -8,14 +7,53 @@ Card {
     id: root
     property QtObject app: null
 
-    readonly property string ipAddress: backend.selectedEnvironment.ipv4 || ""
-    readonly property bool offline: backend.selectedEnvironment.networkMode === "offline"
-    readonly property bool template: backend.selectedEnvironment.isTemplate || false
+    property var env: ({})
+    readonly property string ipAddress: root.env.ipv4 || ""
+    readonly property bool offline: root.env.networkMode === "offline"
+    readonly property bool template: root.env.isTemplate || false
+
+    component MetricCell: RowLayout {
+        id: metricCell
+        property string label: ""
+        property string value: "—"
+        property bool copyable: false
+        Layout.fillWidth: true
+        Layout.preferredWidth: 1
+        spacing: Style.gap
+
+        Text {
+            text: metricCell.label
+            color: theme.textMuted
+            font.family: Style.fontMono
+            font.pixelSize: Style.fontSmall
+        }
+
+        Item { Layout.fillWidth: true }
+
+        Text {
+            readonly property bool canCopy: metricCell.copyable && metricCell.value !== "—"
+            text: metricCell.value
+            horizontalAlignment: Text.AlignRight
+            color: canCopy ? theme.accentText : theme.textPrimary
+            font.family: Style.fontMono
+            font.pixelSize: Style.fontSmall
+
+            HoverHandler {
+                id: metricHover
+                cursorShape: parent.canCopy ? Qt.PointingHandCursor : Qt.ArrowCursor
+            }
+
+            TapHandler {
+                enabled: parent.canCopy
+                onTapped: backend.copyText(root.ipAddress, qsTr("IP address"))
+            }
+        }
+    }
 
     title: qsTr("Network")
     borderColor: root.offline
                  ? theme.warningBorder
-                 : (backend.selectedEnvironment.networkMode === "allowlist" ? theme.accentBorder : theme.borderSubtle)
+                 : (root.env.networkMode === "allowlist" ? theme.accentBorder : theme.borderSubtle)
 
     // Controls on the left (50%), live network telemetry grid on the right (50%)
     RowLayout {
@@ -40,10 +78,11 @@ Card {
                     ]
                     delegate: SelectChip {
                         required property var modelData
-                        readonly property string activeMode: backend.selectedEnvironment.networkMode || "online"
+                        objectName: "networkModeChip-" + modelData.id
+                        readonly property string activeMode: root.env.networkMode || "online"
                         text: modelData.label
-                        selected: (modelData.id === "allowlist" && app.netAllowlistEditing)
-                                  || (!app.netAllowlistEditing && activeMode === modelData.id)
+                        selected: (modelData.id === "allowlist" && app.isEditingNetworkAllowlist)
+                                  || (!app.isEditingNetworkAllowlist && activeMode === modelData.id)
                         mono: false
                         textSize: Style.fontSmall
                         mediumWhenSelected: true
@@ -54,14 +93,16 @@ Card {
                         interactive: !backend.busy && !root.template
                         opacity: backend.busy ? Style.opacityDisabled : 1.0
                         onClicked: {
-                            const name = backend.selectedEnvironment.name || ""
+                            const name = root.env.name || ""
                             if (modelData.id === "allowlist") {
-                                app.netAllowlistEditing = true
-                                if (app.netAllowlistDraft.length === 0)
-                                    app.netAllowlistDraft = backend.selectedEnvironment.networkAllowlist || ""
+                                app.isEditingNetworkAllowlist = true
+                                if (app.networkAllowlistDraft.length === 0)
+                                    app.networkAllowlistDraft = root.env.networkAllowlist || ""
                             } else {
-                                app.netAllowlistEditing = false
-                                backend.setNetworkMode(name, modelData.id, "")
+                                app.isEditingNetworkAllowlist = false
+                                app.networkAllowlistDirty = false
+                                if (activeMode !== modelData.id)
+                                    backend.setNetworkMode(name, modelData.id, "")
                             }
                         }
                     }
@@ -74,16 +115,16 @@ Card {
 
                 ToggleChip {
                     label: qsTr("Record")
-                    checked: backend.selectedEnvironment.egressRecording || false
+                    checked: root.env.egressRecording || false
                     disabled: backend.busy || root.template || root.offline
                     onToggled: backend.setEgressRecording(
-                        backend.selectedEnvironment.name || "",
-                        !(backend.selectedEnvironment.egressRecording || false))
+                        root.env.name || "",
+                        !(root.env.egressRecording || false))
                 }
 
                 ActionButton {
-                    label: (backend.selectedEnvironment.portForwardCount || 0) > 0
-                           ? qsTr("Ports (%1)").arg(backend.selectedEnvironment.portForwardCount)
+                    label: (root.env.portForwardCount || 0) > 0
+                           ? qsTr("Ports (%1)").arg(root.env.portForwardCount)
                            : qsTr("Ports")
                     disabled: root.template
                     onClicked: app.openPortsDialog()
@@ -92,13 +133,14 @@ Card {
                 ActionButton {
                     label: qsTr("Egress Log")
                     disabled: root.template
-                    onClicked: app.openEgressDialog(backend.selectedEnvironment.name || "")
+                    onClicked: app.openEgressDialog(root.env.name || "")
                 }
             }
         }
 
         Rectangle {
-            width: Style.hairline
+            Layout.preferredWidth: Style.hairline
+            Layout.maximumWidth: Style.hairline
             Layout.fillHeight: true
             color: theme.borderSubtle
         }
@@ -111,87 +153,61 @@ Card {
             columnSpacing: Style.padModal
             rowSpacing: Style.gapSm
 
-            Repeater {
-                model: [
-                    { label: qsTr("Receiving"), value: backend.selectedEnvironment.netRxRateText || "—", accent: false },
-                    { label: qsTr("Sending"), value: backend.selectedEnvironment.netTxRateText || "—", accent: false },
-                    { label: qsTr("Downloaded"), value: backend.selectedEnvironment.netRxTotalText || "—", accent: false },
-                    { label: qsTr("Uploaded"), value: backend.selectedEnvironment.netTxTotalText || "—", accent: false },
-                    { label: qsTr("IP Address"), value: (root.ipAddress.length > 0 && !root.offline) ? root.ipAddress : "—", accent: true },
-                    { label: qsTr("Interface"), value: backend.selectedEnvironment.hostInterface || "—", accent: false }
-                ]
-
-                delegate: RowLayout {
-                    required property var modelData
-                    Layout.fillWidth: true
-                    Layout.preferredWidth: 1
-                    spacing: Style.gap
-
-                    Text {
-                        text: modelData.label
-                        color: theme.textMuted
-                        font.family: Style.fontMono
-                        font.pixelSize: Style.fontSmall
-                    }
-
-                    Item { Layout.fillWidth: true }
-
-                    Text {
-                        readonly property bool canCopy: modelData.accent && modelData.value !== "—"
-                        text: modelData.value
-                        horizontalAlignment: Text.AlignRight
-                        color: modelData.accent && modelData.value !== "—" ? theme.accentText : theme.textPrimary
-                        font.family: Style.fontMono
-                        font.pixelSize: Style.fontSmall
-                        ToolTip.visible: canCopy && metricHover.hovered
-                        ToolTip.delay: 500
-                        ToolTip.text: qsTr("Click to copy this address")
-
-                        HoverHandler {
-                            id: metricHover
-                            cursorShape: parent.canCopy ? Qt.PointingHandCursor : Qt.ArrowCursor
-                        }
-
-                        TapHandler {
-                            enabled: parent.canCopy
-                            onTapped: backend.copyText(root.ipAddress, qsTr("IP address"))
-                        }
-                    }
-                }
+            MetricCell { label: qsTr("Receiving"); value: root.env.netRxRateText || "—" }
+            MetricCell { label: qsTr("Sending"); value: root.env.netTxRateText || "—" }
+            MetricCell { label: qsTr("Downloaded"); value: root.env.netRxTotalText || "—" }
+            MetricCell { label: qsTr("Uploaded"); value: root.env.netTxTotalText || "—" }
+            MetricCell {
+                label: qsTr("IP Address")
+                value: (root.ipAddress.length > 0 && !root.offline) ? root.ipAddress : "—"
+                copyable: true
             }
+            MetricCell { label: qsTr("Interface"); value: root.env.hostInterface || "—" }
         }
     }
 
     // Row 3: Allowlist ACL editor
     RowLayout {
-        visible: app.netAllowlistEditing || backend.selectedEnvironment.networkMode === "allowlist"
+        visible: app.isEditingNetworkAllowlist || root.env.networkMode === "allowlist"
         Layout.fillWidth: true
         spacing: Style.gap
 
         FlatInput {
             id: allowlistInput
+            objectName: "networkAllowlistInput"
             Layout.fillWidth: true
-            text: app.netAllowlistDraft
-            onTextChanged: app.netAllowlistDraft = text
+            disabled: backend.busy || root.template
+            text: app.networkAllowlistDraft
+            onTextChanged: {
+                if (allowlistInput.activeFocus && text !== app.networkAllowlistDraft)
+                    app.networkAllowlistDirty = true
+                app.networkAllowlistDraft = text
+            }
             placeholder: qsTr("Allowed domains or CIDRs (e.g. github.com, 1.1.1.1)")
             onAccepted: {
-                if (!backend.busy)
-                    backend.setNetworkMode(backend.selectedEnvironment.name || "", "allowlist", app.netAllowlistDraft)
+                if (!backend.busy && !root.template && app.networkAllowlistDraft.trim().length > 0) {
+                    app.networkAllowlistDirty = false
+                    backend.setNetworkMode(root.env.name || "", "allowlist", app.networkAllowlistDraft)
+                }
             }
         }
 
         ActionButton {
+            objectName: "networkApplyButton"
             label: qsTr("Apply ACL")
             variant: "primary"
-            disabled: backend.busy || app.netAllowlistDraft.trim().length === 0 || root.template
-            onClicked: backend.setNetworkMode(backend.selectedEnvironment.name || "", "allowlist", app.netAllowlistDraft)
+            disabled: backend.busy || app.networkAllowlistDraft.trim().length === 0 || root.template
+            onClicked: {
+                app.networkAllowlistDirty = false
+                backend.setNetworkMode(root.env.name || "", "allowlist", app.networkAllowlistDraft)
+            }
         }
 
         ActionButton {
-            visible: backend.selectedEnvironment.networkMode === "allowlist"
+            visible: root.env.networkMode === "allowlist"
             label: qsTr("Refresh IPs")
             disabled: backend.busy || root.template
-            onClicked: backend.refreshNetworkAllowlist(backend.selectedEnvironment.name || "")
+            onClicked: backend.refreshNetworkAllowlist(root.env.name || "")
         }
     }
 }

@@ -10,6 +10,8 @@ Rectangle {
     property bool readOnly: false
     property bool disabled: false
     property bool mono: false
+    property string accessibleName: ""
+    property string accessibleDescription: ""
     signal accepted()
 
     implicitHeight: Style.controlHeight
@@ -53,6 +55,10 @@ Rectangle {
         selectByMouse: true
         clip: true
         readOnly: root.readOnly
+        activeFocusOnTab: !root.disabled || root.activeFocus
+        Accessible.role: Accessible.EditableText
+        Accessible.name: root.accessibleName.length > 0 ? root.accessibleName : root.placeholder
+        Accessible.description: root.accessibleDescription
         font.family: root.mono ? Style.fontMono : Style.fontSans
         font.pixelSize: Style.fontBody
         onAccepted: root.accepted()

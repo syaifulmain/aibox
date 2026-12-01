@@ -8,12 +8,12 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
 use serde_json::{json, Value};
 
-use crate::secrets::redact::{redact_secrets, redact_secrets_bytes};
+use crate::secrets::redact::SecretRedactor;
 use crate::util::bytes::truncate_log_tail;
 use crate::util::json::to_json_compact;
 use crate::util::paths::atomic_write;
 
-const DEFAULT_LOG_TAIL_BYTES: i64 = 204_800;
+pub(crate) const DEFAULT_LOG_TAIL_BYTES: i64 = 204_800;
 
 static HISTORY_SEQ: AtomicU32 = AtomicU32::new(0);
 
@@ -165,6 +165,9 @@ fn load_entries_with_sources(dir_path: &str) -> Vec<LoadedEntry> {
 
     // Reverse lexicographical order on IDs matches newest-first ordering.
     loaded.sort_by(|a, b| entry_id(&b.value).cmp(entry_id(&a.value)));
+    // A retried append can leave the same ID twice; keep the first newest-first
+    // occurrence so a single operation never shows up as two history rows.
+    loaded.dedup_by(|current, previous| entry_id(&current.value) == entry_id(&previous.value));
     loaded
 }
 
@@ -209,8 +212,8 @@ fn parse_entry_datetime(entry: &Value) -> Option<DateTime<Local>> {
         }
     }
     let id = entry_id(entry);
-    if id.len() >= 15 {
-        if let Ok(naive) = NaiveDateTime::parse_from_str(&id[..15], "%Y%m%d-%H%M%S") {
+    if let Some(prefix) = id.get(..15) {
+        if let Ok(naive) = NaiveDateTime::parse_from_str(prefix, "%Y%m%d-%H%M%S") {
             if let Some(dt) = Local.from_local_datetime(&naive).earliest() {
                 return Some(dt);
             }
@@ -219,29 +222,46 @@ fn parse_entry_datetime(entry: &Value) -> Option<DateTime<Local>> {
     None
 }
 
+fn safe_history_log_file(dir_path: &str, id: &str) -> Option<PathBuf> {
+    if id.is_empty() || id.contains('/') || id.contains('\\') || id == "." || id == ".." {
+        return None;
+    }
+    let file_name = Path::new(id).file_name()?.to_str()?;
+    if file_name != id {
+        return None;
+    }
+    Some(Path::new(dir_path).join(format!("{file_name}.log")))
+}
+
 fn remove_pruned_entries(
     dir_path: &str,
     entries: Vec<LoadedEntry>,
     remove_indices: &HashSet<usize>,
+    extra_dirty_jsonl: Option<&Path>,
 ) -> Vec<Value> {
-    if remove_indices.is_empty() {
+    if remove_indices.is_empty() && extra_dirty_jsonl.is_none() {
         return entries.into_iter().map(|e| e.value).collect();
     }
 
     let mut affected_jsonl: BTreeMap<PathBuf, Vec<Value>> = BTreeMap::new();
+    let mut dirty_jsonl: HashSet<PathBuf> = HashSet::new();
+    if let Some(p) = extra_dirty_jsonl {
+        dirty_jsonl.insert(p.to_path_buf());
+    }
     let mut kept = Vec::with_capacity(entries.len().saturating_sub(remove_indices.len()));
 
     for (idx, item) in entries.into_iter().enumerate() {
         if remove_indices.contains(&idx) {
             let id = entry_id(&item.value);
-            if !id.is_empty() {
-                let _ = fs::remove_file(Path::new(dir_path).join(format!("{id}.log")));
+            if let Some(log_path) = safe_history_log_file(dir_path, id) {
+                let _ = fs::remove_file(log_path);
             }
             match item.source {
                 EntrySource::LegacyJson(path) => {
                     let _ = fs::remove_file(path);
                 }
                 EntrySource::Jsonl(path) => {
+                    dirty_jsonl.insert(path.clone());
                     affected_jsonl.entry(path).or_default();
                 }
             }
@@ -256,8 +276,11 @@ fn remove_pruned_entries(
         }
     }
 
-    // Rewrite only the monthly JSONL files that had entries removed.
+    // Rewrite only the monthly JSONL files that actually had entries removed.
     for (path, mut remaining) in affected_jsonl {
+        if !dirty_jsonl.contains(&path) {
+            continue;
+        }
         if remaining.is_empty() {
             let _ = fs::remove_file(&path);
             continue;
@@ -318,7 +341,7 @@ pub fn prune_operation_history(
         }
     }
 
-    remove_pruned_entries(&dir_path, entries, &remove_indices)
+    remove_pruned_entries(&dir_path, entries, &remove_indices, None)
 }
 
 /// Parameters for recording a completed or failed operation in history.
@@ -333,16 +356,6 @@ pub struct RecordOperationParams<'a> {
     pub log_bytes: &'a [u8],
     pub reason: &'a str,
     pub secret_values: &'a [String],
-}
-
-fn append_entry_to_monthly_jsonl(jsonl_path: &Path, compact_json: &str) {
-    let mut existing = fs::read(jsonl_path).unwrap_or_default();
-    if !existing.is_empty() && !existing.ends_with(b"\n") {
-        existing.push(b'\n');
-    }
-    existing.extend_from_slice(compact_json.as_bytes());
-    existing.push(b'\n');
-    let _ = atomic_write(jsonl_path, &existing);
 }
 
 /// Records an operation history entry (`.log` + monthly `.jsonl`), prunes old entries, and returns the updated list.
@@ -365,8 +378,9 @@ pub fn record_operation_history(params: &RecordOperationParams<'_>) -> Option<Ve
     let id = format!("{}-{seq:03}", now.format("%Y%m%d-%H%M%S-%3f"));
     let log_name = format!("{id}.log");
 
-    let safe_description = redact_secrets(params.description, params.secret_values);
-    let safe_log_bytes = redact_secrets_bytes(params.log_bytes, params.secret_values);
+    let redactor = SecretRedactor::new(params.secret_values);
+    let safe_description = redactor.redact_str(params.description);
+    let safe_log_bytes = redactor.redact_bytes(params.log_bytes);
     let truncated_log = truncate_log_tail(&safe_log_bytes, DEFAULT_LOG_TAIL_BYTES);
 
     let log_path = Path::new(&dir_path).join(&log_name);
@@ -386,25 +400,34 @@ pub fn record_operation_history(params: &RecordOperationParams<'_>) -> Option<Ve
     entry.insert("exitCode".to_string(), json!(params.exit_code));
     entry.insert("logFile".to_string(), json!(log_name));
     if !params.reason.is_empty() {
-        entry.insert("reason".to_string(), json!(params.reason));
+        let safe_reason = redactor.redact_str(params.reason);
+        entry.insert("reason".to_string(), json!(safe_reason));
     }
 
-    if let Ok(compact) = to_json_compact(&Value::Object(entry)) {
-        let month_name = format!("{}.jsonl", now.format("%Y-%m"));
-        let jsonl_path = Path::new(&dir_path).join(month_name);
-        append_entry_to_monthly_jsonl(&jsonl_path, &compact);
-    }
+    let month_name = format!("{}.jsonl", now.format("%Y-%m"));
+    let jsonl_path = Path::new(&dir_path).join(month_name);
 
+    let mut entries = load_entries_with_sources(&dir_path);
+    entries.push(LoadedEntry {
+        value: Value::Object(entry),
+        source: EntrySource::Jsonl(jsonl_path.clone()),
+    });
+    entries.sort_by(|a, b| entry_id(&b.value).cmp(entry_id(&a.value)));
+
+    let mut remove_indices = HashSet::new();
     if params.max_entries >= 0 {
-        Some(prune_operation_history(
-            params.state_dir,
-            Some(params.max_entries as usize),
-            None,
-            now,
-        ))
-    } else {
-        Some(load_operation_history(params.state_dir))
+        let limit = params.max_entries as usize;
+        for idx in limit..entries.len() {
+            remove_indices.insert(idx);
+        }
     }
+
+    Some(remove_pruned_entries(
+        &dir_path,
+        entries,
+        &remove_indices,
+        Some(&jsonl_path),
+    ))
 }
 
 /// Reads an operation log by entry ID, returning `None` when the file is unavailable.
@@ -460,8 +483,9 @@ pub fn acknowledge_operation_history(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::util::perf::best_cpu_average_duration;
     use chrono::Duration;
-    use std::time::{Instant, SystemTime, UNIX_EPOCH};
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     struct TempDir {
         path: PathBuf,
@@ -657,7 +681,13 @@ mod tests {
             }))
             .unwrap();
             let month_file = format!("{hist_dir}/{}.jsonl", dt.format("%Y-%m"));
-            append_entry_to_monthly_jsonl(Path::new(&month_file), &line);
+            let mut existing = fs::read(&month_file).unwrap_or_default();
+            if !existing.is_empty() && !existing.ends_with(b"\n") {
+                existing.push(b'\n');
+            }
+            existing.extend_from_slice(line.as_bytes());
+            existing.push(b'\n');
+            fs::write(&month_file, existing).unwrap();
         }
 
         // Age-based pruning: drop entries older than 30 days.
@@ -701,7 +731,13 @@ mod tests {
     }
 
     #[test]
-    fn list_and_count_1000_entries_under_20ms() {
+    // Coverage instrumentation multiplies CPU time, so the budget only makes
+    // sense in a normal build; the coverage job skips these guards.
+    #[cfg_attr(
+        coverage,
+        ignore = "coverage instrumentation distorts CPU-time performance guards"
+    )]
+    fn list_and_count_1000_entries_best_of_five_under_20ms() {
         let dir = TempDir::new("perf-1000");
         let state_dir = dir.str_path();
         let hist_dir = history_dir_path(state_dir);
@@ -719,16 +755,284 @@ mod tests {
         }
         atomic_write(&Path::new(&hist_dir).join("2026-11.jsonl"), buf.as_bytes()).unwrap();
 
-        let start = Instant::now();
-        let loaded = load_operation_history(state_dir);
-        let unread = recent_failed_history_count(&loaded, "20261118-120000-0500");
-        let elapsed = start.elapsed();
+        // Warm the page cache so the guard measures parsing and counting, not
+        // the first cold read on a loaded CI runner.
+        let warm = load_operation_history(state_dir);
+        assert_eq!(warm.len(), 1000);
 
-        assert_eq!(loaded.len(), 1000);
-        assert_eq!(unread, 99);
+        // Best of five CPU-time batches: scheduler preemption cannot fail the
+        // guard, but a parsing regression slows every batch.
+        let best_elapsed = best_cpu_average_duration(5, 5, || {
+            let loaded = load_operation_history(state_dir);
+            let unread = recent_failed_history_count(&loaded, "20261118-120000-0500");
+            assert_eq!(loaded.len(), 1000);
+            assert_eq!(unread, 99);
+            std::hint::black_box((loaded, unread));
+        });
         assert!(
-            elapsed.as_millis() < 20,
-            "1000-entry list + count took {elapsed:?}, expected < 20 ms"
+            best_elapsed.as_millis() < 20,
+            "1000-entry list + count best average took {best_elapsed:?}, expected < 20 ms"
         );
+    }
+
+    #[test]
+    fn record_operation_history_truncates_large_logs_and_redacts_the_tail() {
+        let dir = TempDir::new("truncate");
+        let state_dir = dir.str_path();
+        let canary = "AIBOX_CANARY_history_truncate_9f3c";
+        let secrets = vec![canary.to_string()];
+
+        let mut log_bytes = Vec::with_capacity(250_000);
+        while log_bytes.len() < 250_000 {
+            log_bytes.extend_from_slice(b"noise line without secrets\n");
+        }
+        log_bytes.extend_from_slice(format!("final token={canary}\n").as_bytes());
+
+        let description = format!("Import failed with {canary}");
+        let reason = format!("stderr contained {canary}");
+        let entries = record_operation_history(&RecordOperationParams {
+            state_dir,
+            max_entries: 50,
+            description: &description,
+            env_name: "secbox",
+            status: "failed",
+            exit_code: 1,
+            started_at_iso: "",
+            log_bytes: &log_bytes,
+            reason: &reason,
+            secret_values: &secrets,
+        })
+        .expect("record");
+        assert_eq!(entries.len(), 1);
+
+        let entry = &entries[0];
+        for field in ["description", "reason"] {
+            let text = entry[field].as_str().expect("text field");
+            assert!(!text.contains(canary), "{field} leaked the canary");
+            assert!(text.contains("[REDACTED]"), "{field} was not redacted");
+        }
+
+        let id = entry["id"].as_str().expect("id");
+        let stored = read_operation_log(state_dir, id, false).expect("log");
+        assert!(
+            stored.starts_with("... [truncated] ...\n"),
+            "large log was not tail-truncated: {:?}",
+            &stored[..stored.len().min(40)]
+        );
+        assert!(stored.len() < log_bytes.len());
+        assert!(
+            stored.len() as i64 <= DEFAULT_LOG_TAIL_BYTES + 64,
+            "log tail kept {} bytes, limit is {DEFAULT_LOG_TAIL_BYTES}",
+            stored.len()
+        );
+        assert!(!stored.contains(canary), "stored log leaked the canary");
+        assert!(stored.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn duplicate_ids_are_deduplicated_and_repeated_loads_are_stable() {
+        let dir = TempDir::new("dedupe");
+        let state_dir = dir.str_path();
+        let hist_dir = history_dir_path(state_dir);
+        fs::create_dir_all(&hist_dir).unwrap();
+
+        assert_eq!(load_history_seen_marker(state_dir), "");
+
+        let jsonl = concat!(
+            "{\"id\":\"20261118-120000-001\",\"description\":\"first\",\"status\":\"failed\"}\n",
+            "{\"id\":\"20261118-120000-001\",\"description\":\"duplicate\",\"status\":\"failed\"}\n",
+            "{\"id\":\"20261118-110000-001\",\"description\":\"older\",\"status\":\"success\"}\n",
+        );
+        atomic_write(
+            &Path::new(&hist_dir).join("2026-11.jsonl"),
+            jsonl.as_bytes(),
+        )
+        .unwrap();
+
+        let first = load_operation_history(state_dir);
+        assert_eq!(first.len(), 2);
+        assert_eq!(first[0]["id"], "20261118-120000-001");
+        assert_eq!(first[0]["description"], "first");
+        assert_eq!(first[1]["id"], "20261118-110000-001");
+
+        let second = load_operation_history(state_dir);
+        assert_eq!(second, first);
+        assert_eq!(second.len(), 2);
+
+        // Acknowledging the newest row and reloading does not duplicate it.
+        let seen = acknowledge_operation_history(state_dir, "20261118-120000-001", "")
+            .expect("acknowledge");
+        assert_eq!(load_history_seen_marker(state_dir), seen);
+        assert_eq!(load_operation_history(state_dir).len(), 2);
+        assert_eq!(recent_failed_history_count(&first, &seen), 0);
+    }
+
+    #[test]
+    fn history_helpers_cover_json_counts_demo_logs_and_unreadable_ids() {
+        let dir = TempDir::new("helpers");
+        let state_dir = dir.str_path();
+
+        assert_eq!(history_dir_path(state_dir), format!("{state_dir}/history"));
+        assert_eq!(
+            history_seen_marker_path(state_dir),
+            format!("{state_dir}/history-seen")
+        );
+        assert_eq!(recent_failed_history_count_json("not-json", ""), 0);
+        assert_eq!(
+            recent_failed_history_count_json(
+                r#"[{"id":"b","status":"failed"},{"id":"a","status":"success"}]"#,
+                ""
+            ),
+            1
+        );
+
+        assert_eq!(
+            read_operation_log(state_dir, "", false),
+            Some(String::new())
+        );
+        assert_eq!(read_operation_log(state_dir, "missing", false), None);
+        // A traversal-shaped id is reduced to its basename and never escapes.
+        assert_eq!(read_operation_log(state_dir, "../missing", false), None);
+
+        let demo = read_operation_log(state_dir, "demo-entry", true).expect("demo log");
+        assert!(demo.contains("[demo]"));
+        assert!(demo.contains("@@STAGE:100:Done."));
+    }
+
+    #[test]
+    fn acknowledge_and_clear_handle_empty_unchanged_and_blocked_paths() {
+        let dir = TempDir::new("ack-clear");
+        let state_dir = dir.str_path();
+        assert_eq!(load_history_seen_marker(state_dir), "");
+        assert_eq!(acknowledge_operation_history(state_dir, "", ""), None);
+        assert_eq!(
+            acknowledge_operation_history(state_dir, "same", "same"),
+            None
+        );
+
+        // A regular file in place of the parent directory makes the atomic
+        // marker write fail; the helper must report that instead of panicking.
+        let blocked = dir.path.join("blocked-parent");
+        fs::write(&blocked, b"file").expect("write blocker");
+        let blocked_state = blocked.to_string_lossy();
+        assert_eq!(
+            acknowledge_operation_history(&blocked_state, "new", ""),
+            None
+        );
+
+        let hist_dir = history_dir_path(state_dir);
+        fs::create_dir_all(&hist_dir).expect("mkdir history");
+        fs::write(format!("{hist_dir}/20261101-010000-001.log"), b"log").expect("write log");
+        fs::create_dir_all(format!("{hist_dir}/subdir")).expect("mkdir subdir");
+        fs::write(history_seen_marker_path(state_dir), "seen").expect("write marker");
+
+        clear_operation_history(state_dir);
+        assert!(!Path::new(&format!("{hist_dir}/20261101-010000-001.log")).exists());
+        assert!(Path::new(&format!("{hist_dir}/subdir")).is_dir());
+        assert_eq!(load_history_seen_marker(state_dir), "");
+    }
+
+    #[test]
+    fn prune_accepts_all_timestamp_formats_and_removes_legacy_json() {
+        let dir = TempDir::new("prune-formats");
+        let state_dir = dir.str_path();
+        let hist_dir = history_dir_path(state_dir);
+        fs::create_dir_all(&hist_dir).expect("mkdir history");
+
+        // Missing state dir is a no-op, not an error.
+        let missing = dir.path.join("missing-state").to_string_lossy().to_string();
+        assert!(prune_operation_history(&missing, Some(1), None, Local::now()).is_empty());
+
+        let now = Local::now();
+        let old = now - Duration::days(40);
+        let future = now + Duration::days(1);
+
+        let rfc_id = format!("{}-001", old.format("%Y%m%d-%H%M%S"));
+        let fractional_id = format!("{}-002", old.format("%Y%m%d-%H%M%S"));
+        let plain_id = format!("{}-003", old.format("%Y%m%d-%H%M%S"));
+        let column_id = format!("{}-004", old.format("%Y%m%d-%H%M%S"));
+        let prefix_id = format!("{}-005", old.format("%Y%m%d-%H%M%S"));
+        let legacy_id = format!("{}-006", old.format("%Y%m%d-%H%M%S"));
+        let future_id = format!("{}-007", future.format("%Y%m%d-%H%M%S"));
+
+        let jsonl_entries = [
+            json!({"id": rfc_id, "startedAt": old.to_rfc3339(), "status": "success"}),
+            json!({"id": fractional_id,
+                   "startedAt": old.format("%Y-%m-%dT%H:%M:%S%.3f").to_string(),
+                   "status": "success"}),
+            json!({"id": plain_id,
+                   "startedAt": old.format("%Y-%m-%dT%H:%M:%S").to_string(),
+                   "status": "failed"}),
+            json!({"id": column_id,
+                   "timestamp": old.format("%Y-%m-%d %H:%M:%S").to_string(),
+                   "status": "success"}),
+            // Blank `startedAt` forces the timestamp-in-id fallback.
+            json!({"id": prefix_id, "startedAt": "  ", "status": "success"}),
+        ];
+        let mut jsonl = String::new();
+        for value in &jsonl_entries {
+            let line = to_json_compact(value).expect("compact entry");
+            jsonl.push_str(&format!("  {line}  \r\n"));
+        }
+        fs::write(format!("{hist_dir}/2026-11.jsonl"), jsonl).expect("write jsonl");
+        // A legacy entry without an explicit timestamp is pruned by its id.
+        fs::write(
+            format!("{hist_dir}/{legacy_id}.json"),
+            format!("{{\"id\":\"{legacy_id}\",\"description\":\"legacy\",\"status\":\"success\"}}"),
+        )
+        .expect("write legacy entry");
+        fs::write(
+            format!("{hist_dir}/{future_id}.json"),
+            format!("{{\"id\":\"{future_id}\",\"status\":\"success\"}}"),
+        )
+        .expect("write future entry");
+        // Directories with history-like names are not entries.
+        fs::create_dir_all(format!("{hist_dir}/ignored.json")).expect("mkdir ignored");
+
+        let kept = prune_operation_history(state_dir, None, Some(30), now);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0]["id"], future_id);
+        assert!(!Path::new(&format!("{hist_dir}/2026-11.jsonl")).exists());
+        assert!(!Path::new(&format!("{hist_dir}/{legacy_id}.json")).exists());
+        assert!(Path::new(&format!("{hist_dir}/{future_id}.json")).exists());
+        assert!(Path::new(&format!("{hist_dir}/ignored.json")).is_dir());
+        assert_eq!(load_operation_history(state_dir).len(), 1);
+    }
+
+    #[test]
+    fn record_uses_supplied_start_time_and_rejects_empty_descriptions() {
+        let dir = TempDir::new("record-start");
+        let state_dir = dir.str_path();
+        assert!(record_operation_history(&RecordOperationParams {
+            state_dir,
+            max_entries: 5,
+            description: "",
+            env_name: "box",
+            status: "success",
+            exit_code: 0,
+            started_at_iso: "",
+            log_bytes: b"",
+            reason: "",
+            secret_values: &[],
+        })
+        .is_none());
+
+        let started = (Local::now() - Duration::seconds(3)).to_rfc3339();
+        let entries = record_operation_history(&RecordOperationParams {
+            state_dir,
+            max_entries: 5,
+            description: "Start box",
+            env_name: "box",
+            status: "success",
+            exit_code: 0,
+            started_at_iso: &started,
+            log_bytes: b"done\n",
+            reason: "",
+            secret_values: &[],
+        })
+        .expect("record");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["startedAt"], started);
+        assert!(entries[0]["durationMs"].as_i64().is_some_and(|ms| ms >= 0));
     }
 }

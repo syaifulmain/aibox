@@ -4,6 +4,7 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -63,11 +64,14 @@ pub enum CompressionCodec {
 impl CompressionCodec {
     /// Detects whether `zstd` is available in `PATH`; falls back to `Gzip`.
     pub fn detect() -> Self {
-        if has_executable("zstd") {
-            Self::Zstd
-        } else {
-            Self::Gzip
-        }
+        static DETECTED_CODEC: OnceLock<CompressionCodec> = OnceLock::new();
+        *DETECTED_CODEC.get_or_init(|| {
+            if has_executable("zstd") {
+                Self::Zstd
+            } else {
+                Self::Gzip
+            }
+        })
     }
 
     pub fn extension(self) -> &'static str {
@@ -139,6 +143,59 @@ pub struct BackupManifest {
 /// Returns the manifest sidecar path for `backup_file` (`<backup_file>.manifest.json`).
 pub fn manifest_path_for(backup_file: &str) -> PathBuf {
     PathBuf::from(format!("{backup_file}.manifest.json"))
+}
+
+/// Free export destinations inside one backups directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchiveExportPaths {
+    pub backup_file: String,
+    /// Set only when the export includes the workspace archive.
+    pub workspace_archive_file: Option<String>,
+}
+
+/// True when neither `archive` nor its manifest sidecar occupies the name.
+fn is_archive_destination_free(archive: &Path) -> bool {
+    !archive.exists() && !manifest_path_for(&archive.to_string_lossy()).exists()
+}
+
+/// Upper bound on suffix probing, so a directory that keeps answering `exists`
+/// cannot spin this helper forever. The last candidate is returned as-is.
+const MAX_ARCHIVE_NAME_SUFFIX: u64 = 1000;
+
+/// Picks free destinations for a `<stem>.<extension>` export inside `dir`.
+///
+/// Two exports of the same environment inside one second share a stem, so the
+/// helper walks `-2`, `-3`, ... until no archive or manifest of that name is
+/// left behind. The first export keeps the plain stem, which preserves the
+/// historical file name, and the workspace archive carries the same suffix as
+/// its primary archive so the pair stays recognizable.
+pub fn prepare_unique_archive_paths(
+    dir: &Path,
+    stem: &str,
+    extension: &str,
+    include_workspace: bool,
+) -> ArchiveExportPaths {
+    let mut suffix = 1u64;
+    loop {
+        let tag = if suffix == 1 {
+            String::new()
+        } else {
+            format!("-{suffix}")
+        };
+        let backup = dir.join(format!("{stem}{tag}.{extension}"));
+        let workspace =
+            include_workspace.then(|| dir.join(format!("{stem}{tag}-workspace.{extension}")));
+        if (is_archive_destination_free(&backup)
+            && workspace.as_deref().is_none_or(is_archive_destination_free))
+            || suffix >= MAX_ARCHIVE_NAME_SUFFIX
+        {
+            return ArchiveExportPaths {
+                backup_file: backup.to_string_lossy().into_owned(),
+                workspace_archive_file: workspace.map(|path| path.to_string_lossy().into_owned()),
+            };
+        }
+        suffix = suffix.saturating_add(1);
+    }
 }
 
 /// Builds and writes `<backup_file>.manifest.json` with SHA-256 digests and sizes.
@@ -290,7 +347,7 @@ pub fn scheduled_backups_to_prune(
     env_name: &str,
     keep_count: usize,
 ) -> Vec<(String, String)> {
-    let keep = keep_count.clamp(1, 50);
+    let keep = keep_count.min(50);
     let mut matching: Vec<&ArchiveScanEntry> = existing_archives
         .iter()
         .filter(|a| a.env_name == env_name)
@@ -320,6 +377,30 @@ pub fn decide_scheduled_backup(
     workspace_path: &str,
     now_epoch: i64,
 ) -> Option<ScheduledBackupPlan> {
+    scheduled_backup_plan(
+        env_name,
+        is_template,
+        auto_snapshot_enabled,
+        policy,
+        backups_dir,
+        workspace_path,
+        now_epoch,
+        &now_compact_stamp(),
+    )
+}
+
+/// Inner planner for scheduled backups, taking an explicit stamp for testability.
+#[allow(clippy::too_many_arguments)]
+fn scheduled_backup_plan(
+    env_name: &str,
+    is_template: bool,
+    auto_snapshot_enabled: bool,
+    policy: &ScheduledBackupPolicy,
+    backups_dir: &str,
+    workspace_path: &str,
+    now_epoch: i64,
+    stamp: &str,
+) -> Option<ScheduledBackupPlan> {
     if !policy.enabled || !auto_snapshot_enabled || is_template || env_name.trim().is_empty() {
         return None;
     }
@@ -335,16 +416,17 @@ pub fn decide_scheduled_backup(
 
     let compression = CompressionCodec::detect();
     let ext = compression.extension();
-    let stamp = now_compact_stamp();
-    let backup_file = format!("{backups_dir}/{clean_name}-{stamp}.{ext}");
-    let ws_archive_file = if policy.include_workspace
+    let include_workspace = policy.include_workspace
         && !workspace_path.trim().is_empty()
-        && Path::new(workspace_path).exists()
-    {
-        format!("{backups_dir}/{clean_name}-{stamp}-workspace.{ext}")
-    } else {
-        String::new()
-    };
+        && Path::new(workspace_path).exists();
+    let paths = prepare_unique_archive_paths(
+        Path::new(backups_dir),
+        &format!("{clean_name}-{stamp}"),
+        ext,
+        include_workspace,
+    );
+    let backup_file = paths.backup_file;
+    let ws_archive_file = paths.workspace_archive_file.unwrap_or_default();
 
     let mut script = build_export_steps_with_options(
         &clean_name,
@@ -357,7 +439,7 @@ pub fn decide_scheduled_backup(
     script.push_str("\necho '@@STAGE:100:Scheduled backup export complete.'\n");
 
     // Reserve one slot for the new backup being created.
-    let keep_existing = policy.keep_count.saturating_sub(1).max(1);
+    let keep_existing = policy.keep_count.saturating_sub(1);
     let prune_archives = scheduled_backups_to_prune(&entries, &clean_name, keep_existing);
 
     Some(ScheduledBackupPlan {
@@ -543,5 +625,406 @@ impl Sha256 {
         self.state[5] = self.state[5].wrapping_add(f);
         self.state[6] = self.state[6].wrapping_add(g);
         self.state[7] = self.state[7].wrapping_add(h);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("aibox_export_{name}_{nanos}"));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("mkdir");
+        dir
+    }
+
+    #[test]
+    fn compression_codec_variants_cover_extensions_flags_and_paths() {
+        assert_eq!(CompressionCodec::Gzip.extension(), "tar.gz");
+        assert_eq!(CompressionCodec::Zstd.extension(), "tar.zst");
+        assert_eq!(CompressionCodec::Gzip.incus_flag(), "gzip");
+        assert_eq!(CompressionCodec::Zstd.incus_flag(), "zstd");
+        assert_eq!(CompressionCodec::Gzip.as_str(), "gzip");
+        assert_eq!(CompressionCodec::Zstd.as_str(), "zstd");
+        assert_eq!(
+            CompressionCodec::from_path("/backups/env.tar.zst"),
+            CompressionCodec::Zstd
+        );
+        assert_eq!(
+            CompressionCodec::from_path("/backups/env.zst"),
+            CompressionCodec::Zstd
+        );
+        assert_eq!(
+            CompressionCodec::from_path("/backups/env.tar.gz"),
+            CompressionCodec::Gzip
+        );
+        assert_eq!(
+            CompressionCodec::from_path("/backups/env.tar"),
+            CompressionCodec::Gzip
+        );
+    }
+
+    /// Runs only as a child process from the test below, where `PATH` has no `zstd`.
+    #[test]
+    fn compression_detect_falls_back_to_gzip_without_zstd() {
+        if std::env::var_os("AIBOX_TEST_NO_ZSTD").is_none() {
+            return;
+        }
+        assert_eq!(CompressionCodec::detect(), CompressionCodec::Gzip);
+    }
+
+    #[test]
+    fn gzip_fallback_is_detected_in_a_fresh_process() {
+        let dir = temp_dir("no-zstd");
+        let empty_bin = dir.join("empty-bin");
+        fs::create_dir_all(&empty_bin).expect("empty bin");
+        let output = Command::new(std::env::current_exe().expect("test binary"))
+            .arg("--exact")
+            .arg("backup::export::tests::compression_detect_falls_back_to_gzip_without_zstd")
+            .env("AIBOX_TEST_NO_ZSTD", "1")
+            .env("PATH", &empty_bin)
+            .output()
+            .expect("spawn helper");
+        assert!(
+            output.status.success(),
+            "helper failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_manifest_covers_optional_workspace_and_error_paths() {
+        let dir = temp_dir("manifest-errors");
+        let backup = dir.join("env.tar.gz");
+        fs::write(&backup, b"archive bytes").expect("backup");
+        let workspace = dir.join("env-workspace.tar.gz");
+        fs::write(&workspace, b"workspace bytes").expect("workspace");
+        let backup_text = backup.to_string_lossy().into_owned();
+
+        let plain = write_backup_manifest(
+            "env",
+            &backup_text,
+            None,
+            CompressionCodec::Gzip,
+            1_700_000_000,
+        )
+        .expect("manifest without workspace");
+        let parsed: BackupManifest =
+            serde_json::from_slice(&fs::read(&plain).expect("read manifest"))
+                .expect("parse manifest");
+        assert!(parsed.workspace_archive_file.is_none());
+        assert!(parsed.workspace_archive_sha256.is_none());
+        assert!(parsed.workspace_archive_size_bytes.is_none());
+
+        let missing = dir.join("missing.tar.gz").to_string_lossy().into_owned();
+        let err = write_backup_manifest(
+            "env",
+            &backup_text,
+            Some(&missing),
+            CompressionCodec::Gzip,
+            1_700_000_000,
+        )
+        .expect_err("missing workspace archive");
+        assert!(matches!(err, BackupError::NotFound(_)));
+
+        let blocked = dir.join("blocked");
+        fs::write(&blocked, b"file").expect("blocked parent");
+        let blocked_ws = blocked.join("ws.tar.gz").to_string_lossy().into_owned();
+        let err = write_backup_manifest(
+            "env",
+            &backup_text,
+            Some(&blocked_ws),
+            CompressionCodec::Gzip,
+            1_700_000_000,
+        )
+        .expect_err("workspace metadata error");
+        assert!(matches!(err, BackupError::Io { .. }));
+
+        let blocked_backup = blocked.join("env.tar.gz").to_string_lossy().into_owned();
+        let err = write_backup_manifest(
+            "env",
+            &blocked_backup,
+            None,
+            CompressionCodec::Gzip,
+            1_700_000_000,
+        )
+        .expect_err("backup metadata error");
+        assert!(matches!(err, BackupError::Io { .. }));
+
+        let manifest_dir = dir.join("env2.tar.gz.manifest.json");
+        fs::create_dir_all(&manifest_dir).expect("manifest directory");
+        let backup2 = dir.join("env2.tar.gz");
+        fs::write(&backup2, b"data").expect("backup2");
+        let err = write_backup_manifest(
+            "env",
+            &backup2.to_string_lossy(),
+            None,
+            CompressionCodec::Gzip,
+            1_700_000_000,
+        )
+        .expect_err("manifest write error");
+        assert!(matches!(err, BackupError::Io { .. }));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scheduled_policy_and_decision_cover_retention_and_missing_workspace() {
+        let defaults = ScheduledBackupPolicy::default();
+        assert_eq!(defaults.interval_secs, DEFAULT_SCHEDULED_INTERVAL_SECS);
+        assert_eq!(defaults.keep_count, DEFAULT_SCHEDULED_KEEP);
+        assert!(defaults.include_workspace);
+        assert!(!defaults.enabled);
+        let policy = ScheduledBackupPolicy {
+            enabled: true,
+            ..defaults
+        };
+
+        let dir = temp_dir("scheduled");
+        let backups_dir = dir.join("backups");
+        fs::create_dir_all(&backups_dir).expect("backups");
+        let missing_workspace = dir.join("missing-workspace").to_string_lossy().into_owned();
+        let backups_text = backups_dir.to_string_lossy().into_owned();
+        let now = 1_700_000_000;
+
+        let plan = decide_scheduled_backup(
+            "env",
+            false,
+            true,
+            &policy,
+            &backups_text,
+            &missing_workspace,
+            now,
+        )
+        .expect("scheduled plan");
+        assert!(plan.workspace_archive_file.is_empty());
+        assert_eq!(plan.env_name, "env");
+        assert!(plan.script.contains("Scheduled backup export complete."));
+
+        let archive = backups_dir.join("env-20260101-000000.tar.gz");
+        fs::write(&archive, b"archive").expect("archive");
+        let modified = SystemTime::UNIX_EPOCH
+            .checked_add(Duration::from_secs(now as u64 - 60))
+            .expect("mtime");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&archive)
+            .expect("open archive")
+            .set_modified(modified)
+            .expect("set mtime");
+        assert!(
+            decide_scheduled_backup(
+                "env",
+                false,
+                true,
+                &policy,
+                &backups_text,
+                &missing_workspace,
+                now,
+            )
+            .is_none(),
+            "a recent backup must suppress a new one"
+        );
+
+        let values = vec![serde_json::json!({
+            "fileName": "env-20260101-000000.tar.gz",
+            "filePath": archive.to_string_lossy(),
+            "envName": "env",
+            "sizeBytes": 7,
+            "sizeDisplay": "7 B",
+            "createdAt": "2026-01-01 00:00",
+            "mtimeSecs": now - 60,
+            "hasWorkspaceArchive": false,
+            "workspaceArchivePath": "",
+            "workspaceArchiveSizeDisplay": ""
+        })];
+        assert_eq!(entries_from_values(&values).len(), 1);
+        assert!(entries_from_values(&[serde_json::json!({"fileName": 9})]).is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sha256_helpers_cover_missing_files_read_errors_and_chunk_boundaries() {
+        let err = sha256_file(Path::new("/nonexistent/aibox-export.tar.gz"))
+            .expect_err("missing archive");
+        assert!(matches!(err, BackupError::NotFound(_)));
+
+        let dir = temp_dir("sha256");
+        let err = sha256_file(&dir).expect_err("directory is not readable as a file");
+        assert!(matches!(err, BackupError::Io { .. }));
+
+        assert_eq!(
+            sha256_bytes(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_bytes(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        for len in [1usize, 55, 56, 57, 63, 64, 65, 200] {
+            assert_eq!(sha256_bytes(&vec![0x5a; len]).len(), 64);
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unique_archive_paths_keep_the_first_name_and_suffix_collisions() {
+        let dir = temp_dir("unique_paths");
+        let stem = "dev-20261201-011214";
+
+        let first = prepare_unique_archive_paths(&dir, stem, "tar.gz", true);
+        assert_eq!(
+            first.backup_file,
+            dir.join(format!("{stem}.tar.gz")).to_string_lossy()
+        );
+        assert_eq!(
+            first.workspace_archive_file.as_deref(),
+            Some(
+                dir.join(format!("{stem}-workspace.tar.gz"))
+                    .to_string_lossy()
+                    .as_ref()
+            )
+        );
+
+        fs::write(&first.backup_file, b"first").expect("first archive");
+        let second = prepare_unique_archive_paths(&dir, stem, "tar.gz", true);
+        assert_eq!(
+            second.backup_file,
+            dir.join(format!("{stem}-2.tar.gz")).to_string_lossy()
+        );
+        assert_eq!(
+            second.workspace_archive_file.as_deref(),
+            Some(
+                dir.join(format!("{stem}-2-workspace.tar.gz"))
+                    .to_string_lossy()
+                    .as_ref()
+            )
+        );
+
+        fs::write(&second.backup_file, b"second").expect("second archive");
+        let third = prepare_unique_archive_paths(&dir, stem, "tar.gz", true);
+        assert_eq!(
+            third.backup_file,
+            dir.join(format!("{stem}-3.tar.gz")).to_string_lossy()
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unique_archive_paths_skip_taken_workspace_and_manifest_names() {
+        let dir = temp_dir("unique_paths_sidecars");
+        let stem = "lab-20261201-011214";
+        let extension = "tar.zst";
+
+        // A workspace pair left behind by an earlier export keeps the stem busy
+        // even though the primary archive is gone.
+        fs::write(dir.join(format!("{stem}-workspace.{extension}")), b"ws")
+            .expect("workspace archive");
+        let after_workspace = prepare_unique_archive_paths(&dir, stem, extension, true);
+        assert_eq!(
+            after_workspace.backup_file,
+            dir.join(format!("{stem}-2.{extension}")).to_string_lossy()
+        );
+
+        // A lone manifest sidecar also blocks the name.
+        let blocked = dir.join(format!("{stem}-2.{extension}"));
+        fs::write(manifest_path_for(&blocked.to_string_lossy()), b"{}").expect("manifest");
+        let after_manifest = prepare_unique_archive_paths(&dir, stem, extension, true);
+        assert_eq!(
+            after_manifest.backup_file,
+            dir.join(format!("{stem}-3.{extension}")).to_string_lossy()
+        );
+
+        let without_workspace =
+            prepare_unique_archive_paths(&dir, "tpl-20261201-011214", extension, false);
+        assert_eq!(without_workspace.workspace_archive_file, None);
+        assert_eq!(
+            without_workspace.backup_file,
+            dir.join(format!("tpl-20261201-011214.{extension}"))
+                .to_string_lossy()
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scheduled_backup_plan_uses_unique_archive_names() {
+        let dir = temp_dir("scheduled-unique");
+        let backups = dir.join("backups");
+        fs::create_dir_all(&backups).expect("mkdir backups");
+        let workspace = dir.join("ws");
+        fs::create_dir_all(&workspace).expect("mkdir workspace");
+        let stamp = "20261201-011214";
+        let ext = CompressionCodec::detect().extension();
+        let primary = backups.join(format!("dev-20261201-011214.{ext}"));
+        let companion = backups.join(format!("dev-20261201-011214-workspace.{ext}"));
+        fs::write(&primary, b"archive").expect("write primary");
+        fs::write(&companion, b"workspace").expect("write companion");
+        fs::write(
+            backups.join(format!("dev-20261201-011214.{ext}.manifest.json")),
+            b"{}",
+        )
+        .expect("write manifest");
+
+        let policy = ScheduledBackupPolicy {
+            enabled: true,
+            interval_secs: 3600,
+            include_workspace: true,
+            keep_count: 3,
+        };
+        let plan = scheduled_backup_plan(
+            "dev",
+            false,
+            true,
+            &policy,
+            &backups.to_string_lossy(),
+            &workspace.to_string_lossy(),
+            10_000_000_000,
+            stamp,
+        )
+        .expect("plan");
+        assert_eq!(
+            Path::new(&plan.backup_file),
+            backups.join(format!("dev-20261201-011214-2.{ext}"))
+        );
+        assert_eq!(
+            Path::new(&plan.workspace_archive_file),
+            backups.join(format!("dev-20261201-011214-2-workspace.{ext}"))
+        );
+        assert!(plan.script.contains("dev-20261201-011214-2."));
+        assert!(plan.script.contains("dev-20261201-011214-2-workspace."));
+
+        let no_workspace_policy = ScheduledBackupPolicy {
+            include_workspace: false,
+            ..policy
+        };
+        let plan2 = scheduled_backup_plan(
+            "dev",
+            false,
+            true,
+            &no_workspace_policy,
+            &backups.to_string_lossy(),
+            &workspace.to_string_lossy(),
+            10_000_000_000,
+            stamp,
+        )
+        .expect("plan2");
+        assert!(plan2.workspace_archive_file.is_empty());
+        assert_eq!(
+            Path::new(&plan2.backup_file),
+            backups.join(format!("dev-20261201-011214-2.{ext}"))
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

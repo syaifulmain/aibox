@@ -1,6 +1,7 @@
 pub mod backup;
 pub mod cli;
 pub mod config;
+pub mod display;
 pub mod engine;
 pub mod health;
 pub mod history;
@@ -10,6 +11,7 @@ pub mod network;
 pub mod process;
 pub mod provision;
 pub mod secrets;
+pub mod services;
 pub mod session;
 pub mod snapshot;
 pub mod task;

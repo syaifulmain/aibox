@@ -1,0 +1,85 @@
+name: Mutation testing
+
+# Weekly and manual only: a full mutation run rebuilds and retests the core for
+# every mutant, so it is far too slow for a pull request. The scope is pinned by
+# `rust/.cargo/mutants.toml`; this workflow just shards it across jobs.
+on:
+  schedule:
+    # Weekly, Sundays 03:00 UTC.
+    - cron: "0 3 * * 0"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  mutants:
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+    # 1586 mutants / 8 shards is bounded well below the limit on the slowest
+    # runner; a hung test is still stopped earlier by `--timeout 120`.
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    env:
+      QT_QPA_PLATFORM: offscreen
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Install Arch build and test dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            base-devel \
+            clang \
+            git \
+            llvm \
+            lld \
+            qt6-base \
+            qt6-declarative \
+            rsync \
+            rust
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache cargo tools
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin
+            ~/.cargo/registry
+          key: ${{ runner.os }}-cargo-mutants-v1
+
+      - name: Cache rust target directory
+        uses: actions/cache@v4
+        with:
+          path: rust/target
+          key: ${{ runner.os }}-mutants-${{ matrix.shard }}-${{ hashFiles('rust/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-mutants-${{ matrix.shard }}-
+
+      - name: Install cargo-mutants
+        run: |
+          cargo install cargo-mutants --version 27.1.0 --locked
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Run mutation shard
+        working-directory: rust
+        run: |
+          cargo mutants -p aibox-core --in-place --timeout 120 \
+            --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+
+      - name: Upload mutation report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mutants-${{ matrix.shard }}
+          path: rust/mutants.out/
+          if-no-files-found: ignore
+          retention-days: 30

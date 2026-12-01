@@ -490,9 +490,12 @@ fn apply_object(
     if let Some(v) = obj.get("watchdogDiskCritical") {
         if v.is_number() {
             let crit = json_val_to_int(v).unwrap_or(97);
-            cfg.watchdog_disk_critical = crit.clamp(cfg.watchdog_disk_warn + 1, 99);
+            cfg.watchdog_disk_critical = crit;
         }
     }
+    cfg.watchdog_disk_critical = cfg
+        .watchdog_disk_critical
+        .clamp(cfg.watchdog_disk_warn + 1, 99);
     if let Some(v) = obj.get("watchdogAutoStop") {
         cfg.watchdog_auto_stop = v.as_bool().unwrap_or(false);
     }
@@ -545,6 +548,7 @@ fn apply_object(
         "presets",
         "diskOptions",
         "ramOptions",
+        "swapOptions",
         "cpuOptions",
         "defaultPresetId",
         "defaultOsId",
@@ -832,6 +836,51 @@ mod tests {
     }
 
     #[test]
+    fn failed_save_leaves_the_previous_config_byte_identical() {
+        let root = env::temp_dir().join(format!("aibox-cfg-atomic-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let system_dir = root.join("aibox");
+        fs::create_dir_all(&system_dir).unwrap();
+        let cfg_path = system_dir.join("config.json");
+        let cfg_path_str = cfg_path.to_string_lossy().into_owned();
+
+        let mut cfg = Config::new_defaults("/tmp/ws", "/tmp/os");
+        cfg.first_run_completed = true;
+        save(&cfg_path_str, &cfg).unwrap();
+        let original = fs::read(&cfg_path).unwrap();
+
+        // Replace the parent directory with a regular file so the atomic write
+        // fails before it can open a temp file. chmod is useless because CI
+        // runs the suite as root.
+        let preserved = root.join("aibox-saved");
+        fs::rename(&system_dir, &preserved).unwrap();
+        fs::write(&system_dir, b"not a directory").unwrap();
+
+        let mut changed = cfg.clone();
+        changed.stale_days = 90;
+        let err = save(&cfg_path_str, &changed).unwrap_err();
+        assert!(matches!(err, ConfigError::Io(_)));
+        assert!(!err.to_string().is_empty());
+
+        // The previous config is untouched and no temp file was left behind.
+        assert_eq!(fs::read(preserved.join("config.json")).unwrap(), original);
+        let stray_temp_files = fs::read_dir(&preserved)
+            .unwrap()
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".config.json.tmp")
+            })
+            .count();
+        assert_eq!(stray_temp_files, 0);
+        assert_eq!(fs::read(&system_dir).unwrap(), b"not a directory");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn save_skips_disk_write_when_content_is_unchanged() {
         let tmp = env::temp_dir().join(format!("aibox-cfg-noop-save-{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
@@ -855,6 +904,158 @@ mod tests {
         save(&cfg_path_str, &cfg).unwrap();
         let mtime_third = fs::metadata(&cfg_path).unwrap().modified().unwrap();
         assert!(mtime_third > mtime_second);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn swap_options_update_persists_without_extra_overwrite() {
+        let tmp = env::temp_dir().join(format!("aibox-cfg-swap-persist-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let cfg_path = tmp.join("config.json");
+        let cfg_path_str = cfg_path.to_string_lossy().into_owned();
+
+        let initial = r#"{
+            "version": 1,
+            "schemaVersion": 2,
+            "swapOptions": ["Off", "Host", "2GiB", "4GiB"]
+        }"#;
+        let mut cfg = load_from_str_checked(initial, "/tmp/ws", "/tmp/os").expect("load");
+        assert!(!cfg.extra.contains_key("swapOptions"));
+        cfg.swap_options = vec!["Off".into(), "Host".into(), "8GiB".into()];
+        save(&cfg_path_str, &cfg).unwrap();
+
+        let reloaded = load_checked(&cfg_path_str, "/tmp/ws", "/tmp/os").expect("reload");
+        assert_eq!(
+            reloaded.swap_options,
+            vec!["Off".to_string(), "Host".to_string(), "8GiB".to_string()]
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn normalize_defaults_repairs_empty_and_invalid_catalogs() {
+        let mut cfg = Config::new_defaults("/tmp/ws", "/tmp/os");
+        cfg.presets.clear();
+        cfg.os_catalog.clear();
+        cfg.disk_options.clear();
+        cfg.ram_options.clear();
+        cfg.swap_options.clear();
+        cfg.default_preset_id = "gone".to_string();
+        cfg.default_os_id = "gone".to_string();
+        cfg.default_disk = "gone".to_string();
+        cfg.default_ram = "gone".to_string();
+        cfg.default_cpu = 999;
+
+        cfg.normalize_defaults();
+        assert_eq!(cfg.default_preset_id, "standard");
+        assert_eq!(cfg.default_os_id, "ubuntu-24.04");
+        assert_eq!(cfg.default_disk, "35GiB");
+        assert_eq!(cfg.default_ram, "6GiB");
+        assert!(cfg
+            .swap_options
+            .iter()
+            .any(|v| v.eq_ignore_ascii_case("Off")));
+        assert!(cfg
+            .swap_options
+            .iter()
+            .any(|v| v.eq_ignore_ascii_case("Host")));
+
+        // A partially populated swap option list keeps the valid entries and
+        // reinserts only the required ones.
+        cfg.swap_options = vec![
+            "2GiB".to_string(),
+            "4GiB".to_string(),
+            "8GiB".to_string(),
+            "16GiB".to_string(),
+        ];
+        cfg.normalize_defaults();
+        assert!(cfg.swap_options.iter().any(|v| v == "2GiB"));
+        assert!(cfg.swap_options.iter().any(|v| v == "Off"));
+    }
+
+    #[test]
+    fn tolerant_json_numbers_strings_and_clamps_are_applied() {
+        let raw = r#"{
+            "schemaVersion": 1,
+            "version": 1,
+            "defaultCpu": 3.9,
+            "cpuOptions": [2, "8", null, true],
+            "osCatalog": [42, {"id":"MINI","alias":"","name":"","badge":"","description":""}],
+            "presets": [7, {"id":"custom","title":"Custom"}],
+            "diskOptions": ["garbage"],
+            "ramOptions": ["2GiB", "4GiB"],
+            "swapOptions": ["Off", "bad", "Host"],
+            "defaultPresetId": "   ",
+            "defaultOsId": "",
+            "defaultDisk": "  ",
+            "defaultRam": "",
+            "autoSnapshotKeep": -4,
+            "watchdogDiskWarn": 10,
+            "watchdogDiskCritical": 5,
+            "idleStopMinutes": -9,
+            "staleDays": 99999,
+            "themeModeOverride": "DARK",
+            "diffExcludes": ["node_modules", "", "node_modules", 5]
+        }"#;
+        let cfg = load_from_str_checked(raw, "/tmp/ws", "/tmp/os").expect("tolerant config");
+        // 3.9 parses as 3, then normalize_defaults falls back to the first
+        // configured option because 3 is not in the edited CPU option list.
+        assert_eq!(cfg.default_cpu, 2);
+        assert_eq!(cfg.cpu_options, vec![2, 8]);
+        assert_eq!(cfg.os_catalog.len(), 1);
+        assert_eq!(cfg.os_catalog[0].id, "mini");
+        assert_eq!(cfg.os_catalog[0].alias, "mini");
+        assert_eq!(cfg.os_catalog[0].badge, "Custom");
+        assert_eq!(cfg.presets.len(), 1);
+        assert_eq!(cfg.presets[0].flags, "-p default");
+        assert_eq!(cfg.presets[0].id, "custom");
+        assert_eq!(cfg.default_disk, "35GiB");
+        assert_eq!(cfg.default_ram, "2GiB");
+        assert_eq!(cfg.auto_snapshot_keep, 1);
+        assert_eq!(cfg.watchdog_disk_warn, 50);
+        assert_eq!(cfg.watchdog_disk_critical, 51);
+        assert_eq!(cfg.idle_stop_minutes, 0);
+        assert_eq!(cfg.stale_days, 3650);
+        assert_eq!(cfg.theme_mode_override, "dark");
+        assert_eq!(cfg.diff_excludes, vec!["node_modules"]);
+
+        for ignored in [
+            r#"{"themeModeOverride":"bogus"}"#,
+            r#"{"defaultCpu":"four"}"#,
+            r#"{"defaultCpu":true}"#,
+        ] {
+            let cfg = load_from_str_checked(ignored, "/tmp/ws", "/tmp/os").expect("ignored value");
+            assert_eq!(cfg.default_cpu, 4);
+        }
+        for invalid in [r#"{"watchdogDiskWarn":true}"#, r#"{"staleDays":false}"#] {
+            let cfg = load_from_str_checked(invalid, "/tmp/ws", "/tmp/os").expect("non number");
+            assert_eq!(cfg.stale_days, 30);
+        }
+    }
+
+    #[test]
+    fn config_fallbacks_and_string_normalization_cover_error_paths() {
+        let fallback = load_from_str("not json", "/tmp/ws", "/tmp/os");
+        assert_eq!(fallback, Config::new_defaults("/tmp/ws", "/tmp/os"));
+
+        let tmp = env::temp_dir().join(format!("aibox-cfg-errors-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let cfg_path = tmp.join("config.json");
+        let cfg_path_str = cfg_path.to_string_lossy().into_owned();
+
+        assert!(save_json_str(&cfg_path_str, "{broken").is_err());
+        assert!(normalize_json_str("{broken").is_err());
+        let compact = normalize_json_str(
+            &serde_json::to_string(&Config::new_defaults("/tmp/ws", "/tmp/os"))
+                .expect("serialize config"),
+        )
+        .expect("normalize config");
+        assert!(!compact.contains('\n'));
+        assert!(compact.contains("workspaceBase"));
 
         let _ = fs::remove_dir_all(&tmp);
     }

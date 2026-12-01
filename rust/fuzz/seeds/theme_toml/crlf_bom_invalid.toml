@@ -1,0 +1,6 @@
+﻿# CRLF + BOM theme with malformed hex values
+accent = "#12"
+background = '#0a0b0c'
+red = "#gg0000"
+blue = "#00ff00" # trailing comment
+green = "#00ff0"

@@ -14,21 +14,100 @@ jobs:
       image: archlinux:latest
     env:
       QT_QPA_PLATFORM: offscreen
+      CARGO_TERM_COLOR: always
+      # Container /dev/shm is commonly mounted noexec; tests exec fake stubs.
+      TMPDIR: /tmp
+      # Arch's rust package ships without rustup's llvm-tools-preview; point
+      # cargo-llvm-cov at the llvm package binaries instead.
+      LLVM_COV: /usr/bin/llvm-cov
+      LLVM_PROFDATA: /usr/bin/llvm-profdata
+      # Pin the toolchain so qmllint 6.12.0 keeps the per-category baseline
+      # meaningful instead of chasing rolling Arch.
+      ARCHIVE_SNAPSHOT: "2026/11/22"
     steps:
-      - name: Install Arch build and test dependencies
+      - name: Pin the Arch Linux Archive snapshot
         run: |
-          pacman -Syu --noconfirm --needed \
-            base-devel \
-            clang \
-            git \
-            lld \
-            qt6-base \
-            qt6-declarative \
-            rsync \
-            rust
+          cat > /etc/pacman.d/mirrorlist <<EOF
+          Server=https://archive.archlinux.org/repos/${ARCHIVE_SNAPSHOT}/\$repo/os/\$arch
+          EOF
+          for attempt in 1 2 3; do
+            pacman -Syyuu --noconfirm --needed \
+              base-devel \
+              clang \
+              git \
+              llvm \
+              lld \
+              qt6-base \
+              qt6-declarative \
+              rsync \
+              rust && break
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            echo "pacman attempt $attempt failed; retrying..."
+            sleep 10
+          done
 
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Cache rust target directory
+        uses: actions/cache@v4
+        with:
+          path: rust/target
+          key: ${{ runner.os }}-cargo-target-${{ hashFiles('rust/Cargo.lock') }}-${{ env.ARCHIVE_SNAPSHOT }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-target-${{ hashFiles('rust/Cargo.lock') }}-${{ env.ARCHIVE_SNAPSHOT }}-
+            ${{ runner.os }}-cargo-target-
+
+      - name: Cache cargo tools
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin
+            ~/.cargo/registry
+          key: ${{ runner.os }}-cargo-tools-v1
+
       - name: Run ./bin/test
         run: ./bin/test
+
+      - name: Install test tools
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          command -v cargo-nextest >/dev/null || cargo install cargo-nextest --locked
+          command -v cargo-llvm-cov >/dev/null || cargo install cargo-llvm-cov --locked
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Coverage (core)
+        run: |
+          cargo llvm-cov nextest \
+            --manifest-path rust/Cargo.toml \
+            -p aibox-core --release --locked \
+            --lcov --output-path lcov.info
+
+      - name: Upload coverage
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-lcov
+          path: lcov.info
+
+      - name: Coverage ratchet
+        run: ./bin/coverage --check lcov.info
+
+      # The app crate is measured separately: QML is not instrumented, so only
+      # the Rust Backend surface is gated, against its own baseline file.
+      - name: Coverage (app)
+        run: |
+          cargo llvm-cov nextest \
+            --manifest-path rust/Cargo.toml \
+            -p aibox-app --release --locked \
+            --lcov --output-path lcov-app.info
+
+      - name: Upload app coverage
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-app-lcov
+          path: lcov-app.info
+
+      - name: Coverage ratchet (app)
+        run: ./bin/coverage -p aibox-app --check lcov-app.info

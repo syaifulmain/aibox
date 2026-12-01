@@ -123,7 +123,7 @@ pub fn compute_workspace_snapshot_sizes(
     if is_btrfs_filesystem(snap_dir) {
         for (idx, (name, path)) in existing.iter().enumerate() {
             let Ok(out) = Command::new("btrfs")
-                .args(["qgroup", "show", "-r", "--raw", path])
+                .args(["qgroup", "show", "-f", "--raw", path])
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
                 .output()
@@ -149,7 +149,7 @@ pub fn compute_workspace_snapshot_sizes(
             cmd.arg(path);
         }
         if let Ok(out) = cmd.stdout(Stdio::piped()).stderr(Stdio::null()).output() {
-            if out.status.success() {
+            if (out.status.success() || out.status.code() == Some(1)) && !out.stdout.is_empty() {
                 let du_sizes = parse_du_bytes_output(&String::from_utf8_lossy(&out.stdout));
                 for (k, v) in du_sizes {
                     sizes.insert(k, v);
@@ -237,6 +237,14 @@ impl SnapshotSizeCache {
         }
     }
 
+    /// Drops cached entries for environments that no longer exist.
+    pub fn prune_deleted_envs(&mut self, live_env_names: &[&str]) {
+        let live: BTreeSet<&str> = live_env_names.iter().copied().collect();
+        self.incus.retain(|name, _| live.contains(name.as_str()));
+        self.workspace
+            .retain(|name, _| live.contains(name.as_str()));
+    }
+
     /// Merges cached sizes into a typed `Environment` struct. Returns `true` if modified.
     pub fn apply_to_environment(&self, env: &mut Environment) -> bool {
         let mut changed = false;
@@ -259,7 +267,7 @@ impl SnapshotSizeCache {
         changed
     }
 
-    /// Merges cached sizes into a JSON environment list.
+    /// Merges cached sizes into a JSON environment list. Returns `true` only when a value changed.
     pub fn apply_to_envs(&self, envs: &mut [Value]) -> bool {
         apply_cached_snapshot_sizes(envs, &self.incus, &self.workspace)
     }
@@ -285,30 +293,38 @@ pub fn apply_cached_snapshot_sizes(
         let mut changed = false;
         if let Some(cached) = snapshot_sizes_cache.get(&name) {
             if !cached.is_empty() {
-                let mut merged = env
-                    .get("snapshotSizes")
+                let existing = env.get("snapshotSizes").cloned();
+                let mut merged = existing
+                    .as_ref()
                     .and_then(Value::as_object)
                     .cloned()
                     .unwrap_or_default();
                 for (k, v) in cached {
                     merged.insert(k.clone(), Value::String(v.clone()));
                 }
-                env.insert("snapshotSizes".to_string(), Value::Object(merged));
-                changed = true;
+                let merged_value = Value::Object(merged);
+                if existing != Some(merged_value.clone()) {
+                    changed = true;
+                }
+                env.insert("snapshotSizes".to_string(), merged_value);
             }
         }
         if let Some(ws_cached) = ws_snapshot_sizes_cache.get(&name) {
             if !ws_cached.is_empty() {
-                let mut merged = env
-                    .get("workspaceSnapshotSizes")
+                let existing = env.get("workspaceSnapshotSizes").cloned();
+                let mut merged = existing
+                    .as_ref()
                     .and_then(Value::as_object)
                     .cloned()
                     .unwrap_or_default();
                 for (k, v) in ws_cached {
                     merged.insert(k.clone(), Value::String(v.clone()));
                 }
-                env.insert("workspaceSnapshotSizes".to_string(), Value::Object(merged));
-                changed = true;
+                let merged_value = Value::Object(merged);
+                if existing != Some(merged_value.clone()) {
+                    changed = true;
+                }
+                env.insert("workspaceSnapshotSizes".to_string(), merged_value);
             }
         }
         if changed {
@@ -442,5 +458,252 @@ qgroupid         rfer         excl
         let sizes = obj["snapshotSizes"].as_object().expect("sizes");
         assert_eq!(sizes["old"], "1 KiB");
         assert_eq!(sizes["new"], "2 MiB");
+    }
+
+    #[test]
+    fn prune_deleted_envs_drops_removed_environments() {
+        let mut cache = SnapshotSizeCache::default();
+        let mut s1 = BTreeMap::new();
+        s1.insert("snap1".to_string(), "1 MiB".to_string());
+        cache.insert_incus("keep-env", s1.clone());
+        cache.insert_incus("dead-env", s1.clone());
+        cache.insert_workspace("keep-env", s1.clone());
+        cache.insert_workspace("dead-env", s1);
+
+        cache.prune_deleted_envs(&["keep-env"]);
+        assert!(cache.incus.contains_key("keep-env"));
+        assert!(!cache.incus.contains_key("dead-env"));
+        assert!(cache.workspace.contains_key("keep-env"));
+        assert!(!cache.workspace.contains_key("dead-env"));
+    }
+
+    #[test]
+    fn snapshot_json_ignores_empty_names_non_objects_and_bad_sizes() {
+        assert!(parse_snapshot_sizes_json(b"  \n\t ").is_empty());
+        assert!(parse_snapshot_sizes_json(b"{}").is_empty());
+        assert!(parse_snapshot_sizes_json(b"not json").is_empty());
+
+        let json = br#"[
+            null, 42, "text", [], {},
+            {"name":"","size":1234},
+            {"name":"no-size"},
+            {"name":"string-size","size":"1234"},
+            {"name":"negative","size":-5},
+            {"name":"zero","size":0},
+            {"name":"huge","size":9223372036854775807},
+            {"name":"valid","size":1048576}
+        ]"#;
+        let sizes = parse_snapshot_sizes_json(json);
+        assert_eq!(
+            sizes.len(),
+            2,
+            "only strictly positive integer sizes are kept"
+        );
+        assert!(sizes.get("huge").is_some_and(|s| s.ends_with("GiB")));
+        assert_eq!(sizes.get("valid").map(String::as_str), Some("1 MiB"));
+    }
+
+    #[test]
+    fn du_output_rejects_malformed_lines_and_keeps_last_duplicate() {
+        let du = "\
+no-tab
+\t123/path
+abc\t/path
+-7\t/path
+0\t
+1048576\t/tmp/ws/.snapshots/box/first
+2048\t/tmp/ws/.snapshots/box/first
+4096\t/tmp/ws/.snapshots/box/second\n";
+        let sizes = parse_du_bytes_output(du);
+        assert_eq!(sizes.len(), 2);
+        assert_eq!(sizes.get("first").map(String::as_str), Some("2 KiB"));
+        assert_eq!(sizes.get("second").map(String::as_str), Some("4 KiB"));
+    }
+
+    #[test]
+    fn qgroup_parsing_skips_headers_bad_rows_and_negative_values() {
+        let out = "\
+qgroupid rfer excl
+Qgroupid rfer excl
+---------------- ----
+0/1 not-a-number 10
+0/2 -1 10
+0/3 10
+       0/4 52428800 12
+";
+        assert_eq!(parse_btrfs_qgroup_bytes(out), Some(52_428_800));
+        assert_eq!(parse_btrfs_qgroup_bytes("1/2 -5 0\n"), None);
+        assert_eq!(parse_btrfs_qgroup_bytes("no-slash 100 0\n"), None);
+    }
+
+    #[test]
+    fn cache_insert_is_idempotent_and_apply_merges_typed_environments() {
+        let mut cache = SnapshotSizeCache::default();
+        assert!(!cache.insert_incus("box", BTreeMap::new()));
+        assert!(!cache.insert_workspace("box", BTreeMap::new()));
+
+        let mut incus_sizes = BTreeMap::new();
+        incus_sizes.insert("snap-a".to_string(), "1 MiB".to_string());
+        assert!(cache.insert_incus("box", incus_sizes.clone()));
+        assert!(!cache.insert_incus("box", incus_sizes));
+        assert!(cache
+            .missing_incus_snapshots("box", &["snap-a".to_string()])
+            .is_empty());
+        assert_eq!(
+            cache.missing_incus_snapshots("box", &["snap-b".to_string()]),
+            vec!["snap-b".to_string()]
+        );
+
+        let mut ws_sizes = BTreeMap::new();
+        ws_sizes.insert("ws-a".to_string(), "2 MiB".to_string());
+        assert!(cache.insert_workspace("box", ws_sizes));
+
+        let mut envs = crate::incus::list::parse(
+            br#"[{"name":"box","status":"Running","type":"container","snapshots":["old"]}]"#,
+            "",
+            &mut crate::incus::list::CounterState::default(),
+            0,
+            crate::incus::list::ParseDefaults::default(),
+            false,
+        );
+        let env = &mut envs[0];
+        assert!(cache.apply_to_environment(env));
+        assert!(!cache.apply_to_environment(env));
+        assert_eq!(
+            env.snapshot_sizes.get("snap-a").map(String::as_str),
+            Some("1 MiB")
+        );
+        assert_eq!(
+            env.workspace_snapshot_sizes.get("ws-a").map(String::as_str),
+            Some("2 MiB")
+        );
+
+        let mut unknown = crate::incus::list::parse(
+            br#"[{"name":"other","status":"Stopped","type":"container"}]"#,
+            "",
+            &mut crate::incus::list::CounterState::default(),
+            0,
+            crate::incus::list::ParseDefaults::default(),
+            false,
+        );
+        assert!(!cache.apply_to_environment(&mut unknown[0]));
+    }
+
+    #[test]
+    fn applying_json_cache_ignores_non_objects_and_empty_maps() {
+        let mut envs = vec![
+            serde_json::json!("not-an-object"),
+            serde_json::json!({"name":"box"}),
+            serde_json::json!({"snapshotSizes":{"old":"1 KiB"}}),
+        ];
+        let mut incus = BTreeMap::new();
+        let mut valid = BTreeMap::new();
+        valid.insert("new".to_string(), "2 MiB".to_string());
+        incus.insert("box".to_string(), valid);
+        incus.insert("other".to_string(), BTreeMap::new());
+        let mut ws = BTreeMap::new();
+        ws.insert("box".to_string(), BTreeMap::new());
+
+        assert!(apply_cached_snapshot_sizes(&mut envs, &incus, &ws));
+        assert_eq!(envs[0], serde_json::json!("not-an-object"));
+        assert_eq!(envs[1]["snapshotSizes"]["new"], "2 MiB");
+        assert!(envs[1].get("workspaceSnapshotSizes").is_none());
+        assert!(envs[2].get("snapshotSizes").is_some());
+
+        let empty = BTreeMap::new();
+        assert!(!apply_cached_snapshot_sizes(&mut envs, &empty, &empty));
+    }
+
+    #[test]
+    fn size_map_merge_prefers_cached_values_and_tolerates_broken_json() {
+        let mut existing = BTreeMap::new();
+        existing.insert("shared".to_string(), "old".to_string());
+        existing.insert("only-existing".to_string(), "1 KiB".to_string());
+        let mut cached = BTreeMap::new();
+        cached.insert("shared".to_string(), "new".to_string());
+        cached.insert("only-cached".to_string(), "2 KiB".to_string());
+
+        let merged = merge_snapshot_size_map(&existing, &cached);
+        assert_eq!(merged["shared"], "new");
+        assert_eq!(merged["only-existing"], "1 KiB");
+        assert_eq!(merged["only-cached"], "2 KiB");
+
+        let text = merge_snapshot_size_map_json(
+            &serde_json::to_string(&existing).expect("serialize"),
+            &serde_json::to_string(&cached).expect("serialize"),
+        );
+        let value: serde_json::Value = serde_json::from_str(&text).expect("valid merged JSON");
+        assert_eq!(value["shared"], "new");
+        assert_eq!(merge_snapshot_size_map_json("bad", "also bad"), "{}");
+    }
+
+    #[test]
+    fn workspace_size_computation_short_circuits_on_empty_inputs() {
+        assert!(compute_workspace_snapshot_sizes("", &["snap".to_string()]).is_empty());
+        assert!(compute_workspace_snapshot_sizes("/tmp", &[]).is_empty());
+        assert!(fetch_incus_snapshot_sizes("  ").is_empty());
+    }
+
+    #[test]
+    fn qgroup_parse_edge_rows_and_json_cache_apply() {
+        let qgroup = "\
+Qgroupid rfer excl
+-------- ---- ----
+0/1 1048576 512
+0/2 not-a-number 0
+0/3
+0/4 -1 0
+0/5 2097152 99
+";
+        assert_eq!(parse_btrfs_qgroup_bytes(qgroup), Some(2_097_152));
+        assert_eq!(
+            parse_btrfs_qgroup_bytes("0/1 -1 0\n0/2 nope 0\n0/3\n"),
+            None
+        );
+
+        let mut envs = vec![serde_json::json!({
+            "name": "box",
+            "snapshotSizes": "not-an-object",
+            "workspaceSnapshotSizes": { "keep": "3 KiB" }
+        })];
+        let mut incus_sizes = BTreeMap::new();
+        incus_sizes.insert("snap".to_string(), "1 MiB".to_string());
+        let mut incus = BTreeMap::new();
+        incus.insert("box".to_string(), incus_sizes);
+        let mut ws_sizes = BTreeMap::new();
+        ws_sizes.insert("ws".to_string(), "2 MiB".to_string());
+        let mut ws = BTreeMap::new();
+        ws.insert("box".to_string(), ws_sizes);
+
+        assert!(apply_cached_snapshot_sizes(&mut envs, &incus, &ws));
+        let env = envs[0].as_object().expect("env object");
+        assert_eq!(env["snapshotSizes"], serde_json::json!({"snap": "1 MiB"}));
+        assert_eq!(
+            env["workspaceSnapshotSizes"],
+            serde_json::json!({"keep": "3 KiB", "ws": "2 MiB"})
+        );
+        assert!(!apply_cached_snapshot_sizes(&mut envs, &incus, &ws));
+
+        let cache = SnapshotSizeCache {
+            incus,
+            workspace: ws,
+        };
+        let mut fresh_envs = vec![serde_json::json!({
+            "name": "box",
+            "snapshotSizes": "not-an-object",
+            "workspaceSnapshotSizes": { "keep": "3 KiB" }
+        })];
+        assert!(cache.apply_to_envs(&mut fresh_envs));
+        assert!(!cache.apply_to_envs(&mut fresh_envs));
+
+        let mut idempotent = SnapshotSizeCache::default();
+        let mut incus_entry = BTreeMap::new();
+        incus_entry.insert("snap".to_string(), "1 MiB".to_string());
+        assert!(idempotent.insert_incus("box", incus_entry.clone()));
+        assert!(!idempotent.insert_incus("box", incus_entry));
+        let mut ws_entry = BTreeMap::new();
+        ws_entry.insert("ws".to_string(), "2 MiB".to_string());
+        assert!(idempotent.insert_workspace("box", ws_entry.clone()));
+        assert!(!idempotent.insert_workspace("box", ws_entry));
     }
 }

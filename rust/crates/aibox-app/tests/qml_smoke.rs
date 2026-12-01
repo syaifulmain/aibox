@@ -1,3 +1,5 @@
+mod support;
+
 use std::ffi::CString;
 use std::fs;
 use std::os::raw::{c_char, c_int};
@@ -66,14 +68,34 @@ fn run_smoke_with_fixture(fixture_name: &str) {
     }
 }
 
-fn main() {
+fn test_qml_smoke_dark_tokyo_night_zero_warnings() {
+    run_smoke_with_fixture("tokyo-night");
+}
+
+fn test_qml_smoke_light_catppuccin_latte_zero_warnings() {
+    run_smoke_with_fixture("catppuccin-latte");
+}
+
+fn main() -> std::process::ExitCode {
+    if support::nextest_list_only("qml_smoke") {
+        return std::process::ExitCode::SUCCESS;
+    }
+
     let _ = aibox_app::ensure_cxx_qt_linked();
     unsafe { aibox_test_init_gui_app() };
-    run_smoke_with_fixture("tokyo-night");
-    run_smoke_with_fixture("catppuccin-latte");
+
+    let tests: &[(&str, fn())] = &[
+        (
+            "qml_smoke_dark_tokyo_night_zero_warnings",
+            test_qml_smoke_dark_tokyo_night_zero_warnings,
+        ),
+        (
+            "qml_smoke_light_catppuccin_latte_zero_warnings",
+            test_qml_smoke_light_catppuccin_latte_zero_warnings,
+        ),
+    ];
+
+    let code = support::run_scenarios(tests);
     unsafe { aibox_test_shutdown_gui_app() };
-    println!("running 2 tests");
-    println!("test qml_smoke_dark_tokyo_night_zero_warnings ... ok");
-    println!("test qml_smoke_light_catppuccin_latte_zero_warnings ... ok");
-    println!("test result: ok. 2 passed; 0 failed");
+    std::process::ExitCode::from(code)
 }

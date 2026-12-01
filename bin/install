@@ -9,6 +9,13 @@ if [ "${1:-}" = "--system" ]; then
     exec makepkg -fsic --noconfirm "$@"
 fi
 
+# Sandbox mode skips pacman and the release build so the install layout can be
+# exercised without touching the host, the network, or a real user home.
+IS_TEST_MODE=0
+if [ "${AIBOX_TEST_MODE:-0}" = "1" ] || [ "${AIBOX_INSTALL_SKIP_BUILD:-0}" = "1" ]; then
+    IS_TEST_MODE=1
+fi
+
 check_dependencies() {
     REQUIRED_PKGS="qt6-base qt6-declarative qt6-wayland xdg-desktop-portal incus acl util-linux gcc make"
     MISSING=""
@@ -46,17 +53,105 @@ rust"
     fi
 }
 
-check_dependencies
-"$ROOT/bin/build"
+RELEASE_REPO="syaifulmain/aibox"
+RELEASE_TMP=""
+cleanup_release_tmp() {
+    if [ -n "$RELEASE_TMP" ] && [ -d "$RELEASE_TMP" ]; then
+        rm -rf "$RELEASE_TMP"
+    fi
+}
+trap cleanup_release_tmp EXIT INT TERM
 
-BIN_DIR="${XDG_BIN_HOME:-$HOME/.local/bin}"
-DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}"
-CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}"
+release_hint() {
+    echo "Publish '$1' and '$1.sha256' on the latest GitHub release, or run" >&2
+    echo "AIBOX_INSTALL_FROM_SOURCE=1 $0 to build locally instead." >&2
+}
 
-install -Dm755 "$ROOT/rust/target/release/aibox" "$BIN_DIR/aibox"
+release_asset_name() {
+    case "$(uname -m)" in
+        x86_64 | amd64) printf '%s\n' "aibox-linux-x86_64" ;;
+        aarch64 | arm64) printf '%s\n' "aibox-linux-aarch64" ;;
+        *)
+            echo "Unsupported architecture for a prebuilt AIBox release: $(uname -m)" >&2
+            return 1
+            ;;
+    esac
+}
+
+download_release_binary() {
+    asset="$(release_asset_name)" || return 1
+    if ! command -v curl >/dev/null 2>&1; then
+        echo "curl is required to download the latest AIBox release." >&2
+        return 1
+    fi
+    if ! command -v sha256sum >/dev/null 2>&1; then
+        echo "sha256sum is required to verify the AIBox release." >&2
+        return 1
+    fi
+
+    tag="${AIBOX_RELEASE_TAG:-latest}"
+    if [ "$tag" = "latest" ]; then
+        base="https://github.com/$RELEASE_REPO/releases/latest/download"
+    else
+        base="https://github.com/$RELEASE_REPO/releases/download/$tag"
+    fi
+
+    RELEASE_TMP="$(mktemp -d "${TMPDIR:-/tmp}/aibox-release.XXXXXX")"
+    echo "Downloading $asset ($tag) from $RELEASE_REPO..." >&2
+    if ! curl -fsSL --connect-timeout 10 --max-time 900 --retry 3 -o "$RELEASE_TMP/$asset" "$base/$asset"; then
+        echo "Could not download $base/$asset" >&2
+        release_hint "$asset"
+        return 1
+    fi
+    if ! curl -fsSL --connect-timeout 10 --max-time 60 --retry 3 -o "$RELEASE_TMP/$asset.sha256" "$base/$asset.sha256"; then
+        echo "The latest AIBox release has no $asset.sha256 checksum." >&2
+        release_hint "$asset"
+        return 1
+    fi
+    if ! (cd "$RELEASE_TMP" && sha256sum -c "$asset.sha256" >/dev/null); then
+        echo "Checksum verification failed for $asset." >&2
+        return 1
+    fi
+
+    printf '%s\n' "$RELEASE_TMP/$asset"
+}
+
+BINARY_SOURCE="$ROOT/rust/target/release/aibox"
+if [ "$IS_TEST_MODE" -eq 1 ]; then
+    if [ -n "${AIBOX_INSTALL_BINARY:-}" ]; then
+        BINARY_SOURCE="$AIBOX_INSTALL_BINARY"
+    fi
+else
+    BRANCH="$(git -C "$ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+    if [ "$BRANCH" = "master" ] && [ "${AIBOX_INSTALL_FROM_SOURCE:-0}" != "1" ]; then
+        echo "==> Branch master: installing the latest GitHub release instead of building." >&2
+        BINARY_SOURCE="$(download_release_binary)"
+    else
+        check_dependencies
+        "$ROOT/bin/build"
+    fi
+fi
+
+# DESTDIR rebases every destination under a scratch root; a leading slash is
+# stripped so packaging-style absolute paths land inside that root.
+prefix_destdir() {
+    if [ -n "${DESTDIR:-}" ]; then
+        printf '%s/%s\n' "$DESTDIR" "${1#/}"
+    else
+        printf '%s\n' "$1"
+    fi
+}
+
+BIN_DIR="$(prefix_destdir "${XDG_BIN_HOME:-$HOME/.local/bin}")"
+DATA_DIR="$(prefix_destdir "${XDG_DATA_HOME:-$HOME/.local/share}")"
+CONFIG_DIR="$(prefix_destdir "${XDG_CONFIG_HOME:-$HOME/.config}")"
+
+install -Dm755 "$BINARY_SOURCE" "$BIN_DIR/aibox"
 install -Dm644 "$ROOT/LICENSE" "$DATA_DIR/licenses/aibox/LICENSE"
 install -Dm644 "$ROOT/pkgbuild/aibox.svg" "$DATA_DIR/icons/hicolor/scalable/apps/aibox.svg"
-"$BIN_DIR/aibox" theme render-icon >/dev/null 2>&1 || true
+if [ "$IS_TEST_MODE" -eq 0 ]; then
+    "$BIN_DIR/aibox" theme render-icon >/dev/null 2>&1 || true
+fi
 
 HOOK_DIR="$CONFIG_DIR/omarchy/hooks/theme-set.d"
 mkdir -p "$HOOK_DIR"
@@ -72,6 +167,6 @@ sed "s|^Exec=aibox |Exec=$BIN_DIR/aibox |" "$ROOT/pkgbuild/aibox.desktop" > "$DA
 chmod 644 "$DATA_DIR/applications/aibox.desktop"
 
 echo "Installed $BIN_DIR/aibox"
-if [ -e /usr/bin/aibox ]; then
+if [ "$IS_TEST_MODE" -eq 0 ] && [ -e /usr/bin/aibox ]; then
     echo "Note: /usr/bin/aibox from an older system package is still present; run 'sudo pacman -R aibox' once so 'aibox' in PATH resolves to $BIN_DIR/aibox."
 fi

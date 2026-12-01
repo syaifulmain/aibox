@@ -1,0 +1,88 @@
+name: Visual regression
+
+# Weekly and manual only: rendering 23 themes x 5 screens is too slow for a pull
+# request, and the fingerprints are sensitive to the exact Qt and font builds.
+# Instead of following `archlinux:latest`, this job pins an Arch Linux Archive
+# snapshot so a Qt/font update cannot silently move the visual baseline.
+#
+# Pinned snapshot `2026/11/27` provides:
+#   qt6-base 6.12.0-3, qt6-declarative 6.12.0-2,
+#   adwaita-fonts 51.0-2, ttf-jetbrains-mono-nerd-basic 3.5.1-2.
+# Bump the date together with `theme-hashes.json` and `qml-lint-baseline.json`.
+on:
+  schedule:
+    # Weekly, Sundays 05:00 UTC.
+    - cron: "0 5 * * 0"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  QT_QPA_PLATFORM: offscreen
+  CARGO_TERM_COLOR: always
+  ARCHIVE_SNAPSHOT: "2026/11/27"
+
+jobs:
+  visual:
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+    timeout-minutes: 90
+    steps:
+      - name: Pin the Arch Linux Archive snapshot
+        run: |
+          cat > /etc/pacman.d/mirrorlist <<EOF
+          Server=https://archive.archlinux.org/repos/${ARCHIVE_SNAPSHOT}/\$repo/os/\$arch
+          EOF
+          pacman -Syyuu --noconfirm --needed \
+            base-devel \
+            clang \
+            git \
+            llvm \
+            lld \
+            qt6-base \
+            qt6-declarative \
+            rsync \
+            rust \
+            adwaita-fonts \
+            ttf-jetbrains-mono-nerd-basic \
+            fontconfig
+
+      - name: Report the pinned toolchain
+        run: |
+          pacman -Q qt6-base qt6-declarative adwaita-fonts ttf-jetbrains-mono-nerd-basic
+          /usr/lib/qt6/bin/qmllint --version
+          fc-match 'JetBrainsMono Nerd Font'
+          fc-match 'Adwaita Sans'
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache rust target directory
+        uses: actions/cache@v4
+        with:
+          path: rust/target
+          key: ${{ runner.os }}-visual-${{ hashFiles('rust/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-visual-
+
+      - name: Visual regression (23 themes x 5 screens)
+        run: |
+          cargo test --manifest-path rust/Cargo.toml \
+            -p aibox-app --release --locked \
+            --test theme_visual_diff -- --ignored --nocapture
+
+      # The category counts are recorded with the same pinned qmllint, so this
+      # job also keeps the baseline gate active when the PR runner updates Qt.
+      - name: QML lint baseline
+        env:
+          AIBOX_REQUIRE_QML_LINT: "1"
+        run: |
+          cargo test --manifest-path rust/Cargo.toml \
+            -p aibox-app --release --locked \
+            --test qml_lint -- --nocapture

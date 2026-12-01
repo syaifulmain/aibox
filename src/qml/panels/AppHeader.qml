@@ -1,11 +1,11 @@
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Controls
 import "../components"
 
 Rectangle {
     id: appHeaderRoot
     property QtObject app: null
+    readonly property int envCount: backend.count
     Layout.fillWidth: true
     Layout.preferredHeight: Style.headerHeight
     color: theme.surfaceCanvas
@@ -36,7 +36,7 @@ Rectangle {
             Layout.leftMargin: Style.padCard
             Layout.alignment: Qt.AlignVCenter
             tabs: [
-                { label: qsTr("%n Environments", "", backend.environments.length), key: "1", value: 0 },
+                { label: qsTr("%n Environments", "", appHeaderRoot.envCount), key: "1", value: 0 },
                 { label: qsTr("OS Images"), key: "2", value: 1 }
             ]
             currentValue: app.activeTab
@@ -51,22 +51,20 @@ Rectangle {
             Layout.alignment: Qt.AlignVCenter
 
             ActionButton {
+                objectName: "headerToolsButton"
                 label: qsTr("Tools")
                 disabled: backend.firstRun
                 Layout.alignment: Qt.AlignVCenter
                 onClicked: app.toolsVisible = true
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("Secrets, backups, history and cleanup")
             }
 
             ActionButton {
                 slidersIcon: true
                 minWidth: Style.controlHeight
+                accessibleName: qsTr("Settings")
                 disabled: backend.firstRun || backend.busy
                 Layout.alignment: Qt.AlignVCenter
-                onClicked: app.openSettings(0)
-                ToolTip.visible: hovered
-                ToolTip.text: qsTr("Configuration (3)")
+                onClicked: app.openSettings(Style.settingsSectionLocations)
             }
 
             ActionButton {
@@ -79,6 +77,7 @@ Rectangle {
             ActionButton {
                 label: "?"
                 minWidth: Style.controlHeight
+                accessibleName: qsTr("Keyboard Shortcuts")
                 Layout.alignment: Qt.AlignVCenter
                 onClicked: app.helpVisible = !app.helpVisible
             }

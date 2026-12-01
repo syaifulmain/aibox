@@ -35,8 +35,8 @@ impl Default for StoragePoolInfo {
 }
 
 impl StoragePoolInfo {
-    /// Serializes pool metrics into the JSON shape expected by `poolInfoToVariantMap`.
-    pub fn to_json(&self, allocated_bytes: i64, unbounded_count: i32) -> String {
+    /// Serializes pool metrics into the JSON `Value` expected by `poolInfoToVariantMap`.
+    pub fn to_value(&self, allocated_bytes: i64, unbounded_count: i32) -> Value {
         let mut map = Map::new();
         map.insert("valid".to_string(), Value::Bool(self.valid));
         map.insert("name".to_string(), Value::String(self.name.clone()));
@@ -100,7 +100,12 @@ impl StoragePoolInfo {
             0
         };
         map.insert("alertLevel".to_string(), Value::Number(alert_level.into()));
-        Value::Object(map).to_string()
+        Value::Object(map)
+    }
+
+    /// Serializes pool metrics into the JSON shape expected by `poolInfoToVariantMap`.
+    pub fn to_json(&self, allocated_bytes: i64, unbounded_count: i32) -> String {
+        self.to_value(allocated_bytes, unbounded_count).to_string()
     }
 }
 
@@ -214,6 +219,33 @@ pub fn parse_incus_storage_info(output: &str) -> StoragePoolInfo {
     info
 }
 
+/// Sums root disk quotas in bytes across already-parsed `Environment` structs without
+/// re-parsing JSON, returning `(total_bytes, unbounded_count)`.
+pub fn sum_env_root_disk_quotas(
+    envs: &[crate::incus::list::Environment],
+    exclude_env_name: &str,
+    pool_name: &str,
+) -> (i64, i32) {
+    let mut total: i64 = 0;
+    let mut unbounded: i32 = 0;
+
+    for env in envs {
+        if env.name.is_empty() || (!exclude_env_name.is_empty() && env.name == exclude_env_name) {
+            continue;
+        }
+        if !pool_name.is_empty() && !env.root_pool.is_empty() && env.root_pool != pool_name {
+            continue;
+        }
+        if env.disk_quota_bytes > 0 {
+            total = total.saturating_add(env.disk_quota_bytes);
+        } else {
+            unbounded += 1;
+        }
+    }
+
+    (total, unbounded)
+}
+
 /// Sums root disk quotas in bytes from `incus list --format=json`, returning `(total_bytes, unbounded_count)`.
 pub fn sum_root_disk_quotas_bytes(
     incus_list_json: &str,
@@ -271,7 +303,7 @@ pub fn sum_root_disk_quotas_bytes(
 
         let quota = parse_size_bytes(size_str);
         if quota > 0 {
-            total += quota;
+            total = total.saturating_add(quota);
         } else {
             unbounded += 1;
         }
@@ -292,7 +324,7 @@ pub fn evaluate_pool_overcommit_warning(
     }
 
     let req = requested_bytes.max(0);
-    let projected = existing_quotas_bytes + req;
+    let projected = existing_quotas_bytes.saturating_add(req);
     let overcommit = projected > pool.total_bytes;
     let high_pool = pool.used_percent > 85;
     if !overcommit && !high_pool {
@@ -363,7 +395,7 @@ pub fn pool_warning_for_quota_edit(
             continue;
         }
         if *quota > 0 {
-            other_allocated += *quota;
+            other_allocated = other_allocated.saturating_add(*quota);
         } else {
             unbounded += 1;
         }
@@ -373,15 +405,22 @@ pub fn pool_warning_for_quota_edit(
 
 /// Generates the shell script to grow an Incus storage pool.
 pub fn resize_storage_pool_script(pool_name: &str, size_spec: &str) -> String {
+    let trimmed_size = size_spec.trim();
     let q_pool = shell_quote(pool_name);
-    let q_size = shell_quote(size_spec.trim());
+    let q_size = shell_quote(trimmed_size);
+    let q_stage20 = shell_quote(&format!(
+        "@@STAGE:20:Growing storage pool '{pool_name}' to '{trimmed_size}'..."
+    ));
+    let q_stage100 = shell_quote(&format!(
+        "@@STAGE:100:Storage pool grown to '{trimmed_size}'."
+    ));
     format!(
         "set -euo pipefail\n\
-         echo '@@STAGE:20:Growing storage pool {q_pool} to {q_size}...'\n\
+         echo {q_stage20}\n\
          incus storage set {q_pool} size={q_size}\n\
          echo '@@STAGE:80:Verifying new pool capacity...'\n\
          incus storage info {q_pool} --bytes 2>/dev/null || incus storage info {q_pool}\n\
-         echo '@@STAGE:100:Storage pool grown to {q_size}.'"
+         echo {q_stage100}"
     )
 }
 
@@ -415,6 +454,27 @@ pub fn parse_pool_size_spec(spec: &str) -> Option<i64> {
         return None;
     }
     Some(bytes.round() as i64)
+}
+
+/// Rewrites `TB`/`GB`/`MB` (and bare numbers) to binary units so Incus
+/// agrees with `parse_pool_size_spec` instead of using decimal sizes.
+pub fn canonicalize_pool_size_spec(spec: &str) -> String {
+    let trimmed = spec.trim();
+    let upper = trimmed.to_uppercase();
+    for (short, binary) in [("TB", "TiB"), ("GB", "GiB"), ("MB", "MiB")] {
+        if upper.ends_with(short) {
+            let number = trimmed[..trimmed.len() - 2].trim();
+            return format!("{number}{binary}");
+        }
+    }
+    if trimmed
+        .chars()
+        .all(|c| c.is_ascii_digit() || c == '.' || c == ',')
+        && !trimmed.is_empty()
+    {
+        return format!("{trimmed}GiB");
+    }
+    trimmed.to_string()
 }
 
 /// Validates a storage pool resize request; returns an empty string when valid.
@@ -622,5 +682,59 @@ info:
         assert!(script.contains("incus storage set 'default' size='2GiB'"));
         assert!(script.contains("incus storage info 'default'"));
         assert!(script.contains("@@STAGE:100"));
+    }
+
+    #[test]
+    fn sum_env_root_disk_quotas_matches_json_sum_and_filters_pool() {
+        let list_json = br#"[
+            {"name":"env-a","type":"container","status":"Stopped","devices":{},"expanded_devices":{"root":{"path":"/","pool":"default","size":"20GiB"}}},
+            {"name":"env-b","type":"container","status":"Stopped","devices":{"root":{"size":"15GiB"}},"expanded_devices":{"root":{"path":"/","pool":"default","size":"15GiB"}}},
+            {"name":"env-noquota","type":"container","status":"Stopped","devices":{},"expanded_devices":{"root":{"path":"/","pool":"default"}}},
+            {"name":"env-otherpool","type":"container","status":"Stopped","devices":{},"expanded_devices":{"root":{"path":"/","pool":"ssd2","size":"100GiB"}}}
+        ]"#;
+        let mut state = crate::incus::list::CounterState::new();
+        let envs = crate::incus::list::parse(
+            list_json,
+            "/tmp/ws",
+            &mut state,
+            0,
+            crate::incus::list::ParseDefaults::default(),
+            false,
+        );
+        let json_str = std::str::from_utf8(list_json).unwrap();
+        assert_eq!(
+            sum_env_root_disk_quotas(&envs, "", "default"),
+            sum_root_disk_quotas_bytes(json_str, "", "default")
+        );
+        assert_eq!(
+            sum_env_root_disk_quotas(&envs, "env-a", "default"),
+            sum_root_disk_quotas_bytes(json_str, "env-a", "default")
+        );
+    }
+
+    #[test]
+    fn canonicalize_pool_size_spec_maps_decimal_units_to_binary() {
+        assert_eq!(canonicalize_pool_size_spec("62GB"), "62GiB");
+        assert_eq!(canonicalize_pool_size_spec("2048MB"), "2048MiB");
+        assert_eq!(canonicalize_pool_size_spec(" 1.5tb "), "1.5TiB");
+        assert_eq!(canonicalize_pool_size_spec("60"), "60GiB");
+        assert_eq!(canonicalize_pool_size_spec("62GiB"), "62GiB");
+    }
+
+    #[test]
+    fn validate_storage_pool_resize_treats_gb_as_gib() {
+        let pool = StoragePoolInfo {
+            valid: true,
+            name: "default".to_string(),
+            driver: "btrfs".to_string(),
+            used_bytes: 10 * GIB,
+            total_bytes: 60 * GIB,
+            used_percent: 17,
+            size_text: "60GiB".to_string(),
+            resizable: true,
+        };
+        assert!(validate_storage_pool_resize(false, false, &pool, "62GB", 100 * GIB).is_empty());
+        assert!(!validate_storage_pool_resize(false, false, &pool, "60GB", 100 * GIB).is_empty());
+        assert!(validate_storage_pool_resize(false, false, &pool, "62GiB", 100 * GIB).is_empty());
     }
 }

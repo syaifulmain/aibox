@@ -5,7 +5,6 @@ import QtQuick.Layouts
 // name and hex value for the element under the cursor.
 Item {
     id: debugRoot
-    property QtObject app: null
     property Item targetRoot: null
     property bool active: false
 

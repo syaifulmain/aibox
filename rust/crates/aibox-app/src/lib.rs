@@ -11,10 +11,12 @@ mod qt_backend_health;
 mod qt_backend_network;
 mod qt_backend_provision;
 mod qt_backend_refresh;
+mod qt_backend_runtime;
 mod qt_backend_secrets;
 mod qt_backend_sessions;
 mod qt_backend_snapshot;
 mod qt_backend_task;
+mod qt_backend_watch;
 mod qt_backend_workspace;
 pub mod qt_convert;
 pub mod qt_theme;
@@ -46,6 +48,12 @@ pub fn run_main() -> ! {
         std::process::exit(code);
     }
 
+    // Hidden internal mode used by the per-environment D-Bus bridge.
+    if raw_args.len() >= 4 && raw_args[1] == "--dbus-auth-proxy" {
+        let code = aibox_core::display::dbus_auth_proxy::run(&raw_args[2], &raw_args[3]);
+        std::process::exit(code);
+    }
+
     if raw_args.len() > 1 {
         let args_without_program = &raw_args[1..];
         if aibox_core::cli::is_cli_invocation(args_without_program) {
@@ -63,10 +71,12 @@ pub fn run_main() -> ! {
         .map(|arg| CString::new(arg.as_str()).unwrap_or_else(|_| CString::new("").unwrap()))
         .collect();
     let mut ptrs: Vec<*mut c_char> = c_args.iter().map(|s| s.as_ptr() as *mut c_char).collect();
+    let argc = ptrs.len() as c_int;
+    ptrs.push(std::ptr::null_mut());
 
     let code = unsafe {
         aibox_gui_main(
-            ptrs.len() as c_int,
+            argc,
             ptrs.as_mut_ptr(),
             version_c.as_ptr(),
             project_dir_c.as_ptr(),

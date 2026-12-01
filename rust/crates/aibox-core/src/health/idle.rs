@@ -24,9 +24,9 @@ pub struct IdleCpuSample {
     pub cpu_percent: i32,
 }
 
-/// Per-instance CPU and network activity extracted from a single `incus list --format=json` payload.
+/// Per-environment CPU and network activity extracted from a single `incus list --format=json` payload.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct IdleInstanceStats {
+pub struct IdleEnvironmentStats {
     pub name: String,
     pub running: bool,
     pub cpu_percent: i32,
@@ -36,28 +36,29 @@ pub struct IdleInstanceStats {
     pub net_tx_rate: i64,
 }
 
-/// Projects already-parsed `Environment` entries into [`IdleInstanceStats`] without extra queries.
-pub fn extract_idle_stats_from_envs(envs: &[Environment]) -> Vec<IdleInstanceStats> {
-    envs.iter()
-        .map(|e| IdleInstanceStats {
-            name: e.name.clone(),
-            running: e.running,
-            cpu_percent: e.cpu_percent,
-            net_rx_bytes: e.net_rx_bytes,
-            net_tx_bytes: e.net_tx_bytes,
-            net_rx_rate: e.net_rx_rate,
-            net_tx_rate: e.net_tx_rate,
+/// Projects already-parsed `Environment` entries into [`IdleEnvironmentStats`] without extra queries.
+pub fn extract_idle_stats_from_envs(environments: &[Environment]) -> Vec<IdleEnvironmentStats> {
+    environments
+        .iter()
+        .map(|environment| IdleEnvironmentStats {
+            name: environment.name.clone(),
+            running: environment.running,
+            cpu_percent: environment.cpu_percent,
+            net_rx_bytes: environment.net_rx_bytes,
+            net_tx_bytes: environment.net_tx_bytes,
+            net_rx_rate: environment.net_rx_rate,
+            net_tx_rate: environment.net_tx_rate,
         })
         .collect()
 }
 
-/// Extracts CPU and network activity for all instances from one `incus list --format=json` payload.
+/// Extracts CPU and network activity for all environments from one `incus list --format=json` payload.
 pub fn extract_idle_stats_from_incus_list(
     list_json: &[u8],
     counter_state: &mut CounterState,
     elapsed_wall_ns: i64,
-) -> Vec<IdleInstanceStats> {
-    let envs = parse_incus_list(
+) -> Vec<IdleEnvironmentStats> {
+    let environments = parse_incus_list(
         list_json,
         "",
         counter_state,
@@ -65,7 +66,7 @@ pub fn extract_idle_stats_from_incus_list(
         ParseDefaults::default(),
         true,
     );
-    extract_idle_stats_from_envs(&envs)
+    extract_idle_stats_from_envs(&environments)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -223,7 +224,7 @@ pub fn set_environment_auto_stop_script(name: &str, enabled: bool) -> String {
     let val = if enabled { "true" } else { "false" };
     format!(
         "echo '@@STAGE:50:Updating watchdog auto-stop policy...'; \
-         incus config set {q_name} user.aibox.autostop {val}; \
+         incus config set {q_name} user.aibox.autostop={val}; \
          echo '@@STAGE:100:Updated.'"
     )
 }
@@ -249,7 +250,7 @@ pub fn set_environment_idle_stop_script(
     };
     format!(
         "echo '@@STAGE:50:Updating idle auto-stop policy...'; \
-         incus config set {q_name} user.aibox.idlestop {q_stored} user.aibox.idlestop_ports {ports_flag}; \
+         incus config set {q_name} user.aibox.idlestop={q_stored} user.aibox.idlestop_ports={ports_flag}; \
          echo '@@STAGE:100:Updated.'"
     )
 }

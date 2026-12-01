@@ -1,0 +1,56 @@
+name: Fuzz
+
+on:
+  schedule:
+    # Weekly, Mondays 04:00 UTC.
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install nightly toolchain
+        uses: dtolnay/rust-toolchain@nightly
+
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked
+
+      # Stable clippy catches the `fuzzing`-gated helpers that `./bin/test`
+      # cannot see (it builds without the feature); `cargo-fuzz` stays nightly.
+      - name: Install stable clippy
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Lint the fuzzing feature
+        working-directory: rust
+        run: cargo clippy -p aibox-core --features fuzzing --all-targets -- -D warnings
+
+      - name: Build fuzz targets
+        working-directory: rust
+        run: cargo +nightly fuzz build
+
+      - name: Run each target for 60 seconds
+        run: ./bin/fuzz --seconds=60
+
+      - name: Upload fuzz artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-artifacts
+          path: rust/fuzz/artifacts/
+          if-no-files-found: ignore
+          retention-days: 30

@@ -3,14 +3,64 @@
 use std::cmp::Reverse;
 use std::collections::VecDeque;
 
-const REDACTED_MARKER: &[u8] = b"[REDACTED]";
-const REDACTED_STR: &str = "[REDACTED]";
+const DEFAULT_REDACTED_MARKER: &str = "[REDACTED]";
+
+/// Fallbacks tried when a secret value is itself a substring of the default
+/// marker. Without them a canary scan would keep finding the "secret" inside
+/// the marker that replaced it.
+const ALTERNATE_REDACTED_MARKERS: &[&str] = &[
+    "[MASKED]",
+    "[HIDDEN]",
+    "[FILTERED]",
+    "[SECRET]",
+    "***",
+    "###",
+];
+
+/// Length of the generated pad marker used when every fixed marker collides.
+const PADDED_MARKER_LEN: usize = 8;
+/// First printable ASCII byte, and the exclusive upper bound of that range.
+const PADDED_MARKER_FIRST: u8 = 0x21;
+const PADDED_MARKER_LAST: u8 = 0x7f;
+
+/// Picks a replacement marker that does not contain any non-empty secret value.
+///
+/// Short secrets can be substrings of `[REDACTED]` (for example `ACT` or `D]`),
+/// which makes the redacted output still match a secret scan. Fixed markers are
+/// checked first; the last resort is a run of a character that appears in no
+/// value, so no value can occur inside it.
+fn select_redaction_marker(values: &[String]) -> String {
+    let marker_embeds_value = |marker: &str| {
+        values
+            .iter()
+            .any(|val| !val.is_empty() && marker.contains(val.as_str()))
+    };
+
+    if !marker_embeds_value(DEFAULT_REDACTED_MARKER) {
+        return DEFAULT_REDACTED_MARKER.to_string();
+    }
+    for candidate in ALTERNATE_REDACTED_MARKERS {
+        if !marker_embeds_value(candidate) {
+            return (*candidate).to_string();
+        }
+    }
+    for byte in PADDED_MARKER_FIRST..PADDED_MARKER_LAST {
+        let ch = char::from(byte);
+        if !values.iter().any(|val| val.contains(ch)) {
+            return std::iter::repeat_n(ch, PADDED_MARKER_LEN).collect();
+        }
+    }
+    // Unreachable in practice: it needs every printable ASCII character to
+    // appear in some value. Keep the default rather than returning nothing.
+    DEFAULT_REDACTED_MARKER.to_string()
+}
 
 #[derive(Default)]
 struct AcNode {
     children: Vec<(u8, usize)>,
     fail: usize,
-    best_len: usize,
+    own_len: usize,
+    dict_suffix: usize,
 }
 
 impl AcNode {
@@ -28,11 +78,13 @@ impl AcNode {
 pub struct SecretRedactor {
     nodes: Vec<AcNode>,
     max_len: usize,
+    marker: String,
 }
 
 impl SecretRedactor {
     /// Builds an automaton over all non-empty unique values in `values`.
     pub fn new(values: &[String]) -> Self {
+        let marker = select_redaction_marker(values);
         let mut unique: Vec<&[u8]> = Vec::with_capacity(values.len());
         let mut max_len = 0usize;
         for val in values {
@@ -49,6 +101,7 @@ impl SecretRedactor {
             return Self {
                 nodes: Vec::new(),
                 max_len: 0,
+                marker,
             };
         }
 
@@ -65,35 +118,49 @@ impl SecretRedactor {
                     cur = next;
                 }
             }
-            nodes[cur].best_len = nodes[cur].best_len.max(pat.len());
+            nodes[cur].own_len = nodes[cur].own_len.max(pat.len());
         }
 
         let mut queue = VecDeque::new();
-        let root_children: Vec<(u8, usize)> = nodes[0].children.clone();
-        for (_, child) in root_children {
+        for idx in 0..nodes[0].children.len() {
+            let child = nodes[0].children[idx].1;
             nodes[child].fail = 0;
+            nodes[child].dict_suffix = 0;
             queue.push_back(child);
         }
 
         while let Some(u) = queue.pop_front() {
-            let children: Vec<(u8, usize)> = nodes[u].children.clone();
-            for (b, v) in children {
+            for idx in 0..nodes[u].children.len() {
+                let (b, v) = nodes[u].children[idx];
                 let mut f = nodes[u].fail;
                 while f != 0 && nodes[f].child(b).is_none() {
                     f = nodes[f].fail;
                 }
                 let fail_target = nodes[f].child(b).unwrap_or(0);
                 nodes[v].fail = fail_target;
-                nodes[v].best_len = nodes[v].best_len.max(nodes[fail_target].best_len);
+                nodes[v].dict_suffix = if nodes[fail_target].own_len > 0 {
+                    fail_target
+                } else {
+                    nodes[fail_target].dict_suffix
+                };
                 queue.push_back(v);
             }
         }
 
-        Self { nodes, max_len }
+        Self {
+            nodes,
+            max_len,
+            marker,
+        }
     }
 
     pub fn is_empty(&self) -> bool {
         self.nodes.is_empty()
+    }
+
+    /// The replacement text used for every match.
+    pub fn marker(&self) -> &str {
+        &self.marker
     }
 
     /// Finds non-overlapping leftmost-longest match intervals `(start, end)` in `haystack`.
@@ -109,9 +176,15 @@ impl SecretRedactor {
                 state = self.nodes[state].fail;
             }
             state = self.nodes[state].child(b).unwrap_or(0);
-            let len = self.nodes[state].best_len;
-            if len > 0 {
+            let own_len = self.nodes[state].own_len;
+            if own_len > 0 {
+                raw_matches.push((i + 1 - own_len, i + 1));
+            }
+            let mut cur_dict = self.nodes[state].dict_suffix;
+            while cur_dict != 0 {
+                let len = self.nodes[cur_dict].own_len;
                 raw_matches.push((i + 1 - len, i + 1));
+                cur_dict = self.nodes[cur_dict].dict_suffix;
             }
         }
 
@@ -145,7 +218,7 @@ impl SecretRedactor {
         let mut cursor = 0usize;
         for (start, end) in ranges {
             out.push_str(&text[cursor..start]);
-            out.push_str(REDACTED_STR);
+            out.push_str(&self.marker);
             cursor = end;
         }
         out.push_str(&text[cursor..]);
@@ -166,7 +239,7 @@ impl SecretRedactor {
         let mut cursor = 0usize;
         for (start, end) in ranges {
             out.extend_from_slice(&data[cursor..start]);
-            out.extend_from_slice(REDACTED_MARKER);
+            out.extend_from_slice(self.marker.as_bytes());
             cursor = end;
         }
         out.extend_from_slice(&data[cursor..]);
@@ -223,11 +296,11 @@ impl StreamingRedactor {
             if start >= safe_end {
                 break;
             }
-            if &self.buf[start..end] != REDACTED_MARKER {
+            if &self.buf[start..end] != self.redactor.marker.as_bytes() {
                 self.modified = true;
             }
             out.extend_from_slice(&self.buf[cursor..start]);
-            out.extend_from_slice(REDACTED_MARKER);
+            out.extend_from_slice(self.redactor.marker.as_bytes());
             cursor = end;
             emit_until = emit_until.max(end);
         }
@@ -258,8 +331,11 @@ impl StreamingRedactor {
     }
 }
 
-/// Replaces every non-empty value in `values` with `[REDACTED]`, resolving
-/// overlaps leftmost-longest so shared prefixes never leave trailing fragments behind.
+/// Replaces every non-empty value in `values` with a redaction marker (normally
+/// `[REDACTED]`), resolving overlaps leftmost-longest so shared prefixes never
+/// leave trailing fragments behind. The marker falls back to an alternative
+/// when a value is itself a substring of `[REDACTED]`; see
+/// [`SecretRedactor::marker`].
 pub fn redact_secrets(text: &str, values: &[String]) -> String {
     if text.is_empty() || values.is_empty() {
         return text.to_string();
@@ -267,11 +343,21 @@ pub fn redact_secrets(text: &str, values: &[String]) -> String {
     SecretRedactor::new(values).redact_str(text)
 }
 
-/// UTF-8 byte-stream wrapper around `redact_secrets`.
+/// Byte-stream wrapper around `SecretRedactor::redact_bytes`.
 pub fn redact_secrets_bytes(data: &[u8], values: &[String]) -> Vec<u8> {
     if data.is_empty() || values.is_empty() {
         return data.to_vec();
     }
-    let text = String::from_utf8_lossy(data);
-    redact_secrets(&text, values).into_bytes()
+    SecretRedactor::new(values).redact_bytes(data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlapping_prefix_does_not_leak_shorter_suffix_secret() {
+        let redactor = SecretRedactor::new(&["AB".into(), "BCDE".into(), "CDE".into()]);
+        assert_eq!(redactor.redact_str("ABCDE"), "[REDACTED][REDACTED]");
+    }
 }

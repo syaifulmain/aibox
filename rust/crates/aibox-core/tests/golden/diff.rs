@@ -36,6 +36,10 @@ fn dispatch(fn_name: &str, _case: &str, args: &Value) -> Value {
             let rel = args["relativePath"].as_str().expect("relativePath");
             json!(workspace::diff::is_safe_relative_path(rel))
         }
+        "Backend::isSafeItemizePath" => {
+            let path = args["path"].as_str().expect("path");
+            json!(workspace::diff::is_safe_itemize_path(path))
+        }
         "Backend::isLikelyBinaryData" => {
             let hex = args["sampleHex"].as_str().expect("sampleHex");
             let bytes: Vec<u8> = (0..hex.len())

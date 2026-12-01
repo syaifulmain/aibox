@@ -2,18 +2,22 @@ pub mod metrics;
 pub mod model;
 pub mod parse;
 pub mod quota;
+mod wire;
 
 pub use metrics::{build_cpu_core_percents, format_percent, parse_cpu_count};
 pub use model::{
-    environment_by_name, templates, CounterState, Environment, ExtraMountEntry, ParseDefaults,
-    PortForwardEntry,
+    environment_by_name, environment_by_name_mut, templates, CounterState, Environment,
+    ExtraMountEntry, ParseDefaults, PortForwardEntry,
 };
-pub use parse::{hash_list_inputs, parse, parse_if_changed, parse_json, parse_with_now};
+pub use parse::{
+    hash_list_inputs, parse, parse_checked, parse_if_changed, parse_if_changed_checked, parse_json,
+    parse_with_now, parse_with_now_checked,
+};
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
+    use crate::util::perf::best_cpu_average_duration;
 
     #[test]
     fn parse_incus_json_extracts_specs_and_snapshots_match_qt_test() {
@@ -85,6 +89,66 @@ mod tests {
         assert_eq!(env.cpu_core_percents.len(), 4);
         assert_eq!(env.ipv4, "10.143.44.55");
         assert_eq!(env.snapshot_count, 2);
+    }
+
+    #[test]
+    fn unknown_statuses_and_malformed_wire_fields_never_panic() {
+        let json = r#"[
+            {"name":"frozen-box","status":"Frozen","type":"container",
+             "config":{"limits.cpu":null,"limits.memory":3.5},"devices":{},
+             "expanded_devices":null,"snapshots":null},
+            {"name":"unknown-box","status":null,"type":null,
+             "config":null,"devices":null},
+            {"name":"","status":"Running","type":"container","config":{},"devices":{}},
+            {"name":"migrating-box","status":"MIGRATING","type":"OVERRIDE",
+             "config":{},"devices":{},"state":{"started_at":null}}
+        ]"#;
+        let mut state = CounterState::new();
+        let envs = parse(
+            json.as_bytes(),
+            "",
+            &mut state,
+            0,
+            ParseDefaults::default(),
+            false,
+        );
+        assert_eq!(envs.len(), 3, "the empty name must be skipped");
+        assert!(envs.iter().all(|env| !env.running));
+        assert_eq!(envs[0].name, "frozen-box");
+        assert_eq!(envs[0].memory_limit, "3.5");
+        assert_eq!(envs[1].name, "unknown-box");
+        assert_eq!(envs[2].name, "migrating-box");
+
+        // Wrong top-level shape and invalid UTF-8 degrade to an empty list,
+        // while the checked variant reports a typed error.
+        assert!(parse(b"{}", "", &mut state, 0, ParseDefaults::default(), false).is_empty());
+        assert!(parse(
+            b"[{\"name\":\"\xff\"}]",
+            "",
+            &mut state,
+            0,
+            ParseDefaults::default(),
+            false
+        )
+        .is_empty());
+        assert!(parse(
+            b"[{\"name\":42}]",
+            "",
+            &mut state,
+            0,
+            ParseDefaults::default(),
+            false
+        )
+        .is_empty());
+        assert!(parse_checked(
+            b"{not json",
+            "",
+            &mut state,
+            0,
+            ParseDefaults::default(),
+            false
+        )
+        .is_err());
     }
 
     #[test]
@@ -524,7 +588,13 @@ mod tests {
     }
 
     #[test]
-    fn benchmark_parse_20_instances_under_2ms() {
+    // Coverage instrumentation multiplies CPU time, so the budget only makes
+    // sense in a normal build; the coverage job skips these guards.
+    #[cfg_attr(
+        coverage,
+        ignore = "coverage instrumentation distorts CPU-time performance guards"
+    )]
+    fn benchmark_parse_20_instances_best_of_five_under_2ms() {
         let fixture = include_str!("../../../tests/fixtures/incus/incus_list_20_instances.json");
         let bytes = fixture.as_bytes();
         let mut state = CounterState::new();
@@ -541,9 +611,10 @@ mod tests {
             assert_eq!(envs.len(), 20);
         }
 
-        let iterations = 50;
-        let start = Instant::now();
-        for _ in 0..iterations {
+        // Best of five batches keeps a parallel suite from failing the guard
+        // when the scheduler preempts one batch; a real regression slows all of
+        // them.
+        let best_elapsed = best_cpu_average_duration(5, 50, || {
             let envs = parse(
                 bytes,
                 "/tmp/aibox-bench-nonexistent",
@@ -553,14 +624,41 @@ mod tests {
                 true,
             );
             assert_eq!(envs.len(), 20);
-        }
-        let avg_elapsed = start.elapsed() / iterations;
+            std::hint::black_box(envs);
+        });
         #[cfg(not(debug_assertions))]
         assert!(
-            avg_elapsed.as_micros() < 2000,
-            "20-instance parse took {:?} (limit: 2ms)",
-            avg_elapsed
+            best_elapsed.as_micros() < 2000,
+            "20-instance parse best average took {:?} (limit: 2ms)",
+            best_elapsed
         );
-        let _ = avg_elapsed;
+        let _ = best_elapsed;
+    }
+
+    #[test]
+    fn parse_checked_returns_err_on_invalid_json_and_extracts_root_pool() {
+        let mut state = CounterState::new();
+        assert!(parse_checked(
+            b"{bad",
+            "/tmp/ws",
+            &mut state,
+            0,
+            ParseDefaults::default(),
+            false
+        )
+        .is_err());
+
+        let valid = br#"[{"name":"pool-box","type":"container","status":"Stopped","expanded_devices":{"root":{"pool":"fast-pool","size":"10GiB"}}}]"#;
+        let envs = parse_checked(
+            valid,
+            "/tmp/ws",
+            &mut state,
+            0,
+            ParseDefaults::default(),
+            false,
+        )
+        .expect("valid json");
+        assert_eq!(envs.len(), 1);
+        assert_eq!(envs[0].root_pool, "fast-pool");
     }
 }

@@ -6,10 +6,11 @@ import "../components"
 ModalDialog {
     id: staleReportDialogRoot
     property QtObject app: null
+    readonly property var report: backend.staleReport
     open: app.staleReportVisible
     zOrder: 28
     size: "lg"
-    cardHeight: Math.min(parent.height - Style.modalGutter, 640)
+    cardHeight: Math.min(parent.height - Style.modalGutter, Style.modalHeightStale)
     onDismissed: {
         app.staleConfirmAction = ""
         app.staleReportVisible = false
@@ -18,11 +19,11 @@ ModalDialog {
     ModalHeader {
         title: qsTr("Stale Environments & Disk Orphans")
         subtitle: qsTr("Unused >= %1d · Reclaimable: %2 · Stale: %3 · Unknown: %4 · Orphans: %5")
-                  .arg(backend.staleReport.staleDays !== undefined ? backend.staleReport.staleDays : backend.staleDays)
-                  .arg(backend.staleReport.totalReclaimableDisplay || "0 KB")
-                  .arg(backend.staleReport.staleCount !== undefined ? backend.staleReport.staleCount : 0)
-                  .arg(backend.staleReport.unknownCount !== undefined ? backend.staleReport.unknownCount : 0)
-                  .arg(backend.staleReport.orphanCount !== undefined ? backend.staleReport.orphanCount : 0)
+                  .arg(staleReportDialogRoot.report.staleDays !== undefined ? staleReportDialogRoot.report.staleDays : backend.staleDays)
+                  .arg(staleReportDialogRoot.report.totalReclaimableDisplay || "0 KB")
+                  .arg(staleReportDialogRoot.report.staleCount !== undefined ? staleReportDialogRoot.report.staleCount : 0)
+                  .arg(staleReportDialogRoot.report.unknownCount !== undefined ? staleReportDialogRoot.report.unknownCount : 0)
+                  .arg(staleReportDialogRoot.report.orphanCount !== undefined ? staleReportDialogRoot.report.orphanCount : 0)
         subtitleMono: true
         onClosed: {
             app.staleConfirmAction = ""
@@ -62,6 +63,7 @@ ModalDialog {
 
     // Inline confirmation bar for Wipe / Export & Wipe / Delete orphan
     Rectangle {
+        objectName: "staleConfirmBar"
         visible: app.staleConfirmAction.length > 0
         Layout.fillWidth: true
         implicitHeight: staleConfirmCol.implicitHeight + Style.padCard * 2
@@ -100,10 +102,10 @@ ModalDialog {
 
                 CheckRow {
                     visible: app.staleConfirmAction === "wipe" || app.staleConfirmAction === "export-wipe"
-                    checked: app.staleConfirmDeleteWs
+                    checked: app.shouldDeleteWorkspaceOnStaleWipe
                     rowHeight: Style.controlHeightCompact
                     text: qsTr("Also delete host %1 files & snapshots").arg(backend.containerWorkspacePath)
-                    onToggled: app.staleConfirmDeleteWs = !app.staleConfirmDeleteWs
+                    onToggled: app.shouldDeleteWorkspaceOnStaleWipe = !app.shouldDeleteWorkspaceOnStaleWipe
                 }
 
                 Item { Layout.fillWidth: true }
@@ -135,7 +137,7 @@ ModalDialog {
                             const err = backend.exportAndWipeEnvironment(
                                 app.staleConfirmTarget,
                                 true,
-                                app.staleConfirmDeleteWs)
+                                app.shouldDeleteWorkspaceOnStaleWipe)
                             if (err.length > 0) {
                                 app.staleActionError = err
                             } else {
@@ -143,7 +145,7 @@ ModalDialog {
                                 app.staleReportVisible = false
                             }
                         } else if (app.staleConfirmAction === "wipe") {
-                            backend.wipeEnvironment(app.staleConfirmTarget, app.staleConfirmDeleteWs)
+                            backend.wipeEnvironment(app.staleConfirmTarget, app.shouldDeleteWorkspaceOnStaleWipe)
                             app.staleConfirmAction = ""
                             app.staleReportVisible = false
                         } else if (app.staleConfirmAction === "delete-orphan") {
@@ -173,7 +175,7 @@ ModalDialog {
             spacing: Style.padCard
 
             Text {
-                text: qsTr("Stale & Unknown Environments (%1)").arg((backend.staleReport.entries || []).length)
+                text: qsTr("Stale & Unknown Environments (%1)").arg((staleReportDialogRoot.report.entries || []).length)
                 color: theme.textPrimary
                 font.family: Style.fontSans
                 font.pixelSize: Style.fontBody
@@ -181,15 +183,15 @@ ModalDialog {
             }
 
             Text {
-                visible: (backend.staleReport.entries || []).length === 0
-                text: qsTr("No environments have been unused for %1+ days (templates excluded).").arg(backend.staleReport.staleDays || backend.staleDays)
+                visible: (staleReportDialogRoot.report.entries || []).length === 0
+                text: qsTr("No environments have been unused for %1+ days (templates excluded).").arg(staleReportDialogRoot.report.staleDays || backend.staleDays)
                 color: theme.textMuted
                 font.family: Style.fontSans
                 font.pixelSize: Style.fontBody
             }
 
             Repeater {
-                model: backend.staleReport.entries || []
+                model: staleReportDialogRoot.report.entries || []
                 delegate: Rectangle {
                     required property var modelData
                     Layout.fillWidth: true
@@ -213,8 +215,12 @@ ModalDialog {
                                 spacing: Style.gapMd
 
                                 Rectangle {
-                                    width: Style.gapMd
-                                    height: Style.gapMd
+                                    implicitWidth: Style.gapMd
+                                    implicitHeight: implicitWidth
+                                    Layout.preferredWidth: implicitWidth
+                                    Layout.preferredHeight: implicitHeight
+                                    Layout.maximumWidth: implicitWidth
+                                    Layout.maximumHeight: implicitHeight
                                     radius: width / 2
                                     color: modelData.running ? theme.success : theme.textMuted
                                 }
@@ -263,6 +269,7 @@ ModalDialog {
                         }
 
                         ActionButton {
+                            objectName: "staleExportWipeButton"
                             label: qsTr("Export & Wipe")
                             variant: "primary"
                             disabled: backend.busy
@@ -271,7 +278,7 @@ ModalDialog {
                                 app.staleConfirmAction = "export-wipe"
                                 app.staleConfirmTarget = modelData.name || ""
                                 app.staleConfirmKind = ""
-                                app.staleConfirmDeleteWs = true
+                                app.shouldDeleteWorkspaceOnStaleWipe = true
                                 app.staleConfirmTitle = qsTr("Export & Wipe '%1'?").arg(modelData.name || "")
                                 app.staleConfirmDetail = qsTr("Exports an instance & workspace backup archive to %1 first. Wipe proceeds ONLY if export succeeds and the archive size is > 0 bytes. Footprint: %2.")
                                                              .arg(backend.backupsDirPath)
@@ -280,6 +287,7 @@ ModalDialog {
                         }
 
                         ActionButton {
+                            objectName: "staleWipeButton"
                             label: qsTr("Wipe")
                             variant: "danger"
                             disabled: backend.busy
@@ -288,7 +296,7 @@ ModalDialog {
                                 app.staleConfirmAction = "wipe"
                                 app.staleConfirmTarget = modelData.name || ""
                                 app.staleConfirmKind = ""
-                                app.staleConfirmDeleteWs = true
+                                app.shouldDeleteWorkspaceOnStaleWipe = true
                                 app.staleConfirmTitle = qsTr("Wipe environment '%1' without export?").arg(modelData.name || "")
                                 app.staleConfirmDetail = qsTr("Permanently destroys the container/VM and its snapshots (%1 disk, %2 snapshots, %3 workspace).")
                                                              .arg(modelData.diskUsageDisplay || "0 KB")
@@ -302,12 +310,13 @@ ModalDialog {
 
             Rectangle {
                 Layout.fillWidth: true
-                height: Style.hairline
+                Layout.preferredHeight: Style.hairline
+                Layout.maximumHeight: Style.hairline
                 color: theme.borderSubtle
             }
 
             Text {
-                text: qsTr("Orphaned Folders, Snapshots & Backups (%1)").arg((backend.staleReport.orphans || []).length)
+                text: qsTr("Orphaned Folders, Snapshots & Backups (%1)").arg((staleReportDialogRoot.report.orphans || []).length)
                 color: theme.textPrimary
                 font.family: Style.fontSans
                 font.pixelSize: Style.fontBody
@@ -315,7 +324,7 @@ ModalDialog {
             }
 
             Text {
-                visible: (backend.staleReport.orphans || []).length === 0
+                visible: (staleReportDialogRoot.report.orphans || []).length === 0
                 text: qsTr("No orphaned workspace folders, workspace snapshot directories, or unpaired backup workspace archives found.")
                 color: theme.textMuted
                 font.family: Style.fontSans
@@ -323,7 +332,7 @@ ModalDialog {
             }
 
             Repeater {
-                model: backend.staleReport.orphans || []
+                model: staleReportDialogRoot.report.orphans || []
                 delegate: Rectangle {
                     required property var modelData
                     Layout.fillWidth: true

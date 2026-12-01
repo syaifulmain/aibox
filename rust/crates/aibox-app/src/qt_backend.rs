@@ -1,15 +1,11 @@
 #![allow(clippy::too_many_arguments)]
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
-use std::pin::Pin;
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use cxx_qt::CxxQtType;
-use cxx_qt_lib::{QList, QMap, QMapPair_QString_QVariant, QString, QStringList, QUrl, QVariant};
+use cxx_qt_lib::{QList, QMap, QMapPair_QString_QVariant, QString, QStringList, QVariant};
 
 use aibox_core::config::defaults::{
     default_cpu_options, default_disk_options, default_presets, default_ram_options,
@@ -18,26 +14,21 @@ use aibox_core::config::defaults::{
 use aibox_core::config::settings::stale_day_options;
 use aibox_core::engine::Engine;
 use aibox_core::health::idle::IdleCpuSample;
-use aibox_core::health::pool::StoragePoolInfo;
 use aibox_core::health::swap::host_swap_info;
-use aibox_core::incus::catalog::catalog_for_entries;
-use aibox_core::incus::demo::build_demo_state_now;
-use aibox_core::incus::list::{templates as extract_templates, Environment};
+use aibox_core::incus::list::Environment;
 use aibox_core::snapshot::SnapshotSizeCache;
 use aibox_core::util::paths::{
-    clean_path, default_os_storage_path, default_system_path, default_workspace_path,
-    CONTAINER_WORKSPACE_PATH,
+    default_os_storage_path, default_system_path, default_workspace_path, CONTAINER_WORKSPACE_PATH,
 };
 use aibox_core::workspace::diff::{default_diff_excludes, WorkspaceDiffCache};
 
-use crate::qt_backend_refresh::SchedulerState;
+use crate::qt_backend_watch::{SchedulerState, TaskWatchConfig};
 use crate::qt_convert::{
-    i32s_to_qvariant_list, json_array_to_qvariant_list, json_object_to_qvariant_map,
-    serialize_to_qvariant_list, strings_to_qstringlist,
+    i32s_to_qvariant_list, serialize_to_qvariant_list, strings_to_qstringlist,
 };
 
-type QListQVariant = QList<QVariant>;
-type QMapQStringQVariant = QMap<QMapPair_QString_QVariant>;
+pub(crate) type QListQVariant = QList<QVariant>;
+pub(crate) type QMapQStringQVariant = QMap<QMapPair_QString_QVariant>;
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -105,14 +96,14 @@ pub mod qobject {
             default_workspace_base,
             cxx_name = "defaultWorkspaceBase",
             READ,
-            CONSTANT
+            NOTIFY = workspace_base_changed
         )]
         #[qproperty(
             QString,
             default_os_storage_path,
             cxx_name = "defaultOsStoragePath",
             READ,
-            CONSTANT
+            NOTIFY = os_storage_path_changed
         )]
         #[qproperty(QString, config_file_path, cxx_name = "configFilePath", READ, NOTIFY = config_file_path_changed)]
         #[qproperty(bool, first_run, cxx_name = "firstRun", READ, NOTIFY = first_run_changed)]
@@ -125,6 +116,13 @@ pub mod qobject {
         #[qproperty(QString, default_disk, cxx_name = "defaultDisk", READ, NOTIFY = create_options_changed)]
         #[qproperty(QString, default_ram, cxx_name = "defaultRam", READ, NOTIFY = create_options_changed)]
         #[qproperty(i32, default_cpu, cxx_name = "defaultCpu", READ, NOTIFY = create_options_changed)]
+        #[qproperty(
+            QString,
+            suggested_login_user,
+            cxx_name = "suggestedLoginUser",
+            READ,
+            CONSTANT
+        )]
         #[qproperty(bool, auto_snapshot_enabled, cxx_name = "autoSnapshotEnabled", READ, NOTIFY = auto_snapshot_settings_changed)]
         #[qproperty(i32, auto_snapshot_keep, cxx_name = "autoSnapshotKeep", READ, NOTIFY = auto_snapshot_settings_changed)]
         #[qproperty(QList_QVariant, templates, READ = templates, NOTIFY = environments_changed)]
@@ -184,6 +182,7 @@ pub mod qobject {
         #[qproperty(QString, egress_logs_env_name, cxx_name = "egressLogsEnvName", READ, NOTIFY = egress_logs_changed)]
         #[qproperty(QString, backups_dir_path, cxx_name = "backupsDirPath", READ = backups_dir_path, NOTIFY = os_storage_path_changed)]
         #[qproperty(QList_QVariant, backup_archives, cxx_name = "backupArchives", READ, NOTIFY = backup_archives_changed)]
+        #[qproperty(QMap_QString_QVariant, export_space_info, cxx_name = "exportSpaceInfo", READ, NOTIFY = export_space_info_changed)]
         #[qproperty(QStringList, diff_excludes, cxx_name = "diffExcludes", READ, NOTIFY = diff_excludes_changed)]
         #[qproperty(bool, diff_loading, cxx_name = "diffLoading", READ, NOTIFY = workspace_diff_changed)]
         #[qproperty(QList_QVariant, diff_entries, cxx_name = "diffEntries", READ, NOTIFY = workspace_diff_changed)]
@@ -197,7 +196,7 @@ pub mod qobject {
             secrets_store_path,
             cxx_name = "secretsStorePath",
             READ,
-            CONSTANT
+            NOTIFY = secrets_changed
         )]
         #[qproperty(QList_QVariant, environment_secrets, cxx_name = "environmentSecrets", READ, NOTIFY = environment_secrets_changed)]
         #[qproperty(QString, environment_secrets_error, cxx_name = "environmentSecretsError", READ, NOTIFY = environment_secrets_changed)]
@@ -287,6 +286,9 @@ pub mod qobject {
         #[cxx_name = "backupArchivesChanged"]
         fn backup_archives_changed(self: Pin<&mut Backend>);
         #[qsignal]
+        #[cxx_name = "exportSpaceInfoChanged"]
+        fn export_space_info_changed(self: Pin<&mut Backend>);
+        #[qsignal]
         #[cxx_name = "diffExcludesChanged"]
         fn diff_excludes_changed(self: Pin<&mut Backend>);
         #[qsignal]
@@ -348,6 +350,9 @@ pub mod qobject {
             io_limit: &QString,
             swap_limit: &QString,
             workspace_parent: &QString,
+            create_user: bool,
+            login_user: &QString,
+            user_sudo: bool,
         );
 
         #[qinvokable]
@@ -492,6 +497,49 @@ pub mod qobject {
         fn set_environment_auto_stop(self: Pin<&mut Backend>, name: &QString, enabled: bool);
 
         #[qinvokable]
+        #[cxx_name = "setEnvironmentAutostart"]
+        fn set_environment_autostart(
+            self: Pin<&mut Backend>,
+            name: &QString,
+            enabled: bool,
+            priority: i32,
+            delay_secs: i32,
+        ) -> QString;
+
+        #[qinvokable]
+        #[cxx_name = "setEnvironmentDesktop"]
+        fn set_environment_desktop(self: Pin<&mut Backend>, name: &QString, enabled: bool);
+
+        #[qinvokable]
+        #[cxx_name = "setEnvironmentAudio"]
+        fn set_environment_audio(self: Pin<&mut Backend>, name: &QString, mode: &QString);
+
+        #[qinvokable]
+        #[cxx_name = "testEnvironmentAudio"]
+        fn test_environment_audio(self: Pin<&mut Backend>, name: &QString);
+
+        #[qinvokable]
+        #[cxx_name = "testEnvironmentGpu"]
+        fn test_environment_gpu(self: Pin<&mut Backend>, name: &QString);
+
+        #[qinvokable]
+        #[cxx_name = "setEnvironmentDbus"]
+        fn set_environment_dbus(self: Pin<&mut Backend>, name: &QString, enabled: bool);
+
+        #[qinvokable]
+        #[cxx_name = "testEnvironmentDbus"]
+        fn test_environment_dbus(self: Pin<&mut Backend>, name: &QString);
+
+        #[qinvokable]
+        #[cxx_name = "setEnvironmentExtraDevice"]
+        fn set_environment_extra_device(
+            self: Pin<&mut Backend>,
+            name: &QString,
+            kind: &QString,
+            enabled: bool,
+        );
+
+        #[qinvokable]
         #[cxx_name = "setEnvironmentIdleStop"]
         fn set_environment_idle_stop(
             self: Pin<&mut Backend>,
@@ -537,6 +585,21 @@ pub mod qobject {
             host_port: i32,
             guest_port: i32,
         ) -> QString;
+
+        #[qinvokable]
+        #[cxx_name = "addPortForwardWithBind"]
+        fn add_port_forward_with_bind(
+            self: Pin<&mut Backend>,
+            name: &QString,
+            host_port: i32,
+            guest_port: i32,
+            bind_lan: bool,
+            confirm_lan: bool,
+        ) -> QString;
+
+        #[qinvokable]
+        #[cxx_name = "localDomainSetupCommand"]
+        fn local_domain_setup_command(self: &Backend) -> QString;
 
         #[qinvokable]
         #[cxx_name = "removePortForward"]
@@ -591,6 +654,10 @@ pub mod qobject {
         ) -> QMap_QString_QVariant;
 
         #[qinvokable]
+        #[cxx_name = "refreshExportSpace"]
+        fn refresh_export_space(self: Pin<&mut Backend>, name: &QString, include_workspace: bool);
+
+        #[qinvokable]
         #[cxx_name = "exportEnvironment"]
         fn export_environment(
             self: Pin<&mut Backend>,
@@ -642,6 +709,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "saveSecret"]
         fn save_secret(self: Pin<&mut Backend>, name: &QString, value: &QString) -> QString;
+
+        #[qinvokable]
+        #[cxx_name = "isValidSecretName"]
+        fn is_valid_secret_name(&self, name: &QString) -> bool;
 
         #[qinvokable]
         #[cxx_name = "deleteSecret"]
@@ -908,60 +979,62 @@ pub struct BackendRust {
     pub(crate) task_log: QString,
     pub(crate) pending_env_name: QString,
     pub(crate) status_message: QString,
-    error_message: QString,
+    pub(crate) error_message: QString,
     pub(crate) downloading_os_id: QString,
-    system_path: QString,
-    default_system_path: QString,
-    workspace_base: QString,
-    container_workspace_path: QString,
-    os_storage_path: QString,
+    pub(crate) system_path: QString,
+    pub(crate) default_system_path: QString,
+    pub(crate) workspace_base: QString,
+    pub(crate) container_workspace_path: QString,
+    pub(crate) os_storage_path: QString,
     pub(crate) default_workspace_base: QString,
     pub(crate) default_os_storage_path: QString,
-    config_file_path: QString,
-    first_run: bool,
-    presets: QListQVariant,
-    disk_options: QStringList,
-    ram_options: QStringList,
-    cpu_options: QListQVariant,
-    default_preset_id: QString,
-    default_os_id: QString,
-    default_disk: QString,
-    default_ram: QString,
-    default_cpu: i32,
+    pub(crate) config_file_path: QString,
+    pub(crate) first_run: bool,
+    pub(crate) presets: QListQVariant,
+    pub(crate) disk_options: QStringList,
+    pub(crate) ram_options: QStringList,
+    pub(crate) cpu_options: QListQVariant,
+    pub(crate) default_preset_id: QString,
+    pub(crate) default_os_id: QString,
+    pub(crate) default_disk: QString,
+    pub(crate) default_ram: QString,
+    pub(crate) default_cpu: i32,
+    pub(crate) suggested_login_user: QString,
     pub(crate) auto_snapshot_enabled: bool,
-    auto_snapshot_keep: i32,
-    process_limit_options: QStringList,
-    io_limit_options: QStringList,
-    swap_options: QStringList,
-    default_process_limit: QString,
-    default_io_limit: QString,
-    host_swap_available: bool,
-    watchdog_enabled: bool,
+    pub(crate) auto_snapshot_keep: i32,
+    pub(crate) process_limit_options: QStringList,
+    pub(crate) io_limit_options: QStringList,
+    pub(crate) swap_options: QStringList,
+    pub(crate) default_process_limit: QString,
+    pub(crate) default_io_limit: QString,
+    pub(crate) host_swap_available: bool,
+    pub(crate) watchdog_enabled: bool,
     pub(crate) watchdog_disk_warn: i32,
     pub(crate) watchdog_disk_critical: i32,
     pub(crate) watchdog_auto_stop: bool,
-    idle_stop_minutes: i32,
-    idle_stop_options: QListQVariant,
+    pub(crate) idle_stop_minutes: i32,
+    pub(crate) idle_stop_options: QListQVariant,
     pub(crate) stale_days: i32,
-    stale_day_options: QListQVariant,
+    pub(crate) stale_day_options: QListQVariant,
     pub(crate) stale_report: QMapQStringQVariant,
     pub(crate) record_sessions: bool,
-    theme_mode_override: QString,
-    high_contrast: bool,
-    reduce_motion: bool,
+    pub(crate) theme_mode_override: QString,
+    pub(crate) high_contrast: bool,
+    pub(crate) reduce_motion: bool,
     pub(crate) recorded_sessions: QListQVariant,
     pub(crate) operation_history: QListQVariant,
     pub(crate) egress_logs: QListQVariant,
     pub(crate) egress_logs_env_name: QString,
     pub(crate) backup_archives: QListQVariant,
-    diff_excludes: QStringList,
+    pub(crate) export_space_info: QMapQStringQVariant,
+    pub(crate) diff_excludes: QStringList,
     pub(crate) diff_loading: bool,
     pub(crate) diff_entries: QListQVariant,
     pub(crate) diff_summary: QMapQStringQVariant,
     pub(crate) selected_diff_text: QString,
     pub(crate) selected_diff_info: QString,
     pub(crate) secrets_error: QString,
-    secrets_store_path: QString,
+    pub(crate) secrets_store_path: QString,
     pub(crate) environment_secrets: QListQVariant,
     pub(crate) environment_secrets_error: QString,
     pub(crate) environment_secrets_env_name: QString,
@@ -973,17 +1046,21 @@ pub struct BackendRust {
     pub(crate) remember_system_location: bool,
     pub(crate) demo_mode: bool,
     pub(crate) demo_environments: Vec<serde_json::Value>,
+    pub(crate) selected_environment_cache: QMapQStringQVariant,
+    pub(crate) templates_cache: QListQVariant,
+    pub(crate) secrets_list_cache: QListQVariant,
     pub(crate) history_seen_id: String,
     pub(crate) last_images_json: Vec<u8>,
-    pub(crate) last_list_json: Vec<u8>,
     pub(crate) environments_arc: Arc<[Environment]>,
     pub(crate) last_environments_hash: u64,
     pub(crate) last_list_hash: u64,
+    pub(crate) env_config_gen: u64,
     pub(crate) last_alert_thresholds: (i32, i32),
     pub(crate) last_pool_quotas: (i64, i32),
     pub(crate) last_refresh_at: Option<Instant>,
     pub(crate) last_pool_refresh_at: Option<Instant>,
     pub(crate) refresh_in_flight: Arc<AtomicBool>,
+    pub(crate) pending_refresh: Option<(bool, Option<bool>)>,
     pub(crate) stop_flag: Arc<AtomicBool>,
     pub(crate) poll_started: bool,
     pub(crate) window_active: Arc<AtomicBool>,
@@ -992,15 +1069,24 @@ pub struct BackendRust {
     pub(crate) scheduler: Arc<SchedulerState>,
     pub(crate) monitor_active: Arc<AtomicBool>,
     pub(crate) monitor_child: Arc<std::sync::Mutex<Option<std::process::Child>>>,
-    pub(crate) task_watch_active: Arc<AtomicBool>,
+    pub(crate) task_watch_state: Arc<(Mutex<TaskWatchConfig>, Condvar)>,
     pub(crate) diff_generation: Arc<AtomicU64>,
+    pub(crate) file_diff_generation: Arc<AtomicU64>,
+    pub(crate) stale_report_generation: Arc<AtomicU64>,
+    pub(crate) export_space_generation: Arc<AtomicU64>,
+    pub(crate) egress_generation: Arc<AtomicU64>,
+    pub(crate) preflight_generation: Arc<AtomicU64>,
+    pub(crate) backups_refresh_gen: Arc<AtomicU64>,
+    pub(crate) sessions_refresh_gen: Arc<AtomicU64>,
+    pub(crate) prefetch_in_flight: Arc<Mutex<HashSet<String>>>,
     pub(crate) diff_cache: WorkspaceDiffCache,
     pub(crate) log_offset: i64,
-    pub(crate) line_buffer: String,
+    pub(crate) line_buffer: Vec<u8>,
     pub(crate) has_exit_code: bool,
     pub(crate) last_exit_code: i32,
     pub(crate) enter_env_name: String,
     pub(crate) enter_allowlist_snippet: String,
+    pub(crate) enter_session_env: Vec<(String, String)>,
     pub(crate) watchdog_disk_level: HashMap<String, i32>,
     pub(crate) watchdog_cpu_level: HashMap<String, i32>,
     pub(crate) watchdog_cpu_high_streak: HashMap<String, i32>,
@@ -1010,7 +1096,9 @@ pub struct BackendRust {
     pub(crate) idle_warned: HashSet<String>,
     pub(crate) idle_check_in_flight: Arc<AtomicBool>,
     pub(crate) snapshot_size_cache: SnapshotSizeCache,
+    pub(crate) snapshot_size_cache_gen: u64,
     pub(crate) snapshot_sizes_in_flight: Arc<AtomicBool>,
+    pub(crate) pending_snapshot_sizes: bool,
 }
 
 impl Default for BackendRust {
@@ -1024,6 +1112,7 @@ impl Default for BackendRust {
         let default_os = default_os_storage_path();
         let host_swap = host_swap_info();
 
+        let init_state_dir = engine.paths.state_dir.clone();
         Self {
             count: 0,
             environments: QListQVariant::default(),
@@ -1055,6 +1144,12 @@ impl Default for BackendRust {
             default_disk: QString::from("35GiB"),
             default_ram: QString::from("6GiB"),
             default_cpu: 4,
+            suggested_login_user: QString::from(
+                aibox_core::provision::user::derive_default_login_username(
+                    &std::env::var("USER").unwrap_or_default(),
+                )
+                .as_str(),
+            ),
             auto_snapshot_enabled: true,
             auto_snapshot_keep: 5,
             process_limit_options: strings_to_qstringlist(&[
@@ -1091,6 +1186,7 @@ impl Default for BackendRust {
             egress_logs: QListQVariant::default(),
             egress_logs_env_name: QString::default(),
             backup_archives: QListQVariant::default(),
+            export_space_info: QMapQStringQVariant::default(),
             diff_excludes: strings_to_qstringlist(&default_diff_excludes()),
             diff_loading: false,
             diff_entries: QListQVariant::default(),
@@ -1108,17 +1204,21 @@ impl Default for BackendRust {
             remember_system_location: false,
             demo_mode: false,
             demo_environments: Vec::new(),
+            selected_environment_cache: QMapQStringQVariant::default(),
+            templates_cache: QListQVariant::default(),
+            secrets_list_cache: QListQVariant::default(),
             history_seen_id: String::new(),
             last_images_json: Vec::new(),
-            last_list_json: Vec::new(),
             environments_arc: Arc::from(Vec::new()),
             last_environments_hash: 0,
             last_list_hash: 0,
+            env_config_gen: 0,
             last_alert_thresholds: (0, 0),
             last_pool_quotas: (0, 0),
             last_refresh_at: None,
             last_pool_refresh_at: None,
             refresh_in_flight: Arc::new(AtomicBool::new(false)),
+            pending_refresh: None,
             stop_flag: Arc::new(AtomicBool::new(false)),
             poll_started: false,
             window_active: Arc::new(AtomicBool::new(true)),
@@ -1127,15 +1227,32 @@ impl Default for BackendRust {
             scheduler: Arc::new(SchedulerState::default()),
             monitor_active: Arc::new(AtomicBool::new(false)),
             monitor_child: Arc::new(std::sync::Mutex::new(None)),
-            task_watch_active: Arc::new(AtomicBool::new(false)),
+            task_watch_state: Arc::new((
+                Mutex::new(TaskWatchConfig {
+                    state_dir: init_state_dir,
+                    active: false,
+                    stopped: false,
+                    reconfigure_gen: 0,
+                }),
+                Condvar::new(),
+            )),
             diff_generation: Arc::new(AtomicU64::new(0)),
+            file_diff_generation: Arc::new(AtomicU64::new(0)),
+            stale_report_generation: Arc::new(AtomicU64::new(0)),
+            export_space_generation: Arc::new(AtomicU64::new(0)),
+            egress_generation: Arc::new(AtomicU64::new(0)),
+            preflight_generation: Arc::new(AtomicU64::new(0)),
+            backups_refresh_gen: Arc::new(AtomicU64::new(0)),
+            sessions_refresh_gen: Arc::new(AtomicU64::new(0)),
+            prefetch_in_flight: Arc::new(Mutex::new(HashSet::new())),
             diff_cache: WorkspaceDiffCache::default(),
             log_offset: 0,
-            line_buffer: String::new(),
+            line_buffer: Vec::new(),
             has_exit_code: false,
             last_exit_code: -1,
             enter_env_name: String::new(),
             enter_allowlist_snippet: String::new(),
+            enter_session_env: Vec::new(),
             watchdog_disk_level: HashMap::new(),
             watchdog_cpu_level: HashMap::new(),
             watchdog_cpu_high_streak: HashMap::new(),
@@ -1145,16 +1262,25 @@ impl Default for BackendRust {
             idle_warned: HashSet::new(),
             idle_check_in_flight: Arc::new(AtomicBool::new(false)),
             snapshot_size_cache: SnapshotSizeCache::default(),
+            snapshot_size_cache_gen: 0,
             snapshot_sizes_in_flight: Arc::new(AtomicBool::new(false)),
+            pending_snapshot_sizes: false,
         }
     }
 }
 
 impl Drop for BackendRust {
     fn drop(&mut self) {
-        self.stop_flag.store(true, Ordering::Relaxed);
-        self.poll_wake.1.notify_all();
-        self.scheduler.notify_all();
+        self.stop_flag.store(true, Ordering::Release);
+        {
+            let _guard = self.poll_wake.0.lock();
+            self.poll_wake.1.notify_all();
+        }
+        self.scheduler.stop(&self.stop_flag);
+        if let Ok(mut w) = self.task_watch_state.0.lock() {
+            w.stopped = true;
+            self.task_watch_state.1.notify_all();
+        }
         if let Ok(mut guard) = self.monitor_child.lock() {
             if let Some(mut child) = guard.take() {
                 let _ = child.kill();
@@ -1164,470 +1290,10 @@ impl Drop for BackendRust {
     }
 }
 
-impl cxx_qt::Initialize for qobject::Backend {
-    fn initialize(self: Pin<&mut Self>) {}
-}
+pub(crate) use crate::qt_backend_task::{launch_command_in_terminal, spawn_detached};
+pub(crate) use aibox_core::util::paths::find_executable;
 
-impl qobject::Backend {
-    pub fn templates(&self) -> QListQVariant {
-        if self.demo_mode {
-            let tmpls: Vec<serde_json::Value> = self
-                .demo_environments
-                .iter()
-                .filter(|v| v.get("isTemplate").and_then(|b| b.as_bool()) == Some(true))
-                .cloned()
-                .collect();
-            return json_array_to_qvariant_list(&tmpls);
-        }
-        let tmpls: Vec<_> = extract_templates(&self.engine.environments)
-            .into_iter()
-            .cloned()
-            .collect();
-        serialize_to_qvariant_list(&tmpls)
-    }
-
-    pub fn recent_failed_history_count(&self) -> i32 {
-        self.engine.recent_failed_history_count()
-    }
-
-    pub fn backups_dir_path(&self) -> QString {
-        QString::from(
-            aibox_core::backup::backups_dir_path(&self.engine.config.os_storage_path).as_str(),
-        )
-    }
-
-    pub fn secrets_list(&self) -> QListQVariant {
-        let list = self.engine.secrets.secrets_list();
-        serialize_to_qvariant_list(&list)
-    }
-
-    pub fn configure(mut self: Pin<&mut Self>, path: &QString, project_mode: bool) {
-        let path_str = path.to_string();
-        let cwd = std::env::current_dir()
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|_| ".".to_string());
-        let path_opt = if path_str.trim().is_empty() {
-            None
-        } else {
-            Some(path_str.as_str())
-        };
-        let demo_mode = std::env::var("AIBOX_DEMO_MODE")
-            .map(|v| v.trim() == "1")
-            .unwrap_or(false);
-        let mut engine = Engine::new(path_opt, project_mode, &cwd);
-        engine.secrets.reload_secrets(demo_mode);
-
-        let remember_system_location = !project_mode && path_opt.is_none();
-        {
-            let mut rust = self.as_mut().rust_mut();
-            rust.engine = engine;
-            rust.project_mode = project_mode;
-            rust.remember_system_location = remember_system_location;
-            rust.demo_mode = demo_mode;
-        }
-
-        self.as_mut().sync_config_properties();
-        self.as_mut().rebuild_os_catalog();
-
-        {
-            let mut rust = self.as_mut().rust_mut();
-            rust.engine.reload_history();
-            let seen_id = rust.engine.history_seen_id().to_string();
-            let q_hist = json_array_to_qvariant_list(rust.engine.cached_operation_history());
-            rust.history_seen_id = seen_id;
-            rust.operation_history = q_hist;
-        }
-        self.as_mut().operation_history_changed();
-
-        if let Ok(idx_str) = std::env::var("AIBOX_SELECT_INDEX") {
-            if let Ok(idx) = idx_str.trim().parse::<i32>() {
-                self.as_mut().set_selected_index(idx);
-            }
-        }
-
-        if self.demo_mode {
-            {
-                let mut rust = self.as_mut().rust_mut();
-                rust.engine.config.first_run_completed = true;
-                rust.first_run = false;
-            }
-            self.as_mut().first_run_changed();
-            self.as_mut().load_demo_data();
-            return;
-        }
-
-        if !self.first_run {
-            let _ = std::fs::create_dir_all(&self.engine.config.workspace_base);
-            let _ = std::fs::create_dir_all(&self.engine.config.os_storage_path);
-            let _ = std::fs::create_dir_all(&self.engine.paths.state_dir);
-            self.as_mut().refresh_backups();
-            self.as_mut().refresh_recorded_sessions();
-        }
-
-        if find_executable("incus").is_some() {
-            self.as_mut().start_background_workers();
-            self.as_mut().refresh();
-        }
-        self.as_mut().attach_existing_task();
-    }
-
-    pub(crate) fn sync_config_properties(mut self: Pin<&mut Self>) {
-        let (
-            system_path,
-            workspace_base,
-            os_storage_path,
-            config_file_path,
-            first_run,
-            presets,
-            disk_options,
-            ram_options,
-            cpu_options,
-            default_preset_id,
-            default_os_id,
-            default_disk,
-            default_ram,
-            default_cpu,
-            auto_snapshot_enabled,
-            auto_snapshot_keep,
-            watchdog_enabled,
-            watchdog_disk_warn,
-            watchdog_disk_critical,
-            watchdog_auto_stop,
-            idle_stop_minutes,
-            stale_days,
-            record_sessions,
-            theme_mode_override,
-            high_contrast,
-            reduce_motion,
-            diff_excludes,
-            secrets_store_path,
-            secrets_error,
-        ) = {
-            let cfg = &self.engine.config;
-            let paths = &self.engine.paths;
-            (
-                QString::from(paths.system_path.as_str()),
-                QString::from(cfg.workspace_base.as_str()),
-                QString::from(cfg.os_storage_path.as_str()),
-                QString::from(paths.config_file_path.as_str()),
-                !cfg.first_run_completed,
-                serialize_to_qvariant_list(&cfg.presets),
-                strings_to_qstringlist(&cfg.disk_options),
-                strings_to_qstringlist(&cfg.ram_options),
-                i32s_to_qvariant_list(&cfg.cpu_options),
-                QString::from(cfg.default_preset_id.as_str()),
-                QString::from(cfg.default_os_id.as_str()),
-                QString::from(cfg.default_disk.as_str()),
-                QString::from(cfg.default_ram.as_str()),
-                cfg.default_cpu,
-                cfg.auto_snapshot_enabled,
-                cfg.auto_snapshot_keep,
-                cfg.watchdog_enabled,
-                cfg.watchdog_disk_warn,
-                cfg.watchdog_disk_critical,
-                cfg.watchdog_auto_stop,
-                cfg.idle_stop_minutes,
-                cfg.stale_days,
-                cfg.record_sessions,
-                QString::from(cfg.theme_mode_override.as_str()),
-                cfg.high_contrast,
-                cfg.reduce_motion,
-                strings_to_qstringlist(&cfg.diff_excludes),
-                QString::from(self.engine.secrets.secrets_path.as_str()),
-                QString::from(self.engine.secrets.secrets_error.as_str()),
-            )
-        };
-
-        {
-            let mut rust = self.as_mut().rust_mut();
-            rust.system_path = system_path;
-            rust.workspace_base = workspace_base;
-            rust.os_storage_path = os_storage_path;
-            rust.config_file_path = config_file_path;
-            rust.first_run = first_run;
-            rust.presets = presets;
-            rust.disk_options = disk_options;
-            rust.ram_options = ram_options;
-            rust.cpu_options = cpu_options;
-            rust.default_preset_id = default_preset_id;
-            rust.default_os_id = default_os_id;
-            rust.default_disk = default_disk;
-            rust.default_ram = default_ram;
-            rust.default_cpu = default_cpu;
-            rust.auto_snapshot_enabled = auto_snapshot_enabled;
-            rust.auto_snapshot_keep = auto_snapshot_keep;
-            rust.watchdog_enabled = watchdog_enabled;
-            rust.watchdog_disk_warn = watchdog_disk_warn;
-            rust.watchdog_disk_critical = watchdog_disk_critical;
-            rust.watchdog_auto_stop = watchdog_auto_stop;
-            rust.idle_stop_minutes = idle_stop_minutes;
-            rust.stale_days = stale_days;
-            rust.record_sessions = record_sessions;
-            rust.theme_mode_override = theme_mode_override;
-            rust.high_contrast = high_contrast;
-            rust.reduce_motion = reduce_motion;
-            rust.diff_excludes = diff_excludes;
-            rust.secrets_store_path = secrets_store_path;
-            rust.secrets_error = secrets_error;
-        }
-        let swap_options = strings_to_qstringlist(&self.engine.config.swap_options);
-        self.as_mut().rust_mut().swap_options = swap_options;
-
-        self.as_mut().system_path_changed();
-        self.as_mut().workspace_base_changed();
-        self.as_mut().os_storage_path_changed();
-        self.as_mut().config_file_path_changed();
-        self.as_mut().first_run_changed();
-        self.as_mut().create_options_changed();
-        self.as_mut().auto_snapshot_settings_changed();
-        self.as_mut().watchdog_settings_changed();
-        self.as_mut().idle_stop_settings_changed();
-        self.as_mut().stale_report_settings_changed();
-        self.as_mut().record_sessions_settings_changed();
-        self.as_mut().appearance_settings_changed();
-        self.as_mut().diff_excludes_changed();
-        self.as_mut().secrets_changed();
-    }
-
-    pub(crate) fn rebuild_os_catalog(mut self: Pin<&mut Self>) {
-        let downloading = self.downloading_os_id.to_string();
-        let catalog = catalog_for_entries(
-            &self.engine.config.os_catalog,
-            &self.last_images_json,
-            &downloading,
-            &self.engine.config.os_storage_path,
-        );
-        let q_catalog = serialize_to_qvariant_list(&catalog);
-        {
-            let mut rust = self.as_mut().rust_mut();
-            rust.engine.os_catalog = catalog;
-            rust.os_catalog = q_catalog;
-        }
-        self.as_mut().os_catalog_changed();
-    }
-
-    fn load_demo_data(mut self: Pin<&mut Self>) {
-        let state = build_demo_state_now(self.record_sessions, &self.engine.config.os_storage_path);
-        let q_envs = json_array_to_qvariant_list(&state.environments);
-        let count = state.environments.len() as i32;
-        let q_history = json_array_to_qvariant_list(&state.operation_history);
-        let q_backups = json_array_to_qvariant_list(&state.backup_archives);
-        let q_pool = match &state.pool_info {
-            serde_json::Value::Object(map) => json_object_to_qvariant_map(map),
-            _ => QMapQStringQVariant::default(),
-        };
-        let q_sessions = json_array_to_qvariant_list(&state.recorded_sessions);
-
-        {
-            let mut rust = self.as_mut().rust_mut();
-            rust.demo_environments = state.environments;
-            rust.engine.pool_info = StoragePoolInfo {
-                valid: state.pool_valid,
-                name: state.pool_name,
-                driver: state.pool_driver,
-                used_bytes: state.pool_used_bytes,
-                total_bytes: state.pool_total_bytes,
-                used_percent: state.pool_used_percent,
-                size_text: state.pool_size_text,
-                resizable: state.pool_resizable,
-            };
-            if rust.engine.secrets.secrets.is_empty() {
-                rust.engine.secrets.secrets = state.default_secrets;
-            }
-            rust.environments = q_envs;
-            rust.count = count;
-            rust.operation_history = q_history;
-            rust.backup_archives = q_backups;
-            rust.pool_info = q_pool;
-            rust.recorded_sessions = q_sessions;
-        }
-
-        self.as_mut().environments_changed();
-        self.as_mut().count_changed();
-        self.as_mut().selected_index_changed();
-        self.as_mut().operation_history_changed();
-        self.as_mut().backup_archives_changed();
-        self.as_mut().pool_info_changed();
-        self.as_mut().recorded_sessions_changed();
-        self.as_mut().secrets_changed();
-        self.as_mut().refresh_stale_report();
-    }
-
-    pub(crate) fn save_config(&self) -> Result<(), String> {
-        aibox_core::config::model::save(&self.engine.paths.config_file_path, &self.engine.config)
-            .map_err(|e| e.to_string())
-    }
-
-    pub(crate) fn set_status_message(mut self: Pin<&mut Self>, msg: &str) {
-        {
-            let mut rust = self.as_mut().rust_mut();
-            rust.status_message = QString::from(msg);
-        }
-        self.as_mut().status_message_changed();
-    }
-
-    pub(crate) fn set_error_message(mut self: Pin<&mut Self>, msg: &str) {
-        {
-            let mut rust = self.as_mut().rust_mut();
-            rust.error_message = QString::from(msg);
-        }
-        self.as_mut().error_message_changed();
-    }
-
-    pub(crate) fn copy_text_with_status(
-        mut self: Pin<&mut Self>,
-        text: &str,
-        status_msg: &str,
-    ) -> bool {
-        if text.is_empty() {
-            return false;
-        }
-        let q_text = QString::from(text);
-        if !qobject::aibox_clipboard_set_text(&q_text) {
-            return false;
-        }
-        self.as_mut().set_status_message(status_msg);
-        self.as_mut()
-            .schedule_status_clear(Duration::from_millis(3000));
-        true
-    }
-
-    pub(crate) fn workspace_path_for(&self, name: &str) -> String {
-        let pairs: Vec<(&str, &str)> = self
-            .engine
-            .environments
-            .iter()
-            .map(|e| (e.name.as_str(), e.workspace_path.as_str()))
-            .collect();
-        aibox_core::util::paths::workspace_path_for(
-            &self.engine.config.workspace_base,
-            &pairs,
-            name,
-        )
-    }
-
-    pub fn set_selected_index(mut self: Pin<&mut Self>, index: i32) {
-        if index == self.selected_index {
-            return;
-        }
-        {
-            let mut rust = self.as_mut().rust_mut();
-            rust.selected_index = index;
-        }
-        self.as_mut().selected_index_changed();
-    }
-
-    pub fn primary_action(mut self: Pin<&mut Self>) {
-        let next_count = self.count + 1;
-        {
-            let mut rust = self.as_mut().rust_mut();
-            rust.count = next_count;
-        }
-        self.as_mut().count_changed();
-        if let Some(env) = self.engine.selected_environment(self.selected_index) {
-            let name = QString::from(env.name.as_str());
-            self.as_mut().enter_environment(&name);
-        }
-    }
-
-    pub fn clear_error(mut self: Pin<&mut Self>) {
-        if !self.error_message.is_empty() {
-            {
-                let mut rust = self.as_mut().rust_mut();
-                rust.error_message = QString::default();
-            }
-            self.as_mut().error_message_changed();
-        }
-    }
-
-    pub fn path_to_url(&self, path: &QString) -> QUrl {
-        let raw = path.to_string();
-        let home = aibox_core::util::paths::home_dir()
-            .to_string_lossy()
-            .to_string();
-        let mut p = if raw.trim().is_empty() {
-            home.clone()
-        } else {
-            clean_path(&raw)
-        };
-        while !p.is_empty() && !Path::new(&p).exists() {
-            let parent = Path::new(&p)
-                .parent()
-                .map(|pp| pp.to_string_lossy().to_string())
-                .unwrap_or_default();
-            if parent == p || parent.is_empty() {
-                break;
-            }
-            p = parent;
-        }
-        if p.is_empty() || !Path::new(&p).exists() {
-            p = home;
-        }
-        QUrl::from_local_file(&QString::from(p.as_str()))
-    }
-
-    pub fn local_path(&self, url: &QUrl) -> QString {
-        url.to_local_file().unwrap_or_default()
-    }
-
-    pub fn environment_secrets_store_path(&self, env_name: &QString) -> QString {
-        QString::from(
-            aibox_core::secrets::store::environment_secrets_store_path(
-                &self.engine.secrets.secrets_path,
-                &env_name.to_string(),
-            )
-            .as_str(),
-        )
-    }
-
-    pub fn admin_fix_command(&self, message: &QString) -> QString {
-        QString::from(aibox_core::task::files::admin_fix_command(&message.to_string()).as_str())
-    }
-}
-
-pub(crate) fn spawn_detached(
-    program: &str,
-    args: &[&str],
-    cwd: Option<&str>,
-) -> Result<u32, String> {
-    use std::os::unix::process::CommandExt;
-    let mut cmd = Command::new(program);
-    cmd.args(args);
-    if let Some(dir) = cwd {
-        if !dir.is_empty() {
-            cmd.current_dir(dir);
-        }
-    }
-    cmd.stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    // SAFETY: `setsid()` is async-signal-safe and detaches the child into its own session.
-    unsafe {
-        cmd.pre_exec(|| {
-            libc::setsid();
-            Ok(())
-        });
-    }
-    cmd.spawn()
-        .map(|child| child.id())
-        .map_err(|e| e.to_string())
-}
-
-pub(crate) fn launch_command_in_terminal(shell_cmd: &str) {
-    if find_executable("xdg-terminal-exec").is_some() {
-        let _ = spawn_detached("xdg-terminal-exec", &["sh", "-c", shell_cmd], None);
-    } else if find_executable("foot").is_some() {
-        let _ = spawn_detached("foot", &["sh", "-c", shell_cmd], None);
-    }
-}
-
-pub(crate) fn find_executable(name: &str) -> Option<String> {
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
-        let candidate = dir.join(name);
-        if candidate.is_file() {
-            return Some(candidate.to_string_lossy().to_string());
-        }
-    }
-    None
+/// Error text shared by the guards that refuse an unknown environment name.
+pub(crate) fn environment_not_found_message(name: &str) -> String {
+    format!("Environment '{name}' was not found.")
 }

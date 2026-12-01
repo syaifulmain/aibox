@@ -3,8 +3,9 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use std::pin::Pin;
 use std::process::{Command, Stdio};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cxx_qt::{CxxQtType, Threading};
@@ -29,6 +30,7 @@ use aibox_core::workspace::file_access::{
 };
 use aibox_core::workspace::mounts::{
     prepare_add_extra_mount, remove_extra_mount_script, validate_extra_mount_path,
+    AddExtraMountRequest,
 };
 use aibox_core::workspace::paste::{
     pasted_image_container_path, prepare_pasted_image_path, prune_stale_pasted_images,
@@ -54,20 +56,26 @@ impl qobject::Backend {
 
     pub fn enable_file_access(mut self: Pin<&mut Self>, name: &QString) -> QString {
         let name_s = name.to_string();
-        let env = if name_s.is_empty() {
-            None
-        } else {
-            environment_by_name(&self.engine.environments, &name_s)
-        };
-        let env_exists = env.is_some();
-        let is_template = env.as_ref().is_some_and(|e| e.is_template);
-        let is_running = env.as_ref().is_some_and(|e| e.running);
+        let target = self.lifecycle_target(&name_s);
+        let is_template = target.as_ref().is_some_and(|target| target.is_template());
+        let is_running = target.as_ref().is_some_and(|target| target.is_running());
 
-        if let Err(err) =
-            validate_enable_file_access(&name_s, *self.busy(), env_exists, is_template, is_running)
-        {
+        if let Err(err) = validate_enable_file_access(
+            &name_s,
+            *self.busy(),
+            target.is_some(),
+            is_template,
+            is_running,
+        ) {
             self.as_mut().set_error_message(&err);
             return QString::from(err.as_str());
+        }
+
+        if self.demo_mode {
+            // Demo mode has no host listener to spawn and must not write state.
+            self.as_mut()
+                .set_status_message(&format!("[Demo] Root file access enabled for '{name_s}'."));
+            return QString::default();
         }
 
         let state_dir = self.engine.paths.state_dir.clone();
@@ -119,38 +127,50 @@ impl qobject::Backend {
             return QString::from(msg);
         }
 
-        let mut listening = false;
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while Instant::now() < deadline {
-            if !file_access_process_alive(pid, &name_s) {
-                break;
-            }
-            if is_local_tcp_port_listening(port) {
-                listening = true;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(60));
-        }
-
-        if !listening {
-            let detail = read_file_access_failure_detail(&log_path);
-            stop_file_access_process(&state_dir, &name_s);
-            let msg = if detail.is_empty() {
-                format!("Root file access failed to start on 127.0.0.1:{port}.")
-            } else {
-                format!("Root file access failed to start: {detail}")
-            };
-            self.as_mut().set_error_message(&msg);
-            return QString::from(msg.as_str());
-        }
-
-        let url = file_access_url(port);
-        self.as_mut().sync_environments_from_engine();
-        self.as_mut().set_error_message("");
         self.as_mut()
-            .set_status_message(&format!("Root file access enabled: {url}"));
-        self.as_mut()
-            .schedule_status_clear(Duration::from_millis(3000));
+            .set_status_message(&format!("Starting root file access on 127.0.0.1:{port}..."));
+        let qt_thread = self.qt_thread();
+        std::thread::spawn(move || {
+            let mut listening = false;
+            let deadline = Instant::now() + Duration::from_secs(3);
+            // `spawn_detached` returns right after fork, so the child can still
+            // carry the parent's command line for a moment. Poll the port only;
+            // PID identity is re-checked before any later kill.
+            while Instant::now() < deadline {
+                if is_local_tcp_port_listening(port) {
+                    listening = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(60));
+            }
+
+            if !listening {
+                let detail = read_file_access_failure_detail(&log_path);
+                stop_file_access_process(&state_dir, &name_s);
+                let msg = if detail.is_empty() {
+                    format!("Root file access failed to start on 127.0.0.1:{port}.")
+                } else {
+                    format!("Root file access failed to start: {detail}")
+                };
+                let _ = qt_thread.queue(move |mut backend| {
+                    backend.as_mut().set_status_message("");
+                    backend.as_mut().set_error_message(&msg);
+                });
+                return;
+            }
+
+            let url = file_access_url(port);
+            let _ = qt_thread.queue(move |mut backend| {
+                backend.as_mut().sync_environments_from_engine();
+                backend.as_mut().set_error_message("");
+                backend
+                    .as_mut()
+                    .set_status_message(&format!("Root file access enabled: {url}"));
+                backend
+                    .as_mut()
+                    .schedule_status_clear(Duration::from_millis(3000));
+            });
+        });
         QString::default()
     }
 
@@ -168,7 +188,7 @@ impl qobject::Backend {
             .schedule_status_clear(Duration::from_millis(3000));
     }
 
-    pub fn open_file_access(mut self: Pin<&mut Self>, name: &QString) {
+    pub fn open_file_access(self: Pin<&mut Self>, name: &QString) {
         let name_s = name.to_string();
         if name_s.is_empty() {
             return;
@@ -181,37 +201,43 @@ impl qobject::Backend {
             return;
         }
 
-        let has_handler = Command::new("gio")
-            .args(["mime", "x-scheme-handler/sftp"])
-            .env("LC_ALL", "C")
-            .output()
-            .is_ok_and(|out| {
-                out.status.success()
-                    && !String::from_utf8_lossy(&out.stdout).contains("No default applications")
-            });
-        if has_handler && spawn_detached("xdg-open", &[&url], None).is_ok() {
-            return;
-        }
-
-        for fm in ["nautilus", "dolphin", "thunar", "nemo", "pcmanfm", "caja"] {
-            if find_executable(fm).is_none() {
-                continue;
-            }
-            let res = if fm == "nautilus" {
-                spawn_detached(fm, &["-w", &url], None)
-            } else {
-                spawn_detached(fm, &[&url], None)
-            };
-            if res.is_ok() {
+        let qt_thread = self.qt_thread();
+        std::thread::spawn(move || {
+            let has_handler = Command::new("gio")
+                .args(["mime", "x-scheme-handler/sftp"])
+                .env("LC_ALL", "C")
+                .output()
+                .is_ok_and(|out| {
+                    out.status.success()
+                        && !String::from_utf8_lossy(&out.stdout).contains("No default applications")
+                });
+            if has_handler && spawn_detached("xdg-open", &[&url], None).is_ok() {
                 return;
             }
-        }
 
-        self.as_mut()
-            .copy_text_with_status(&url, "Copied SFTP URL to clipboard.");
-        self.as_mut().set_error_message(
-            "No file manager accepted the SFTP URL; it has been copied to the clipboard.",
-        );
+            for fm in ["nautilus", "dolphin", "thunar", "nemo", "pcmanfm", "caja"] {
+                if find_executable(fm).is_none() {
+                    continue;
+                }
+                let res = if fm == "nautilus" {
+                    spawn_detached(fm, &["-w", &url], None)
+                } else {
+                    spawn_detached(fm, &[&url], None)
+                };
+                if res.is_ok() {
+                    return;
+                }
+            }
+
+            let _ = qt_thread.queue(move |mut backend| {
+                backend
+                    .as_mut()
+                    .copy_text_with_status(&url, "Copied SFTP URL to clipboard.");
+                backend.as_mut().set_error_message(
+                    "No file manager accepted the SFTP URL; it has been copied to the clipboard.",
+                );
+            });
+        });
     }
 
     pub fn paste_image_to_workspace(mut self: Pin<&mut Self>, name: &QString) -> QString {
@@ -308,18 +334,21 @@ impl qobject::Backend {
             })
             .unwrap_or_default();
 
-        let prepared = match prepare_add_extra_mount(
-            &name_s,
-            *self.busy(),
-            &host_path.to_string(),
-            &mount_name.to_string(),
-            read_only,
-            confirm_read_write,
-            &forbidden,
-            env.is_some(),
-            &existing_mounts,
-        ) {
-            Ok(p) => p,
+        let environment_name = name.to_string();
+        let host_path_text = host_path.to_string();
+        let mount_name_text = mount_name.to_string();
+        let prepared = match prepare_add_extra_mount(&AddExtraMountRequest {
+            environment_name: &environment_name,
+            is_busy: *self.busy(),
+            host_path: &host_path_text,
+            mount_name: &mount_name_text,
+            is_read_only: read_only,
+            has_confirmed_read_write: confirm_read_write,
+            forbidden_config_paths: &forbidden,
+            has_existing_environment: env.is_some(),
+            existing_mounts: &existing_mounts,
+        }) {
+            Ok(prepared) => prepared,
             Err(err) => return QString::from(err.as_str()),
         };
         let mode_label = if read_only { "RO" } else { "RW" };
@@ -330,7 +359,7 @@ impl qobject::Backend {
             ),
             &prepared.script,
             "",
-            &name_s,
+            &environment_name,
         );
         QString::default()
     }
@@ -356,6 +385,11 @@ impl qobject::Backend {
         if name_s.is_empty() || snap_s.is_empty() {
             return;
         }
+
+        // Invalidate any in-flight diff or file-diff workers before early-return paths.
+        let gen = self.diff_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let gen_ref = self.diff_generation.clone();
+        self.file_diff_generation.fetch_add(1, Ordering::SeqCst);
 
         {
             let mut rust = self.as_mut().rust_mut();
@@ -422,9 +456,10 @@ impl qobject::Backend {
 
         let excludes = self.engine.config.diff_excludes.clone();
         let ws_mtime = workspace_root_mtime_nanos(&ws_path);
+        let snap_mtime = workspace_root_mtime_nanos(&snap_path);
         if let Some(cached) = self
             .diff_cache
-            .get(&name_s, &snap_s, ws_mtime, &excludes)
+            .get(&name_s, &snap_s, ws_mtime, snap_mtime, &excludes)
             .cloned()
         {
             let q_entries = serialize_to_qvariant_list(&cached.entries);
@@ -439,8 +474,6 @@ impl qobject::Backend {
             return;
         }
 
-        let gen = self.diff_generation.fetch_add(1, Ordering::SeqCst) + 1;
-        let gen_ref = self.diff_generation.clone();
         let args = build_workspace_diff_args(&snap_path, &ws_path, &excludes);
 
         let initial_summary = serde_json::json!({
@@ -524,7 +557,7 @@ impl qobject::Backend {
                         match reader.read_line(&mut line) {
                             Ok(0) | Err(_) => break,
                             Ok(_) => {
-                                if tx.send(line.clone()).is_err() {
+                                if tx.send(std::mem::take(&mut line)).is_err() {
                                     break;
                                 }
                             }
@@ -538,6 +571,7 @@ impl qobject::Backend {
             let mut timed_out = false;
             let mut pending_entries = 0_usize;
             let mut last_emit = Instant::now();
+            let partial_seq = Arc::new(AtomicU64::new(0));
 
             loop {
                 if gen_ref.load(Ordering::SeqCst) != gen {
@@ -569,19 +603,31 @@ impl qobject::Backend {
                     }
                 }
 
-                if pending_entries >= 50
-                    || (pending_entries > 0 && last_emit.elapsed() >= Duration::from_millis(120))
-                {
+                if pending_entries > 0 && last_emit.elapsed() >= Duration::from_millis(120) {
                     pending_entries = 0;
                     last_emit = Instant::now();
                     let partial = parser.snapshot_result(&snap_s);
+                    let entries_json = match serde_json::to_value(&partial.entries) {
+                        Ok(serde_json::Value::Array(arr)) => arr,
+                        _ => Vec::new(),
+                    };
+                    let summary_json = serde_json::to_value(&partial.summary).ok();
+                    let seq = partial_seq.fetch_add(1, Ordering::SeqCst) + 1;
+                    let seq_ref = Arc::clone(&partial_seq);
                     let gen_partial = gen_ref.clone();
                     let _ = qt_thread.queue(move |mut qobject| {
-                        if gen_partial.load(Ordering::SeqCst) != gen {
+                        if gen_partial.load(Ordering::SeqCst) != gen
+                            || seq_ref.load(Ordering::SeqCst) != seq
+                        {
                             return;
                         }
-                        let q_entries = serialize_to_qvariant_list(&partial.entries);
-                        let q_summary = serialize_to_qvariant_map(&partial.summary);
+                        let q_entries = json_array_to_qvariant_list(&entries_json);
+                        let q_summary = match summary_json {
+                            Some(serde_json::Value::Object(ref map)) => {
+                                crate::qt_convert::json_object_to_qvariant_map(map)
+                            }
+                            _ => Default::default(),
+                        };
                         {
                             let mut rust = qobject.as_mut().rust_mut();
                             rust.diff_loading = true;
@@ -597,6 +643,7 @@ impl qobject::Backend {
                 }
             }
 
+            partial_seq.fetch_add(1, Ordering::SeqCst);
             let status = child.wait();
             let _ = stdout_handle.join();
             let stderr_text = stderr_handle.join().unwrap_or_default();
@@ -628,16 +675,26 @@ impl qobject::Backend {
             }
 
             let res = parser.snapshot_result(&snap_s);
+            let entries_json = match serde_json::to_value(&res.entries) {
+                Ok(serde_json::Value::Array(arr)) => arr,
+                _ => Vec::new(),
+            };
+            let summary_json = serde_json::to_value(&res.summary).ok();
             let _ = qt_thread.queue(move |mut qobject| {
                 if gen_ref.load(Ordering::SeqCst) != gen {
                     return;
                 }
-                let q_entries = serialize_to_qvariant_list(&res.entries);
-                let q_summary = serialize_to_qvariant_map(&res.summary);
+                let q_entries = json_array_to_qvariant_list(&entries_json);
+                let q_summary = match summary_json {
+                    Some(serde_json::Value::Object(ref map)) => {
+                        crate::qt_convert::json_object_to_qvariant_map(map)
+                    }
+                    _ => Default::default(),
+                };
                 {
                     let mut rust = qobject.as_mut().rust_mut();
                     rust.diff_cache
-                        .insert(&name_s, &snap_s, ws_mtime, excludes, res);
+                        .insert(&name_s, &snap_s, ws_mtime, snap_mtime, excludes, res);
                     rust.diff_loading = false;
                     rust.diff_entries = q_entries;
                     rust.diff_summary = q_summary;
@@ -658,6 +715,7 @@ impl qobject::Backend {
         let snap_s = snapshot_name.to_string();
         let rel_s = relative_path.to_string();
         let status_s = status.to_string();
+        let file_gen = self.file_diff_generation.fetch_add(1, Ordering::SeqCst) + 1;
 
         if name_s.is_empty() || snap_s.is_empty() || !is_safe_relative_path(&rel_s) {
             {
@@ -701,6 +759,7 @@ impl qobject::Backend {
             }
             FileDiffPrep::RunDiff { args } => args,
         };
+        let file_gen_ref = Arc::clone(&self.file_diff_generation);
         let qt_thread = self.qt_thread();
         std::thread::spawn(move || {
             let out = Command::new("diff").args(&args).output();
@@ -714,6 +773,9 @@ impl qobject::Backend {
                 Err(e) => (String::new(), format!("Failed to run diff: {e}")),
             };
             let _ = qt_thread.queue(move |mut qobject| {
+                if file_gen_ref.load(Ordering::SeqCst) != file_gen {
+                    return;
+                }
                 {
                     let mut rust = qobject.as_mut().rust_mut();
                     rust.selected_diff_text = QString::from(text.as_str());
@@ -763,6 +825,12 @@ impl qobject::Backend {
             }
             self.as_mut()
                 .set_status_message(&format!("[Demo] Restored '{rel_s}' from '{snap_s}'."));
+            {
+                let mut rust = self.as_mut().rust_mut();
+                rust.selected_diff_text = QString::default();
+                rust.selected_diff_info = QString::default();
+            }
+            self.as_mut().selected_diff_changed();
             return QString::default();
         }
 

@@ -61,7 +61,7 @@ fn load_json_map(path: &Path) -> HashMap<String, Value> {
 }
 
 #[test]
-fn qml_strings_have_danish_translations_and_valid_placeholders() {
+fn qml_strings_have_valid_english_catalog() {
     let root = repo_root();
     let qml_dir = root.join("src/qml");
     let mut qml_files = Vec::new();
@@ -79,35 +79,8 @@ fn qml_strings_have_danish_translations_and_valid_placeholders() {
         }
     }
 
-    let da_path = root.join("src/i18n/da.json");
     let en_path = root.join("src/i18n/en.json");
-    let da_map = load_json_map(&da_path);
     let en_map = load_json_map(&en_path);
-
-    let missing_in_da: Vec<&str> = qml_keys
-        .iter()
-        .filter(|k| !da_map.contains_key(k.as_str()))
-        .map(String::as_str)
-        .collect();
-    assert!(
-        missing_in_da.is_empty(),
-        "QML qsTr() strings missing from src/i18n/da.json ({}):\n  {}",
-        missing_in_da.len(),
-        missing_in_da.join("\n  ")
-    );
-
-    let mut orphan_da: Vec<&str> = da_map
-        .keys()
-        .filter(|k| !qml_keys.contains(k.as_str()))
-        .map(String::as_str)
-        .collect();
-    orphan_da.sort_unstable();
-    assert!(
-        orphan_da.is_empty(),
-        "Orphan keys in src/i18n/da.json not used in src/qml/ ({}):\n  {}",
-        orphan_da.len(),
-        orphan_da.join("\n  ")
-    );
 
     let mut orphan_en: Vec<&str> = en_map
         .keys()
@@ -122,15 +95,26 @@ fn qml_strings_have_danish_translations_and_valid_placeholders() {
         orphan_en.join("\n  ")
     );
 
-    for path in [&da_path, &en_path] {
-        let bytes = fs::read(path).expect("read catalog");
-        let mismatches = find_placeholder_mismatches(&bytes)
-            .unwrap_or_else(|e| panic!("parse {}: {e}", path.display()));
-        assert!(
-            mismatches.is_empty(),
-            "Placeholder mismatches in {}:\n{:#?}",
-            path.display(),
-            mismatches
-        );
-    }
+    let mut missing_en: Vec<&str> = qml_keys
+        .iter()
+        .filter(|k| !en_map.contains_key(k.as_str()))
+        .map(String::as_str)
+        .collect();
+    missing_en.sort_unstable();
+    assert!(
+        missing_en.is_empty(),
+        "Missing keys in src/i18n/en.json used in src/qml/ ({}):\n  {}",
+        missing_en.len(),
+        missing_en.join("\n  ")
+    );
+
+    let bytes = fs::read(&en_path).expect("read catalog");
+    let mismatches = find_placeholder_mismatches(&bytes)
+        .unwrap_or_else(|e| panic!("parse {}: {e}", en_path.display()));
+    assert!(
+        mismatches.is_empty(),
+        "Placeholder mismatches in {}:\n{:#?}",
+        en_path.display(),
+        mismatches
+    );
 }

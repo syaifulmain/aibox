@@ -75,7 +75,7 @@ mod tests {
 
     #[test]
     fn parses_instance_lifecycle_event_and_ignores_unknown_fields() {
-        let line = r#"{"timestamp":"2026-11-18T10:00:00Z","type":"lifecycle","project":"default","metadata":{"action":"instance-started","source":"/1.0/instances/mybox","requestor":{"username":"saep"}}}"#;
+        let line = r#"{"timestamp":"2026-11-18T10:00:00Z","type":"lifecycle","project":"default","metadata":{"action":"instance-started","source":"/1.0/instances/mybox","requestor":{"username":"demo"}}}"#;
         let ev = parse_lifecycle_event(line).expect("parse lifecycle event");
         assert_eq!(ev.action, "instance-started");
         assert_eq!(ev.instance_name.as_deref(), Some("mybox"));

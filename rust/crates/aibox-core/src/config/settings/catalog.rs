@@ -12,7 +12,10 @@ use crate::config::defaults::{
 use crate::config::error::ConfigError;
 use crate::config::model::Config;
 use crate::util::csv::parse_csv;
-use crate::util::size::{validated_cpu_options, validated_size_options, validated_swap_options};
+use crate::util::size::{
+    validated_cpu_options, validated_size_options, validated_swap_options, MAX_CPU_OPTIONS_CORES,
+    MIN_CPU_OPTIONS_CORES,
+};
 
 fn os_id_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -207,17 +210,14 @@ pub fn save_create_options(
 
     let mut cpu_values = Vec::new();
     for raw in parse_csv(cpu_csv) {
+        let message = format!(
+            "CPU core values must be whole numbers between {MIN_CPU_OPTIONS_CORES} and {MAX_CPU_OPTIONS_CORES}."
+        );
         let Ok(cores) = raw.trim().parse::<i32>() else {
-            return Err(ConfigError::invalid(
-                "cpuOptions",
-                "CPU core values must be whole numbers between 1 and 1024.",
-            ));
+            return Err(ConfigError::invalid("cpuOptions", message));
         };
-        if !(1..=1024).contains(&cores) {
-            return Err(ConfigError::invalid(
-                "cpuOptions",
-                "CPU core values must be whole numbers between 1 and 1024.",
-            ));
+        if !(MIN_CPU_OPTIONS_CORES..=MAX_CPU_OPTIONS_CORES).contains(&cores) {
+            return Err(ConfigError::invalid("cpuOptions", message));
         }
         cpu_values.push(Value::from(cores));
     }

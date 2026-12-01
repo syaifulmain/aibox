@@ -89,7 +89,8 @@ ColumnLayout {
                 Rectangle {
                     Layout.fillWidth: true
                     visible: index > 0
-                    height: Style.hairline
+                    Layout.preferredHeight: Style.hairline
+                    Layout.maximumHeight: Style.hairline
                     color: theme.borderSubtle
                 }
 

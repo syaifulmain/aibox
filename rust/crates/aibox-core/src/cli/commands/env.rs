@@ -1,11 +1,14 @@
-use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::fs::{self, OpenOptions};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 use chrono::{Local, Utc};
 use serde_json::Value;
 
 use crate::cli::commands::{require_environment, run_script_with_task_lock, to_json_qt_indented};
 use crate::cli::{CliIo, ExitCode, ParsedArgs};
+use crate::display::{
+    combine_scripts, detect_host_dbus, stop_dbus_bridge_script_with, SessionBridgePlans,
+};
 use crate::engine::Engine;
 use crate::history::{record_operation_history, RecordOperationParams};
 use crate::incus::list::Environment;
@@ -13,15 +16,22 @@ use crate::network::acl::build_allowlist_refresh_if_needed;
 use crate::network::allowlist::SystemResolver;
 use crate::process::CommandRunner;
 use crate::provision::lifecycle::{
-    build_prepare_script, enter_incus_exec_args, exec_incus_command_args, start_environment_script,
-    stop_environment_script,
+    build_enter_incus_exec_args, build_exec_incus_command_args, build_prepare_enter_script,
+    build_start_environment_script, build_stop_environment_script, DesktopRefreshMode,
+    EnterExecSpec, ExecCommandSpec, PrepareEnterScriptSpec,
 };
-use crate::secrets::inject::push_environment_secrets_to_container;
+use crate::provision::user::build_runtime_dir_owner_snippet;
+use crate::secrets::inject::push_environment_secrets_to_container_redacting;
+use crate::secrets::zeroize_string;
+use crate::services::system_diff::{
+    capture_system_state_script, diff_system_state, format_system_change_summary,
+    parse_system_state,
+};
 use crate::session::{
     prepare_recorded_session_paths, prune_recorded_sessions, redact_session_log_file,
-    sessions_dir_path,
+    sessions_dir_path, DEFAULT_PRUNE_MAX_PER_ENV, DEFAULT_PRUNE_MAX_TOTAL_BYTES,
 };
-use crate::snapshot::auto::decide_auto_snapshot;
+use crate::snapshot::auto::{decide_auto_snapshot, AutoSnapshotRequest};
 use crate::snapshot::workspace::container_workspace_path_for;
 use crate::workspace::file_access::attach_file_access_fields;
 
@@ -29,18 +39,18 @@ fn build_auto_snapshot_if_needed(engine: &Engine, env: &Environment) -> String {
     let now = Local::now();
     let now_epoch = now.timestamp();
     let now_local_stamp = now.format("%Y%m%d-%H%M%S").to_string();
-    decide_auto_snapshot(
-        &env.name,
-        env.is_template,
-        env.auto_snapshot_enabled,
-        &env.snapshots,
-        &env.workspace_path,
-        env.workspace_snapshot_enabled,
-        engine.config.auto_snapshot_keep,
-        None,
+    decide_auto_snapshot(&AutoSnapshotRequest {
+        environment_name: &env.name,
+        is_template: env.is_template,
+        is_auto_snapshot_enabled: env.auto_snapshot_enabled,
+        snapshots: &env.snapshots,
+        workspace_path: &env.workspace_path,
+        is_workspace_snapshot_enabled: env.workspace_snapshot_enabled,
+        keep_count: engine.config.auto_snapshot_keep,
+        last_attempt_epoch: None,
         now_epoch,
-        &now_local_stamp,
-    )
+        now_local_stamp: &now_local_stamp,
+    })
     .unwrap_or_default()
 }
 
@@ -55,16 +65,34 @@ fn build_allowlist_refresh_for_env(env: &Environment) -> String {
     )
 }
 
-fn prepare_environment_script(engine: &Engine, env: &Environment) -> String {
+fn prepare_environment_script_with_plans(
+    engine: &Engine,
+    env: &Environment,
+    plans: &SessionBridgePlans,
+) -> String {
     let auto_snap = build_auto_snapshot_if_needed(engine, env);
     let allow_refresh = build_allowlist_refresh_for_env(env);
-    build_prepare_script(&env.name, &auto_snap, &allow_refresh)
+    let mut session = plans.build_bridge_script();
+    if let Some(user) = env.login_user() {
+        let runtime_dir_snippet =
+            build_runtime_dir_owner_snippet(&env.name, &user, &plans.session_env());
+        if !runtime_dir_snippet.is_empty() {
+            session = combine_scripts(&[session, runtime_dir_snippet]);
+        }
+    }
+    build_prepare_enter_script(&PrepareEnterScriptSpec {
+        environment_name: &env.name,
+        auto_snapshot_snippet: &auto_snap,
+        allowlist_refresh_snippet: &allow_refresh,
+        desktop_refresh: DesktopRefreshMode::BridgeScript(&session),
+    })
 }
 
 fn start_environment_script_for(engine: &Engine, env: &Environment) -> String {
     let auto_snap = build_auto_snapshot_if_needed(engine, env);
     let allow_refresh = build_allowlist_refresh_for_env(env);
-    start_environment_script(&env.name, &auto_snap, &allow_refresh)
+    let session = SessionBridgePlans::for_environment(env).build_bridge_script();
+    build_start_environment_script(&env.name, &auto_snap, &allow_refresh, &session)
 }
 
 fn stop_environment_script_for(
@@ -77,31 +105,25 @@ fn stop_environment_script_for(
     } else {
         String::new()
     };
-    stop_environment_script(&env.name, include_auto_snapshot, &auto_snap)
+    let dbus_stop = if env.dbus_enabled && !crate::provision::is_vm_environment_type(&env.env_type)
+    {
+        stop_dbus_bridge_script_with(&env.name, &detect_host_dbus())
+    } else {
+        String::new()
+    };
+    build_stop_environment_script(&env.name, include_auto_snapshot, &auto_snap, &dbus_stop)
 }
 
 fn find_executable(name: &str) -> bool {
-    let Some(path_var) = std::env::var_os("PATH") else {
-        return false;
-    };
-    for dir in std::env::split_paths(&path_var) {
-        let candidate = dir.join(name);
-        if candidate.is_file() {
-            if let Ok(meta) = fs::metadata(&candidate) {
-                if meta.permissions().mode() & 0o111 != 0 {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+    crate::util::paths::find_executable_binary(name).is_some()
 }
 
-fn run_pre_steps_for_exec(
+fn run_pre_steps_for_exec_with_plans(
     engine: &Engine,
     io: &mut dyn CliIo,
     runner: &dyn CommandRunner,
     env: &Environment,
+    plans: &SessionBridgePlans,
     label: &str,
 ) -> i32 {
     if !engine.acquire_cli_task_lock(label, &env.name) {
@@ -109,7 +131,7 @@ fn run_pre_steps_for_exec(
         return ExitCode::Busy.as_i32();
     }
 
-    let script = prepare_environment_script(engine, env);
+    let script = prepare_environment_script_with_plans(engine, env, plans);
     let out = runner.run("/bin/bash", &["-c", &script]);
     let mut combined = String::new();
     combined.push_str(&out.std_out);
@@ -153,7 +175,16 @@ fn push_secrets_for_env(engine: &Engine, env: &Environment) -> Result<String, St
         engine
             .secrets
             .resolve_environment_secrets(&env.name, &env.secret_names, false)?;
-    Ok(push_environment_secrets_to_container(&env.name, &resolved)?.unwrap_or_default())
+    let owner = env.login_user().map(|u| (u.uid, u.gid));
+    // Redact every known value, not only the ones pushed: `incus` may echo a
+    // secret that belongs to another environment.
+    let mut known_values = engine.secrets.all_secret_values();
+    let pushed =
+        push_environment_secrets_to_container_redacting(&env.name, &resolved, owner, &known_values);
+    for value in &mut known_values {
+        zeroize_string(value);
+    }
+    Ok(pushed?.unwrap_or_default())
 }
 
 pub fn run_list(engine: &mut Engine, io: &mut dyn CliIo, runner: &dyn CommandRunner) -> i32 {
@@ -185,11 +216,13 @@ pub fn run_enter(
         Err(rc) => return rc,
     };
 
-    let pre_rc = run_pre_steps_for_exec(
+    let plans = SessionBridgePlans::for_environment(&env);
+    let pre_rc = run_pre_steps_for_exec_with_plans(
         engine,
         io,
         runner,
         &env,
+        &plans,
         &format!("Entering '{}' (CLI)", parsed.env_name),
     );
     if pre_rc != 0 {
@@ -204,21 +237,39 @@ pub fn run_enter(
         }
     };
 
-    let display = std::env::var("DISPLAY").unwrap_or_default();
     let term = std::env::var("TERM").unwrap_or_default();
     let c_ws_path = container_workspace_path_for(&parsed.env_name, false);
-    let exec_args = enter_incus_exec_args(
-        &parsed.env_name,
-        &remote_env_path,
-        &c_ws_path,
-        &display,
-        &term,
-    );
+    let session_env = plans.session_env();
+    let login_user = env.login_user();
+    // The plan owns DISPLAY when desktop integration is on; passing an empty
+    // display keeps Off purely headless instead of falling back to `:0`.
+    let exec_args = build_enter_incus_exec_args(&EnterExecSpec {
+        environment_name: &parsed.env_name,
+        remote_env_path: &remote_env_path,
+        container_workspace_path: &c_ws_path,
+        display: "",
+        term: &term,
+        extra_env: &session_env,
+        login_user: login_user.as_ref(),
+        use_legacy_display_fallback: false,
+    });
 
     if env.record_enabled && find_executable("script") {
         if let Some((log_file, timing_file)) =
             prepare_recorded_session_paths(&engine.paths.state_dir, &parsed.env_name)
         {
+            for path in [&log_file, &timing_file] {
+                if OpenOptions::new()
+                    .create(true)
+                    .write(true)
+                    .truncate(false)
+                    .mode(0o600)
+                    .open(path)
+                    .is_ok()
+                {
+                    let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+                }
+            }
             let mut quoted_cmd = String::from("incus");
             for arg in &exec_args {
                 let q = arg.replace('\'', "'\\''");
@@ -239,8 +290,8 @@ pub fn run_enter(
             let _ = fs::set_permissions(&log_file, fs::Permissions::from_mode(0o600));
             prune_recorded_sessions(
                 &sessions_dir_path(&engine.paths.state_dir),
-                20,
-                50 * 1024 * 1024,
+                DEFAULT_PRUNE_MAX_PER_ENV,
+                DEFAULT_PRUNE_MAX_TOTAL_BYTES,
             );
             return exit_code;
         }
@@ -260,11 +311,13 @@ pub fn run_exec(
         Err(rc) => return rc,
     };
 
-    let pre_rc = run_pre_steps_for_exec(
+    let plans = SessionBridgePlans::for_environment(&env);
+    let pre_rc = run_pre_steps_for_exec_with_plans(
         engine,
         io,
         runner,
         &env,
+        &plans,
         &format!("Executing command in '{}' (CLI)", parsed.env_name),
     );
     if pre_rc != 0 {
@@ -280,13 +333,77 @@ pub fn run_exec(
     };
 
     let c_ws_path = container_workspace_path_for(&parsed.env_name, false);
-    let args = exec_incus_command_args(
-        &parsed.env_name,
-        &parsed.exec_command,
-        &remote_env_path,
-        &c_ws_path,
-    );
-    io.run_forwarded("incus", &args)
+    let session_env = plans.session_env();
+    let login_user = env.login_user();
+    let args = build_exec_incus_command_args(&ExecCommandSpec {
+        environment_name: &parsed.env_name,
+        command: &parsed.exec_command,
+        remote_env_path: &remote_env_path,
+        container_workspace_path: &c_ws_path,
+        extra_env: &session_env,
+        login_user: login_user.as_ref(),
+    });
+    let before_state = if parsed.summary {
+        let probe = capture_system_state_script(&parsed.env_name);
+        let out = runner.run("/bin/bash", &["-c", &probe]);
+        if out.exit_code == 0 {
+            Some(parse_system_state(&out.std_out))
+        } else {
+            io.write_stderr(
+                b"Warning: Could not capture pre-execution system state for --summary.\n",
+            );
+            None
+        }
+    } else {
+        None
+    };
+
+    let rc = if let Some(secs) = parsed.timeout_secs {
+        let mut timeout_args = vec![
+            "--signal=TERM".to_string(),
+            "--kill-after=10s".to_string(),
+            format!("{secs}s"),
+            "incus".to_string(),
+        ];
+        timeout_args.extend(args);
+        let rc = io.run_forwarded("timeout", &timeout_args);
+        if rc == 124 || rc == 137 {
+            io.write_stderr(format!("Warning: Command timed out after {secs}s.\n").as_bytes());
+        }
+        rc
+    } else {
+        io.run_forwarded("incus", &args)
+    };
+
+    if let Some(before) = before_state {
+        let probe = capture_system_state_script(&parsed.env_name);
+        let out = runner.run("/bin/bash", &["-c", &probe]);
+        if out.exit_code != 0 {
+            io.write_stderr(
+                b"Warning: Could not capture post-execution system state for --summary.\n",
+            );
+        } else {
+            let after = parse_system_state(&out.std_out);
+            let _ = engine.refresh_sync(runner);
+            let latest_snapshots = engine
+                .environments
+                .iter()
+                .find(|e| e.name == parsed.env_name)
+                .map(|e| &e.snapshots)
+                .unwrap_or(&env.snapshots);
+            let rollback_snap = latest_snapshots
+                .iter()
+                .rev()
+                .find(|s| s.starts_with("auto-"))
+                .or_else(|| latest_snapshots.last())
+                .map(String::as_str)
+                .unwrap_or("");
+            let summary = diff_system_state(&before, &after, rollback_snap);
+            let text = format_system_change_summary(&parsed.env_name, &summary);
+            io.write_stderr(text.as_bytes());
+        }
+    }
+    rc
 }
 
 pub fn run_start(
@@ -351,4 +468,233 @@ pub fn run_stop(
         &script,
         true,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::display::{
+        build_dbus_plan, build_extra_devices_plan, session_bridge_script, AppearancePlan,
+        AudioMode, AudioPlan, DbusMode, DbusPlan, DesktopMode, DeviceSpec, DisplayPlan,
+        ExtraDeviceToggles, ExtraDevicesPlan, SessionBridgeSpec,
+    };
+    use crate::provision::lifecycle::{
+        build_enter_incus_exec_args, build_exec_incus_command_args, EnterExecSpec, ExecCommandSpec,
+    };
+
+    fn appearance_plan() -> AppearancePlan {
+        AppearancePlan {
+            devices: vec![DeviceSpec {
+                name: "fonts-system".to_string(),
+                kind: "disk".to_string(),
+                options: vec![
+                    ("source".to_string(), "/usr/share/fonts".to_string()),
+                    ("path".to_string(), "/usr/share/fonts".to_string()),
+                    ("readonly".to_string(), "true".to_string()),
+                ],
+            }],
+            env: vec![
+                ("XCURSOR_THEME".to_string(), "Bibata".to_string()),
+                ("XCURSOR_SIZE".to_string(), "32".to_string()),
+                ("GTK_THEME".to_string(), "Adwaita:dark".to_string()),
+            ],
+            warnings: Vec::new(),
+        }
+    }
+
+    fn desktop_plan() -> DisplayPlan {
+        DisplayPlan {
+            mode: DesktopMode::On,
+            devices: Vec::new(),
+            env: vec![
+                ("DISPLAY".to_string(), ":0".to_string()),
+                ("WAYLAND_DISPLAY".to_string(), "wayland-0".to_string()),
+            ],
+            warnings: Vec::new(),
+        }
+    }
+
+    fn empty_audio_plan() -> AudioPlan {
+        AudioPlan {
+            mode: AudioMode::Off,
+            devices: Vec::new(),
+            env: Vec::new(),
+            warnings: Vec::new(),
+        }
+    }
+
+    fn empty_dbus_plan() -> DbusPlan {
+        let host = crate::display::HostDbus {
+            uid: 1000,
+            gid: 1000,
+            runtime_dir: "/run/user/1000".to_string(),
+            bus_address: "unix:path=/run/user/1000/bus".to_string(),
+            aibox_bin: "aibox".to_string(),
+            xdg_dbus_proxy_bin: "/usr/bin/xdg-dbus-proxy".to_string(),
+        };
+        build_dbus_plan(DbusMode::Off, &host, "box")
+    }
+
+    fn empty_extra_plan() -> ExtraDevicesPlan {
+        build_extra_devices_plan(
+            ExtraDeviceToggles::from_envs(false, false, false),
+            &crate::display::HostDevices::default(),
+        )
+    }
+
+    #[test]
+    fn session_environment_adds_appearance_env_after_the_other_bridges() {
+        let plans = SessionBridgePlans {
+            environment_name: "box".to_string(),
+            desktop: desktop_plan(),
+            audio: AudioPlan {
+                mode: AudioMode::Off,
+                devices: Vec::new(),
+                env: vec![("DISPLAY".to_string(), ":99".to_string())],
+                warnings: Vec::new(),
+            },
+            appearance: appearance_plan(),
+            dbus: empty_dbus_plan(),
+            extra_devices: empty_extra_plan(),
+        };
+        let env = plans.session_env();
+
+        assert_eq!(
+            env.iter()
+                .find(|(key, _)| key == "DISPLAY")
+                .map(|(_, value)| value.as_str()),
+            Some(":0"),
+            "display still wins over a later duplicate"
+        );
+        for (key, value) in [
+            ("XCURSOR_THEME", "Bibata"),
+            ("XCURSOR_SIZE", "32"),
+            ("GTK_THEME", "Adwaita:dark"),
+        ] {
+            assert_eq!(
+                env.iter()
+                    .find(|(name, _)| name == key)
+                    .map(|(_, value)| value.as_str()),
+                Some(value),
+                "env {key}"
+            );
+        }
+    }
+
+    #[test]
+    fn enter_and_exec_args_carry_appearance_environment_when_desktop_is_on() {
+        let env = SessionBridgePlans {
+            environment_name: "box".to_string(),
+            desktop: desktop_plan(),
+            audio: empty_audio_plan(),
+            appearance: appearance_plan(),
+            dbus: empty_dbus_plan(),
+            extra_devices: empty_extra_plan(),
+        }
+        .session_env();
+        for args in [
+            build_enter_incus_exec_args(&EnterExecSpec {
+                environment_name: "box",
+                remote_env_path: "",
+                container_workspace_path: "/home/workspace",
+                display: "",
+                term: "",
+                extra_env: &env,
+                login_user: None,
+                use_legacy_display_fallback: false,
+            }),
+            build_exec_incus_command_args(&ExecCommandSpec {
+                environment_name: "box",
+                command: &["firefox".to_string()],
+                remote_env_path: "",
+                container_workspace_path: "/home/workspace",
+                extra_env: &env,
+                login_user: None,
+            }),
+        ] {
+            for pair in [
+                "XCURSOR_THEME=Bibata",
+                "XCURSOR_SIZE=32",
+                "GTK_THEME=Adwaita:dark",
+            ] {
+                assert!(
+                    args.iter().any(|arg| arg == pair),
+                    "missing {pair} in {args:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn session_bridge_script_includes_appearance_devices() {
+        let script = session_bridge_script(
+            "box",
+            &desktop_plan(),
+            &empty_audio_plan(),
+            &appearance_plan(),
+            &empty_dbus_plan(),
+            &empty_extra_plan(),
+        );
+        assert!(script.contains("incus config device add 'box' 'fonts-system' 'disk'"));
+        assert!(script.contains("readonly='true'"));
+        assert!(script.contains("incus config device show 'box'"));
+        assert!(script.contains("fonts-system"));
+    }
+
+    #[test]
+    fn session_bridge_script_and_env_carry_extra_devices() {
+        let extra = build_extra_devices_plan(
+            ExtraDeviceToggles::from_envs(true, false, true),
+            &crate::display::HostDevices {
+                video_nodes: vec!["/dev/video0".to_string()],
+                input_nodes: Vec::new(),
+                cups_socket: "/run/cups/cups.sock".to_string(),
+            },
+        );
+        let script = session_bridge_script(
+            "box",
+            &desktop_plan(),
+            &empty_audio_plan(),
+            &appearance_plan(),
+            &empty_dbus_plan(),
+            &extra,
+        );
+        assert!(script.contains("incus config device add 'box' 'camera-video0' 'unix-char'"));
+        assert!(script.contains("incus config device add 'box' 'printer' 'proxy'"));
+        assert!(script.contains("required='false'"));
+
+        let env = SessionBridgePlans {
+            environment_name: "box".to_string(),
+            desktop: desktop_plan(),
+            audio: empty_audio_plan(),
+            appearance: appearance_plan(),
+            dbus: empty_dbus_plan(),
+            extra_devices: extra,
+        }
+        .session_env();
+        assert!(env
+            .iter()
+            .any(|(key, value)| { key == "CUPS_SERVER" && value == "/run/cups/cups.sock" }));
+    }
+
+    #[test]
+    fn appearance_plan_is_empty_when_desktop_is_off() {
+        let off = SessionBridgePlans::for_spec(&SessionBridgeSpec {
+            environment_name: "vm".to_string(),
+            is_vm: true,
+            is_desktop_enabled: true,
+            ..SessionBridgeSpec::default()
+        });
+        assert_eq!(off.appearance, AppearancePlan::default());
+        let on = SessionBridgePlans::for_spec(&SessionBridgeSpec {
+            environment_name: "box".to_string(),
+            is_vm: false,
+            is_desktop_enabled: true,
+            ..SessionBridgeSpec::default()
+        });
+        assert!(
+            !on.appearance.env.is_empty(),
+            "an on plan always carries cursor defaults"
+        );
+    }
 }

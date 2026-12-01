@@ -1,12 +1,16 @@
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Controls
 import "../components"
 
 ModalDialog {
     id: helpOverlayRoot
     property QtObject app: null
     open: app.helpVisible
+    zOrder: Style.zHelpOverlay
     size: "sm"
+    clipCard: true
+    cardHeight: parent ? Math.min(parent.height - Style.modalGutter, Style.modalHeightCompact) : Style.modalHeightCompact
     contentSpacing: Style.gap
     onDismissed: app.helpVisible = false
 
@@ -15,12 +19,26 @@ ModalDialog {
         onClosed: app.helpVisible = false
     }
 
-    Repeater {
+    ScrollView {
+        id: shortcutsScroll
+        objectName: "helpShortcutsScroll"
+        Layout.fillWidth: true
+        Layout.fillHeight: true
+        clip: true
+        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+        ScrollBar.vertical.policy: ScrollBar.AsNeeded
+
+        ColumnLayout {
+            width: shortcutsScroll.availableWidth
+            spacing: Style.gap
+
+            Repeater {
         model: [
             { k: "Space / Enter", d: qsTr("Enter selected OS terminal in %1").arg(backend.containerWorkspacePath) },
+            { k: "↑ / ↓", d: qsTr("Select previous or next environment") },
             { k: "N", d: qsTr("Create a new isolated OS environment") },
             { k: "F", d: qsTr("Open shared workspace folder on Host") },
-            { k: "S", d: qsTr("Start or stop selected environment") },
+            { k: "S", d: qsTr("Start or stop selected environment (stop asks for confirmation)") },
             { k: "P", d: qsTr("Create instant 1-second Btrfs snapshot") },
             { k: "V", d: qsTr("Review %1 changes since a snapshot").arg(backend.containerWorkspacePath) },
             { k: "D", d: qsTr("Clone selected environment") },
@@ -63,12 +81,14 @@ ModalDialog {
                 }
             }
 
-            Text {
-                Layout.fillWidth: true
-                text: modelData.d
-                color: theme.textSecondary
-                font.family: Style.fontSans
-                font.pixelSize: Style.fontBody
+                    Text {
+                        Layout.fillWidth: true
+                        text: modelData.d
+                        color: theme.textSecondary
+                        font.family: Style.fontSans
+                        font.pixelSize: Style.fontBody
+                    }
+                }
             }
         }
     }

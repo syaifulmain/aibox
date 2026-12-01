@@ -1,0 +1,63 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+    env:
+      # Build the released binary with the same Arch snapshot CI verifies, so
+      # a rolling package update cannot silently change the toolchain.
+      ARCHIVE_SNAPSHOT: "2026/11/22"
+    steps:
+      - name: Pin the Arch Linux Archive snapshot
+        run: |
+          cat > /etc/pacman.d/mirrorlist <<EOF
+          Server=https://archive.archlinux.org/repos/${ARCHIVE_SNAPSHOT}/\$repo/os/\$arch
+          EOF
+          for attempt in 1 2 3; do
+            pacman -Syyuu --noconfirm --needed \
+              base-devel \
+              clang \
+              curl \
+              git \
+              llvm \
+              lld \
+              qt6-base \
+              qt6-declarative \
+              rust && break
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            echo "pacman attempt $attempt failed; retrying..."
+            sleep 10
+          done
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Verify tag matches the workspace version
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' rust/Cargo.toml | head -n1)"
+          test -n "$version"
+          test "v$version" = "$GITHUB_REF_NAME"
+      - name: Build release binary
+        run: ./bin/build
+      - name: Package release assets
+        run: |
+          asset="aibox-linux-x86_64"
+          install -Dm755 rust/target/release/aibox "$asset"
+          sha256sum "$asset" > "$asset.sha256"
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            aibox-linux-x86_64
+            aibox-linux-x86_64.sha256
+          generate_release_notes: true

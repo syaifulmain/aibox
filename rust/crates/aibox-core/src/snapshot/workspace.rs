@@ -6,9 +6,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use crate::process::{CommandRunner, SystemRunner};
 use crate::util::paths::{clean_path, CONTAINER_WORKSPACE_PATH};
 use crate::util::shell::shell_quote;
 
@@ -76,13 +76,10 @@ pub fn is_btrfs_subvolume(path: &str) -> bool {
         return false;
     }
     let p = Path::new(&clean);
-    if !p.exists() || !is_btrfs_filesystem(&clean) {
-        return false;
-    }
     let Ok(meta) = fs::symlink_metadata(p) else {
         return false;
     };
-    meta.file_type().is_dir() && meta.ino() == 256
+    meta.file_type().is_dir() && meta.ino() == 256 && path_is_btrfs(p)
 }
 
 /// Lists sorted directory names under the workspace snapshot directory for `env_name`.
@@ -100,7 +97,10 @@ pub fn list_workspace_snapshots(workspace_path: &str, env_name: &str) -> Vec<Str
     };
     let mut names = Vec::new();
     for entry in entries.flatten() {
-        if entry.path().is_dir() {
+        let is_dir = entry
+            .file_type()
+            .is_ok_and(|ft| ft.is_dir() || (ft.is_symlink() && entry.path().is_dir()));
+        if is_dir {
             if let Some(name) = entry.file_name().to_str() {
                 names.push(name.to_string());
             }
@@ -115,6 +115,15 @@ pub fn find_orphan_workspace_snapshots(
     incus_snapshots: &[String],
     ws_snapshots: &[String],
 ) -> Vec<String> {
+    if incus_snapshots.len() > 8 {
+        let known: std::collections::HashSet<&str> =
+            incus_snapshots.iter().map(String::as_str).collect();
+        return ws_snapshots
+            .iter()
+            .filter(|ws| !known.contains(ws.as_str()))
+            .cloned()
+            .collect();
+    }
     ws_snapshots
         .iter()
         .filter(|ws| !incus_snapshots.iter().any(|incus| incus == *ws))
@@ -128,7 +137,7 @@ pub fn workspace_create_snippet(workspace_path: &str) -> String {
     format!(
         "mkdir -p \"$(dirname {q_ws})\"\n\
         if [ ! -e {q_ws} ]; then\n    \
-            if command -v btrfs >/dev/null 2>&1 && [[ \"$(stat -f -c %%T \"$(dirname {q_ws})\" 2>/dev/null || true)\" == \"btrfs\" ]]; then\n        \
+            if command -v btrfs >/dev/null 2>&1 && [[ \"$(stat -f -c %T \"$(dirname {q_ws})\" 2>/dev/null || true)\" == \"btrfs\" ]]; then\n        \
                 btrfs subvolume create {q_ws} >/dev/null\n    \
             else\n        \
                 mkdir -p {q_ws}\n    \
@@ -166,37 +175,12 @@ pub fn container_workspace_path_for(name: &str, demo_mode: bool) -> String {
     if demo_mode || name.trim().is_empty() {
         return CONTAINER_WORKSPACE_PATH.to_string();
     }
-    let Ok(mut child) = Command::new("incus")
-        .args(["config", "device", "get", name, "workspace", "path"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return CONTAINER_WORKSPACE_PATH.to_string();
-    };
-
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => {
-                let output = child.wait_with_output();
-                if let Ok(out) = output {
-                    let stdout = String::from_utf8_lossy(&out.stdout);
-                    return parse_container_workspace_path_output(out.status.success(), &stdout);
-                }
-                return CONTAINER_WORKSPACE_PATH.to_string();
-            }
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return CONTAINER_WORKSPACE_PATH.to_string();
-                }
-                thread::sleep(Duration::from_millis(10));
-            }
-            Err(_) => return CONTAINER_WORKSPACE_PATH.to_string(),
-        }
-    }
+    let out = SystemRunner.run_with_timeout(
+        "incus",
+        &["config", "device", "get", name, "workspace", "path"],
+        Some(Duration::from_secs(5)),
+    );
+    parse_container_workspace_path_output(out.exit_code == 0, &out.std_out)
 }
 
 /// Shell snippet that takes a read-only Btrfs snapshot of `workspace_path` at `snap_dir/snap_name`.
@@ -211,7 +195,7 @@ pub fn workspace_snapshot_snippet(workspace_path: &str, snap_dir: &str, snap_nam
     let q_dir = shell_quote(&clean_dir);
     let q_dst = shell_quote(&format!("{clean_dir}/{clean_snap}"));
     format!(
-        "if command -v btrfs >/dev/null 2>&1 && [ -d {q_ws} ] && [[ \"$(stat -f -c %%T {q_ws} 2>/dev/null || true)\" == \"btrfs\" ]] && [[ \"$(stat -c %%i {q_ws} 2>/dev/null || true)\" == \"256\" ]]; then\n    \
+        "if command -v btrfs >/dev/null 2>&1 && [ -d {q_ws} ] && [[ \"$(stat -f -c %T {q_ws} 2>/dev/null || true)\" == \"btrfs\" ]] && [[ \"$(stat -c %i {q_ws} 2>/dev/null || true)\" == \"256\" ]]; then\n    \
             mkdir -p {q_dir}\n    \
             if [ ! -e {q_dst} ]; then\n        \
                 btrfs subvolume snapshot -r {q_ws} {q_dst} >/dev/null\n    \
@@ -234,7 +218,7 @@ pub fn workspace_delete_snapshot_snippet(snap_path: &str, warn_only: bool) -> St
     format!(
         "if [ -e {q_snap} ]; then\n    \
             if ! btrfs subvolume delete {q_snap} >/dev/null 2>&1; then\n        \
-                if command -v btrfs >/dev/null 2>&1 && [[ \"$(stat -f -c %%T {q_snap} 2>/dev/null || true)\" == \"btrfs\" ]] && [[ \"$(stat -c %%i {q_snap} 2>/dev/null || true)\" == \"256\" ]]; then\n            \
+                if command -v btrfs >/dev/null 2>&1 && [[ \"$(stat -f -c %T {q_snap} 2>/dev/null || true)\" == \"btrfs\" ]] && [[ \"$(stat -c %i {q_snap} 2>/dev/null || true)\" == \"256\" ]]; then\n            \
                     btrfs property set -ts {q_snap} ro false >/dev/null 2>&1 || true\n        \
                 fi\n        \
                 rm -rf {q_snap} >/dev/null 2>&1 || true\n    \
@@ -287,7 +271,7 @@ pub fn workspace_restore_snippet(
             exit 1\n\
         fi\n\
         mkdir -p {q_dir}\n\
-        if [ -d {q_ws} ] && [[ \"$(stat -f -c %%T {q_ws} 2>/dev/null || true)\" == \"btrfs\" ]] && [[ \"$(stat -c %%i {q_ws} 2>/dev/null || true)\" == \"256\" ]]; then\n    \
+        if [ -d {q_ws} ] && [[ \"$(stat -f -c %T {q_ws} 2>/dev/null || true)\" == \"btrfs\" ]] && [[ \"$(stat -c %i {q_ws} 2>/dev/null || true)\" == \"256\" ]]; then\n    \
             SAFETY_SNAP={safety_path_expr}\n    \
             [ -e \"$SAFETY_SNAP\" ] || btrfs subvolume snapshot -r {q_ws} \"$SAFETY_SNAP\" >/dev/null\n\
         fi\n\
@@ -332,11 +316,11 @@ pub fn convert_workspace_to_subvolume_script(env_name: &str, workspace_path: &st
             exit 1\n\
         fi\n\
         mkdir -p \"$(dirname {q_ws})\"\n\
-        if [[ \"$(stat -f -c %%T \"$(dirname {q_ws})\" 2>/dev/null || true)\" != \"btrfs\" ]]; then\n    \
+        if [[ \"$(stat -f -c %T \"$(dirname {q_ws})\" 2>/dev/null || true)\" != \"btrfs\" ]]; then\n    \
             echo \"Workspace filesystem is not Btrfs.\" >&2\n    \
             exit 1\n\
         fi\n\
-        if [ -d {q_ws} ] && [[ \"$(stat -c %%i {q_ws} 2>/dev/null || true)\" == \"256\" ]]; then\n    \
+        if [ -d {q_ws} ] && [[ \"$(stat -c %i {q_ws} 2>/dev/null || true)\" == \"256\" ]]; then\n    \
             echo '@@STAGE:100:Workspace is already a Btrfs subvolume.'\n    \
             exit 0\n\
         fi\n\
@@ -463,7 +447,7 @@ pub fn workspace_unchanged_since_last_snapshot(
         }
     }
 
-    let Some((snap_mtime, snap_path)) = newest_snap else {
+    let Some((_, snap_path)) = newest_snap else {
         return false;
     };
 
@@ -479,12 +463,52 @@ pub fn workspace_unchanged_since_last_snapshot(
     let Some(ws_mtime) = max_tree_mtime(Path::new(&clean_ws), 20_000) else {
         return false;
     };
-    ws_mtime <= snap_mtime
+    let Some(snap_tree_mtime) = max_tree_mtime(Path::new(&snap_path), 20_000) else {
+        return false;
+    };
+    ws_mtime <= snap_tree_mtime
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::symlink;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct TempDirGuard(PathBuf);
+    impl TempDirGuard {
+        fn new(prefix: &str) -> Self {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!("aibox-rust-ws-snap-{prefix}-{nanos}"));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn text(path: &Path) -> String {
+        path.to_string_lossy().into_owned()
+    }
+
+    fn set_mtime(path: &Path, epoch_secs: u64) {
+        let modified = UNIX_EPOCH + Duration::from_secs(epoch_secs);
+        fs::File::open(path)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+    }
 
     #[test]
     fn workspace_snapshot_paths_and_orphan_detection_match_qt_test() {
@@ -586,5 +610,152 @@ mod tests {
         );
         assert!(restore.contains("btrfs tool is required for workspace snapshot restore."));
         assert!(restore.contains("does not exist."));
+    }
+
+    #[test]
+    fn btrfs_snippets_emit_single_percent_stat_formats() {
+        let create = workspace_create_snippet("/tmp/ws/dev-box");
+        let snap =
+            workspace_snapshot_snippet("/tmp/ws/dev-box", "/tmp/ws/.snapshots/dev-box", "s1");
+        let del = workspace_delete_snapshot_snippet("/tmp/ws/.snapshots/dev-box/s1", true);
+        let restore =
+            workspace_restore_snippet("/tmp/ws/dev-box", "/tmp/ws/.snapshots/dev-box", "s1", 100);
+        let convert = convert_workspace_to_subvolume_script("dev-box", "/tmp/ws/dev-box");
+
+        for s in [&create, &snap, &del, &restore, &convert] {
+            assert!(!s.contains("%%T"), "unexpected %%T in:\n{s}");
+            assert!(!s.contains("%%i"), "unexpected %%i in:\n{s}");
+            assert!(s.contains("%T"), "expected %T in:\n{s}");
+        }
+        for s in [&snap, &del, &restore, &convert] {
+            assert!(s.contains("%i"), "expected %i in:\n{s}");
+        }
+    }
+
+    #[test]
+    fn snapshot_paths_and_listing_edge_cases() {
+        let dir = TempDirGuard::new("paths");
+        assert_eq!(parent_dir("/"), "/");
+        assert_eq!(parent_dir("/x"), "/");
+        assert_eq!(parent_dir("a/b"), "a");
+        assert_eq!(parent_dir("a"), ".");
+        assert_eq!(workspace_snapshot_dir("/", "demo"), "/.snapshots/demo");
+        assert_eq!(workspace_snapshot_dir("/x", "demo"), "/.snapshots/demo");
+        assert_eq!(workspace_snapshot_dir("a/b", "demo"), "a/.snapshots/demo");
+        assert_eq!(workspace_snapshot_dir("a", "demo"), ".snapshots/demo");
+        for (workspace, name) in [
+            ("", "demo"),
+            ("/tmp/workspaces/box1", ""),
+            ("   ", "demo"),
+            ("/tmp/workspaces/box1", "  "),
+        ] {
+            assert_eq!(workspace_snapshot_dir(workspace, name), "");
+        }
+
+        let ws = dir.path().join("workspaces/box1");
+        fs::create_dir_all(&ws).unwrap();
+        let ws_str = text(&ws);
+        let snap_dir = PathBuf::from(workspace_snapshot_dir(&ws_str, "box1"));
+        let missing_dir =
+            workspace_snapshot_dir(&text(&dir.path().join("no-workspaces/box1")), "box1");
+        assert!(list_workspace_snapshots(&missing_dir, "box1").is_empty());
+
+        fs::create_dir_all(&snap_dir).unwrap();
+        fs::write(snap_dir.join("notes.txt"), "not a snapshot\n").unwrap();
+        fs::create_dir_all(snap_dir.join("real-dir")).unwrap();
+        symlink("real-dir", snap_dir.join("link-dir")).unwrap();
+        for name in ["z-last", "a-first", "m-middle"] {
+            fs::create_dir_all(snap_dir.join(name)).unwrap();
+        }
+        let names = list_workspace_snapshots(&ws_str, "box1");
+        assert_eq!(
+            names,
+            vec!["a-first", "link-dir", "m-middle", "real-dir", "z-last"]
+        );
+
+        let many_incus: Vec<String> = (0..9).map(|i| format!("incus-{i}")).collect();
+        let mut with_known = many_incus.clone();
+        with_known.push("a-first".to_string());
+        assert_eq!(
+            find_orphan_workspace_snapshots(&with_known, &names),
+            vec!["link-dir", "m-middle", "real-dir", "z-last"]
+        );
+        assert_eq!(
+            find_orphan_workspace_snapshots(
+                &["a-first".to_string(), "real-dir".to_string()],
+                &names
+            ),
+            vec!["link-dir", "m-middle", "z-last"]
+        );
+    }
+
+    #[test]
+    fn workspace_unchanged_since_last_snapshot_compares_times() {
+        let dir = TempDirGuard::new("times");
+        assert!(!workspace_unchanged_since_last_snapshot("", "demo", &[]));
+        assert!(!workspace_unchanged_since_last_snapshot("   ", "demo", &[]));
+        assert!(!workspace_unchanged_since_last_snapshot(
+            &text(&dir.path().join("missing-ws")),
+            "demo",
+            &[]
+        ));
+
+        let ws = dir.path().join("workspaces/box1");
+        fs::create_dir_all(&ws).unwrap();
+        let ws_str = text(&ws);
+        let snap_dir = PathBuf::from(workspace_snapshot_dir(&ws_str, "box1"));
+        let snap0 = snap_dir.join("s0");
+        let snap1 = snap_dir.join("s1");
+        fs::create_dir_all(&snap0).unwrap();
+        fs::create_dir_all(&snap1).unwrap();
+        fs::write(ws.join("file.txt"), "workspace\n").unwrap();
+        fs::write(snap0.join("file.txt"), "older\n").unwrap();
+        fs::write(snap1.join("file.txt"), "newer\n").unwrap();
+
+        let empty_env_dir = PathBuf::from(workspace_snapshot_dir(&ws_str, "empty-env"));
+        fs::create_dir_all(&empty_env_dir).unwrap();
+        assert!(!workspace_unchanged_since_last_snapshot(
+            &ws_str,
+            "empty-env",
+            &["s1".to_string()]
+        ));
+        assert!(!workspace_unchanged_since_last_snapshot(
+            &ws_str,
+            "box1",
+            &["absent".to_string()]
+        ));
+
+        set_mtime(&snap0, 900);
+        set_mtime(&snap0.join("file.txt"), 950);
+        set_mtime(&snap1, 1000);
+        set_mtime(&snap1.join("file.txt"), 1100);
+        set_mtime(&ws, 500);
+        set_mtime(&ws.join("file.txt"), 500);
+        let snapshots = ["s1".to_string(), "s0".to_string()];
+        assert!(workspace_unchanged_since_last_snapshot(
+            &ws_str, "box1", &snapshots
+        ));
+
+        set_mtime(&ws, 2000);
+        set_mtime(&ws.join("file.txt"), 2000);
+        assert!(!workspace_unchanged_since_last_snapshot(
+            &ws_str, "box1", &snapshots
+        ));
+    }
+
+    #[test]
+    fn container_workspace_path_fallbacks() {
+        assert_eq!(
+            container_workspace_path_for("demo", true),
+            CONTAINER_WORKSPACE_PATH
+        );
+        assert_eq!(
+            container_workspace_path_for("", true),
+            CONTAINER_WORKSPACE_PATH
+        );
+        assert_eq!(
+            container_workspace_path_for("  ", false),
+            CONTAINER_WORKSPACE_PATH
+        );
     }
 }

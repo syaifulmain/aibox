@@ -2,17 +2,303 @@
 set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+MANIFEST="$ROOT/rust/Cargo.toml"
+ALLOWED_DROP=0.5
 
-if ! cargo llvm-cov --version >/dev/null 2>&1; then
-    echo "cargo-llvm-cov not found. Install with: cargo install cargo-llvm-cov" >&2
-    exit 1
-fi
+PACKAGE="aibox-core"
+MODE="summary"
+LCOV_PATH=""
+GAP_LIMIT=20
+SHOW_LINES=0
+
+usage() {
+    cat >&2 <<'EOF'
+Usage: ./bin/coverage [-p PACKAGE] [--lcov [FILE] | --check [FILE] | --gaps [FILE]] [--limit N] [--lines]
+
+  (no mode)        print the line/function/region summary
+  -p PACKAGE       aibox-core (default) or aibox-app (Rust code only, no QML)
+  --lcov [FILE]    write an lcov report (default: lcov.info for aibox-core,
+                   lcov-app.info for aibox-app, in the repo root)
+  --check [FILE]   compare line coverage with the package baseline
+                   (rust/coverage-baseline.txt for aibox-core,
+                   rust/coverage-app-baseline.txt for aibox-app) and fail when
+                   it drops more than 0.5 points below it; reads FILE when
+                   given, otherwise measures coverage again
+  --gaps [FILE]    rank uncovered lines from an existing lcov report without
+                   rebuilding (defaults to the package's lcov.info/lcov-app.info)
+  --limit N        maximum files shown by --gaps (default: 20)
+  --lines          include exact uncovered line ranges in --gaps output
+
+Install the measurement tool with: cargo install cargo-llvm-cov --locked
+EOF
+}
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -p | --package)
+            if [ "$#" -lt 2 ]; then
+                echo "$1 requires a value: aibox-core or aibox-app" >&2
+                exit 2
+            fi
+            PACKAGE="$2"
+            shift 2
+            ;;
+        --lcov | --check | --gaps)
+            MODE="${1#--}"
+            if [ "$#" -ge 2 ] && [ "${2#-}" = "$2" ]; then
+                LCOV_PATH="$2"
+                shift 2
+            else
+                shift
+            fi
+            ;;
+        --limit)
+            if [ "$#" -lt 2 ] || ! printf '%s\n' "$2" | grep -Eq '^[1-9][0-9]*$'; then
+                echo "--limit requires a positive integer" >&2
+                exit 2
+            fi
+            GAP_LIMIT="$2"
+            shift 2
+            ;;
+        --lines)
+            SHOW_LINES=1
+            shift
+            ;;
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: $1" >&2
+            usage
+            exit 2
+            ;;
+    esac
+done
+
+case "$PACKAGE" in
+    aibox-core)
+        BASELINE="$ROOT/rust/coverage-baseline.txt"
+        DEFAULT_LCOV="$ROOT/lcov.info"
+        ;;
+    aibox-app)
+        BASELINE="$ROOT/rust/coverage-app-baseline.txt"
+        DEFAULT_LCOV="$ROOT/lcov-app.info"
+        ;;
+    *)
+        echo "Unknown package: $PACKAGE (supported: aibox-core, aibox-app)" >&2
+        exit 2
+        ;;
+esac
+
+find_cargo() {
+    if cargo --version >/dev/null 2>&1; then
+        command -v cargo
+        return 0
+    fi
+    for candidate in /usr/bin/cargo "$HOME/.cargo/bin/cargo"; do
+        if [ -x "$candidate" ] && "$candidate" --version >/dev/null 2>&1; then
+            echo "$candidate"
+            return 0
+        fi
+    done
+    echo "cargo not found (install rust or rustup)" >&2
+    return 1
+}
 
 export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-offscreen}"
 
-exec cargo llvm-cov \
-    -p aibox-core \
-    --locked \
-    --manifest-path "$ROOT/rust/Cargo.toml" \
-    --summary-only \
-    "$@"
+run_llvm_cov() {
+    "$CARGO" llvm-cov \
+        -p "$PACKAGE" \
+        --release \
+        --locked \
+        --manifest-path "$MANIFEST" \
+        "$@"
+}
+
+coverage_from_lcov() {
+    awk -F: '
+        /^LF:/ { lf += $2 }
+        /^LH:/ { lh += $2 }
+        END {
+            if (lf == 0) {
+                exit 1
+            }
+            printf "%.2f", 100 * lh / lf
+        }
+    ' "$1"
+}
+
+if [ "$MODE" = "check" ]; then
+    [ -n "$LCOV_PATH" ] || LCOV_PATH=""
+else
+    [ -n "$LCOV_PATH" ] || LCOV_PATH="$DEFAULT_LCOV"
+fi
+
+needs_llvm_cov=1
+if [ "$MODE" = "check" ] && [ -n "$LCOV_PATH" ]; then
+    if [ ! -f "$LCOV_PATH" ]; then
+        echo "lcov report not found: $LCOV_PATH" >&2
+        exit 1
+    fi
+    needs_llvm_cov=0
+fi
+if [ "$MODE" = "gaps" ]; then
+    [ -n "$LCOV_PATH" ] || LCOV_PATH="$DEFAULT_LCOV"
+    if [ ! -f "$LCOV_PATH" ]; then
+        echo "lcov report not found: $LCOV_PATH" >&2
+        echo "generate it with: ./bin/coverage -p $PACKAGE --lcov" >&2
+        exit 1
+    fi
+    needs_llvm_cov=0
+fi
+
+if [ "$needs_llvm_cov" -eq 1 ]; then
+    CARGO="$(find_cargo)"
+fi
+
+if [ "$needs_llvm_cov" -eq 1 ] && ! "$CARGO" llvm-cov --version >/dev/null 2>&1; then
+    echo "cargo-llvm-cov not found. Install with:" >&2
+    echo "  cargo install cargo-llvm-cov --locked" >&2
+    exit 1
+fi
+
+case "$MODE" in
+    summary)
+        run_llvm_cov --summary-only
+        ;;
+    lcov)
+        run_llvm_cov --lcov --output-path "$LCOV_PATH"
+        echo "lcov report written to $LCOV_PATH"
+        ;;
+    gaps)
+        rows="$(awk -F: -v package="$PACKAGE" -v root="$ROOT/" -v show_lines="$SHOW_LINES" '
+            function emit(    display, missed, percent, ranges, range_start, previous, line) {
+                if (sf == "" || lf == 0 || index(sf, "crates/" package "/src/") == 0 || index(sf, "/tests/") != 0) {
+                    return
+                }
+                keep = 1
+                display = sf
+                if (index(display, root) == 1) {
+                    display = substr(display, length(root) + 1)
+                }
+                missed = lf - lh
+                if (missed <= 0) {
+                    return
+                }
+                percent = 100 * lh / lf
+                if (show_lines) {
+                    range_start = 0
+                    previous = 0
+                    for (line = 1; line <= max_line; line++) {
+                        if (line in uncovered) {
+                            if (range_start == 0) {
+                                range_start = line
+                            }
+                            previous = line
+                        } else if (range_start != 0) {
+                            ranges = ranges sprintf("%s%d-%d", ranges == "" ? "" : ",", range_start, previous)
+                            range_start = 0
+                        }
+                    }
+                    if (range_start != 0) {
+                        ranges = ranges sprintf("%s%d-%d", ranges == "" ? "" : ",", range_start, previous)
+                    }
+                }
+                if (show_lines) {
+                    if (ranges == "") {
+                        ranges = "see LF/LH"
+                    }
+                    printf "%d\t%.2f\t%s\t%s\n", missed, percent, display, ranges
+                } else {
+                    printf "%d\t%.2f\t%s\n", missed, percent, display
+                }
+            }
+            /^SF:/ {
+                emit()
+                sf = substr($0, 4)
+                lf = 0
+                lh = 0
+                max_line = 0
+                delete uncovered
+                next
+            }
+            /^LF:/ { lf = $2 }
+            /^LH:/ { lh = $2 }
+            /^DA:/ {
+                split($2, fields, ",")
+                line = fields[1] + 0
+                if (fields[2] + 0 == 0) {
+                    uncovered[line] = 1
+                    if (line > max_line) {
+                        max_line = line
+                    }
+                }
+            }
+            END {
+                emit()
+                exit keep ? 0 : 1
+            }
+        ' "$LCOV_PATH")" || {
+            echo "no $PACKAGE source coverage found in $LCOV_PATH" >&2
+            exit 1
+        }
+        printf 'Uncovered files from %s (existing report, no rebuild):\n' "$LCOV_PATH"
+        printf '  MISSED  COVER  FILE\n'
+        printf '%s\n' "$rows" | sort -t "$(printf '\t')" -k1,1nr -k2,2n -k3,3 | \
+            awk -F '\t' -v limit="$GAP_LIMIT" -v show_lines="$SHOW_LINES" '
+                NR <= limit {
+                    if (show_lines) {
+                        printf "  %6d  %5.2f%%  %s  %s\n", $1, $2, $3, $4
+                    } else {
+                        printf "  %6d  %5.2f%%  %s\n", $1, $2, $3
+                    }
+                }
+            '
+        echo "Inline #[cfg(test)] code, when present in a source file, is included by LLVM."
+        ;;
+    check)
+        if [ -z "$LCOV_PATH" ]; then
+            summary_file="$(mktemp "${TMPDIR:-/tmp}/aibox-coverage-summary.XXXXXX")"
+            trap 'rm -f "$summary_file"' EXIT INT TERM
+            run_llvm_cov --summary-only >"$summary_file"
+            cat "$summary_file"
+            current="$(awk '$1 == "TOTAL" { gsub(/%/, "", $10); print $10; exit }' "$summary_file")"
+        else
+            current="$(coverage_from_lcov "$LCOV_PATH")" || current=""
+        fi
+
+        if [ -z "$current" ]; then
+            echo "could not determine line coverage" >&2
+            exit 1
+        fi
+
+        if [ ! -f "$BASELINE" ]; then
+            echo "coverage baseline not found: $BASELINE" >&2
+            exit 1
+        fi
+        baseline="$(awk 'NF && $1 !~ /^#/ { print $1; exit }' "$BASELINE")"
+
+        # Only a regression below the baseline earns a failure; small noise
+        # (and improvements) pass so the gate does not flap.
+        awk -v current="$current" -v baseline="$baseline" -v allowed="$ALLOWED_DROP" \
+            -v baseline_label="rust/$(basename "$BASELINE")" '
+            BEGIN {
+                if (current == "" || baseline == "") {
+                    print "coverage gate: missing coverage or baseline value" > "/dev/stderr"
+                    exit 2
+                }
+                if (current + 0 < baseline - allowed) {
+                    printf "coverage gate failed: %.2f%% line coverage is more than %.1f points below the %.2f%% baseline\n", current, allowed, baseline > "/dev/stderr"
+                    printf "raise %s only after an intentional, reviewed improvement\n", baseline_label > "/dev/stderr"
+                    exit 1
+                }
+                printf "coverage gate passed: %.2f%% line coverage (baseline %.2f%%)\n", current, baseline
+                if (current + 0 > baseline + 0) {
+                    printf "coverage improved; consider raising %s to %.2f\n", baseline_label, current
+                }
+            }
+        '
+        ;;
+esac

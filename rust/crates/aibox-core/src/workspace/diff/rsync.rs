@@ -7,6 +7,7 @@ use std::time::UNIX_EPOCH;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+use super::file::is_safe_relative_path;
 use crate::util::format::format_bytes;
 use crate::util::paths::clean_path;
 
@@ -76,6 +77,7 @@ pub fn build_workspace_diff_args(
         "-a".to_string(),
         "-n".to_string(),
         "--delete".to_string(),
+        "--checksum".to_string(),
         "--itemize-changes".to_string(),
         "--out-format=%i %l %n".to_string(),
     ];
@@ -93,6 +95,14 @@ fn rsync_line_regex() -> &'static Regex {
     })
 }
 
+/// Rejects unsafe names coming from external rsync output, so no unsafe path
+/// can reach the UI or a restore request. `./foo` is a valid rsync spelling of
+/// `foo`, so it is normalized before the shared `is_safe_relative_path` guard.
+pub fn is_safe_itemize_path(rel_path: &str) -> bool {
+    let normalized = rel_path.strip_prefix("./").unwrap_or(rel_path);
+    is_safe_relative_path(normalized)
+}
+
 fn enrich_added_entry(ws_path: &str, row: &mut DiffEntry) {
     if row.status == "added" && row.entry_type != "dir" && !ws_path.is_empty() {
         let full_path = format!("{ws_path}/{}", row.path);
@@ -100,8 +110,8 @@ fn enrich_added_entry(ws_path: &str, row: &mut DiffEntry) {
         if let Ok(sym_meta) = fs::symlink_metadata(p) {
             if sym_meta.file_type().is_symlink() {
                 row.entry_type = "symlink".to_string();
-            } else if let Ok(meta) = fs::metadata(p) {
-                let sz = meta.len() as i64;
+            } else if sym_meta.file_type().is_file() {
+                let sz = sym_meta.len() as i64;
                 row.size_bytes = sz;
                 row.size_text = format_bytes(sz);
             }
@@ -164,6 +174,9 @@ impl StreamingRsyncParser {
         let status: &str;
         let mut entry_type = "file";
 
+        // rsync runs snapshot -> workspace. `*deleting` entries exist only in
+        // the workspace (new files), while `+++++++++` entries exist only in
+        // the snapshot (missing from the workspace and restorable).
         if code.starts_with("*deleting") {
             status = "added";
             if let Some(stripped) = rel_path.strip_suffix('/') {
@@ -188,7 +201,12 @@ impl StreamingRsyncParser {
             }
         }
 
-        if rel_path.is_empty() {
+        // Store the normalized spelling so restore requests and enrichment
+        // never see a leading `./` component.
+        if let Some(stripped) = rel_path.strip_prefix("./") {
+            rel_path = stripped.to_string();
+        }
+        if rel_path.is_empty() || !is_safe_itemize_path(&rel_path) {
             return false;
         }
 
@@ -275,7 +293,7 @@ pub fn process_workspace_diff_output(
     parser.snapshot_result(snapshot_name)
 }
 
-/// Returns the modification timestamp of the workspace root directory in nanoseconds since epoch.
+/// Returns the modification timestamp of `path` in nanoseconds since epoch.
 pub fn workspace_root_mtime_nanos(ws_path: &str) -> Option<u128> {
     let meta = fs::metadata(ws_path).ok()?;
     let modified = meta.modified().ok()?;
@@ -285,15 +303,20 @@ pub fn workspace_root_mtime_nanos(ws_path: &str) -> Option<u128> {
         .map(|d| d.as_nanos())
 }
 
+const DIFF_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(5);
+
 #[derive(Debug, Clone)]
 struct CachedDiffEntry {
     ws_mtime_nanos: u128,
+    snap_mtime_nanos: u128,
     excludes: Vec<String>,
+    cached_at: std::time::Instant,
     result: WorkspaceDiffResult,
 }
 
 /// Caches workspace diff results keyed by `(env_name, snapshot_name)` and validated
-/// against workspace root mtime and exclude patterns.
+/// against workspace root mtime, snapshot dir mtime, excludes, and a short TTL so
+/// nested subdirectory edits are never hidden indefinitely.
 #[derive(Debug, Default)]
 pub struct WorkspaceDiffCache {
     entries: HashMap<(String, String), CachedDiffEntry>,
@@ -305,12 +328,18 @@ impl WorkspaceDiffCache {
         env_name: &str,
         snapshot_name: &str,
         ws_mtime_nanos: Option<u128>,
+        snap_mtime_nanos: Option<u128>,
         excludes: &[String],
     ) -> Option<&WorkspaceDiffResult> {
-        let mtime = ws_mtime_nanos?;
+        let ws_mtime = ws_mtime_nanos?;
+        let snap_mtime = snap_mtime_nanos?;
         let key = (env_name.to_string(), snapshot_name.to_string());
         let cached = self.entries.get(&key)?;
-        if cached.ws_mtime_nanos == mtime && cached.excludes == excludes {
+        if cached.ws_mtime_nanos == ws_mtime
+            && cached.snap_mtime_nanos == snap_mtime
+            && cached.excludes == excludes
+            && cached.cached_at.elapsed() <= DIFF_CACHE_TTL
+        {
             Some(&cached.result)
         } else {
             None
@@ -322,10 +351,11 @@ impl WorkspaceDiffCache {
         env_name: &str,
         snapshot_name: &str,
         ws_mtime_nanos: Option<u128>,
+        snap_mtime_nanos: Option<u128>,
         excludes: Vec<String>,
         result: WorkspaceDiffResult,
     ) {
-        let Some(mtime) = ws_mtime_nanos else {
+        let (Some(ws_mtime), Some(snap_mtime)) = (ws_mtime_nanos, snap_mtime_nanos) else {
             return;
         };
         if !result.summary.error.is_empty() {
@@ -334,8 +364,10 @@ impl WorkspaceDiffCache {
         self.entries.insert(
             (env_name.to_string(), snapshot_name.to_string()),
             CachedDiffEntry {
-                ws_mtime_nanos: mtime,
+                ws_mtime_nanos: ws_mtime,
+                snap_mtime_nanos: snap_mtime,
                 excludes,
+                cached_at: std::time::Instant::now(),
                 result,
             },
         );
@@ -395,6 +427,9 @@ cd+++++++++ 0 old dir/\n\
 cL+++++++++ 12 deleted_link\n\
 cLc........ 8 changed_link\n";
 
+        // rsync runs snapshot -> workspace. `*deleting` entries exist only in
+        // the workspace (new files) and `+++++++++` entries only in the
+        // snapshot (missing from the workspace, restorable).
         let parsed = parse_rsync_itemize(fixture, 5000);
         assert!(!parsed.truncated);
         assert_eq!(parsed.added_count, 2);
@@ -430,6 +465,54 @@ cLc........ 8 changed_link\n";
         let capped = parse_rsync_itemize(fixture, 3);
         assert!(capped.truncated);
         assert_eq!(capped.total_count, 3);
+        assert_eq!(capped.added_count, 2);
+        assert_eq!(capped.deleted_count, 0);
+    }
+
+    #[test]
+    fn itemize_status_follows_workspace_relative_to_snapshot() {
+        let parsed = parse_rsync_itemize(
+            "*deleting   0 workspace-new.txt\n>f+++++++++ 10 snapshot-only.txt\n>f.st...... 12 changed.txt\n",
+            5000,
+        );
+        let statuses: HashMap<&str, &str> = parsed
+            .entries
+            .iter()
+            .map(|entry| (entry.path.as_str(), entry.status.as_str()))
+            .collect();
+        assert_eq!(statuses.get("workspace-new.txt"), Some(&"added"));
+        assert_eq!(statuses.get("snapshot-only.txt"), Some(&"deleted"));
+        assert_eq!(statuses.get("changed.txt"), Some(&"modified"));
+        assert_eq!(
+            (
+                parsed.added_count,
+                parsed.modified_count,
+                parsed.deleted_count
+            ),
+            (1, 1, 1)
+        );
+    }
+
+    #[test]
+    fn itemize_path_guard_shares_the_diff_path_contract() {
+        assert!(is_safe_itemize_path("a/b.txt"));
+        // rsync may prefix root entries with `./`; it is normalized, not stored.
+        assert!(is_safe_itemize_path("./a"));
+        assert!(!is_safe_itemize_path("a/./b"));
+        assert!(!is_safe_itemize_path("a\0b"));
+        assert!(!is_safe_itemize_path("../a"));
+        assert!(!is_safe_itemize_path("/etc/passwd"));
+
+        let parsed = parse_rsync_itemize(
+            ">f+++++++++ 1 a/\0b\n>f+++++++++ 1 ./c.txt\n>f+++++++++ 1 ../d.txt\n",
+            10,
+        );
+        let paths: Vec<&str> = parsed.entries.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec!["c.txt"],
+            "only the normalized safe path survives"
+        );
     }
 
     #[test]
@@ -440,6 +523,7 @@ cLc........ 8 changed_link\n";
         assert!(defaults.contains(&"target/".to_string()));
         assert!(defaults.contains(&".venv/".to_string()));
         assert!(defaults.contains(&".aibox-paste/".to_string()));
+        assert!(defaults.contains(&"download/".to_string()));
 
         assert_eq!(
             parse_diff_excludes(".git/, dist/, *.log\ndist/"),
@@ -464,6 +548,7 @@ cLc........ 8 changed_link\n";
         let snap1 = parser.snapshot_result("s1");
         assert_eq!(snap1.entries.len(), 1);
         assert_eq!(snap1.summary.added_count, 1);
+        assert_eq!(snap1.summary.deleted_count, 0);
 
         assert!(parser.push_line(lines[1]));
         assert!(parser.push_line(lines[2]));
@@ -490,17 +575,33 @@ cLc........ 8 changed_link\n";
             entries: vec![],
         };
 
-        cache.insert("box1", "s1", Some(1000), excludes.clone(), res.clone());
-        assert!(cache.get("box1", "s1", Some(1000), &excludes).is_some());
+        cache.insert(
+            "box1",
+            "s1",
+            Some(1000),
+            Some(5000),
+            excludes.clone(),
+            res.clone(),
+        );
+        assert!(cache
+            .get("box1", "s1", Some(1000), Some(5000), &excludes)
+            .is_some());
         // Mtime change misses
-        assert!(cache.get("box1", "s1", Some(2000), &excludes).is_none());
+        assert!(cache
+            .get("box1", "s1", Some(2000), Some(5000), &excludes)
+            .is_none());
+        assert!(cache
+            .get("box1", "s1", Some(1000), Some(6000), &excludes)
+            .is_none());
         // Excludes change misses
         assert!(cache
-            .get("box1", "s1", Some(1000), &[".git/".to_string()])
+            .get("box1", "s1", Some(1000), Some(5000), &[".git/".to_string()])
             .is_none());
         // Invalidate env clears
         cache.invalidate_env("box1");
-        assert!(cache.get("box1", "s1", Some(1000), &excludes).is_none());
+        assert!(cache
+            .get("box1", "s1", Some(1000), Some(5000), &excludes)
+            .is_none());
     }
 
     #[test]
@@ -531,6 +632,14 @@ cLc........ 8 changed_link\n";
 
         fs::write(snap.join("edit.txt"), "v1\n").unwrap();
         fs::write(ws.join("edit.txt"), "v2-edited\n").unwrap();
+        // Same size and same mtime, different content: only --checksum sees it.
+        fs::write(snap.join("quick.txt"), "aaaa\n").unwrap();
+        fs::write(ws.join("quick.txt"), "bbbb\n").unwrap();
+        let _ = Command::new("touch")
+            .arg("-r")
+            .arg(snap.join("quick.txt"))
+            .arg(ws.join("quick.txt"))
+            .status();
         fs::write(snap.join("deleted.txt"), "bye\n").unwrap();
         fs::write(ws.join("added.txt"), "hi\n").unwrap();
         fs::write(ws.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
@@ -541,6 +650,10 @@ cLc........ 8 changed_link\n";
             ws.to_str().unwrap(),
             &default_diff_excludes(),
         );
+        assert!(
+            args.iter().any(|arg| arg == "--checksum"),
+            "diff must compare content, not only size and mtime: {args:?}"
+        );
         let out = Command::new("rsync").args(&args).output().unwrap();
         assert_eq!(out.status.code(), Some(0));
 
@@ -549,9 +662,18 @@ cLc........ 8 changed_link\n";
             DEFAULT_MAX_DIFF_ENTRIES,
         );
         assert_eq!(res.added_count, 1);
-        assert_eq!(res.modified_count, 1);
+        assert_eq!(res.modified_count, 2);
         assert_eq!(res.deleted_count, 1);
-        assert_eq!(res.total_count, 3);
+        assert_eq!(res.total_count, 4);
+        let statuses: HashMap<&str, &str> = res
+            .entries
+            .iter()
+            .map(|entry| (entry.path.as_str(), entry.status.as_str()))
+            .collect();
+        assert_eq!(statuses.get("added.txt"), Some(&"added"));
+        assert_eq!(statuses.get("edit.txt"), Some(&"modified"));
+        assert_eq!(statuses.get("quick.txt"), Some(&"modified"));
+        assert_eq!(statuses.get("deleted.txt"), Some(&"deleted"));
     }
 
     #[test]

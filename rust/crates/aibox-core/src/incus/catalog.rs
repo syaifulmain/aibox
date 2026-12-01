@@ -70,8 +70,18 @@ pub fn catalog_for_entries(
             continue;
         }
         let local_alias = format!("aibox-{}", entry.id);
-        let in_incus = cached_aliases.contains_key(&local_alias);
-        let mut size_bytes = cached_aliases.get(&local_alias).copied().unwrap_or(0);
+        let entry_alias_lower = entry.alias.trim().to_lowercase();
+        let in_incus = cached_aliases.contains_key(&local_alias)
+            || (!entry_alias_lower.is_empty() && cached_aliases.contains_key(&entry_alias_lower));
+        let mut size_bytes = cached_aliases
+            .get(&local_alias)
+            .or_else(|| {
+                (!entry_alias_lower.is_empty())
+                    .then(|| cached_aliases.get(&entry_alias_lower))
+                    .flatten()
+            })
+            .copied()
+            .unwrap_or(0);
 
         let mut saved_on_disk = false;
         if !storage_path.is_empty() {
@@ -176,6 +186,102 @@ mod tests {
         assert!(catalog[0].downloaded);
         assert!(catalog[0].size_text.starts_with("Saved"));
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn invalid_catalog_input_yields_an_empty_or_not_downloaded_list() {
+        for invalid in [b"not-json".as_slice(), b"{}".as_slice()] {
+            let catalog = build_os_catalog(invalid, "");
+            assert!(!catalog.is_empty(), "default OS entries are always listed");
+            assert!(catalog.iter().all(|entry| !entry.downloaded));
+            assert!(catalog.iter().all(|entry| entry.size_text == "Not Cached"));
+        }
+
+        let entries = vec![
+            OsEntry {
+                id: String::new(),
+                alias: "ignored".into(),
+                name: "Ignored".into(),
+                badge: "".into(),
+                description: "".into(),
+            },
+            OsEntry {
+                id: "arch".into(),
+                alias: " ARCH/Latest ".into(),
+                name: "Arch".into(),
+                badge: "Rolling".into(),
+                description: "desc".into(),
+            },
+        ];
+        let catalog = catalog_for_entries(&entries, b"[]", "arch", "");
+        assert_eq!(catalog.len(), 1);
+        assert!(!catalog[0].downloaded);
+        assert_eq!(catalog[0].size_text, "Not Cached");
+        assert!(catalog[0].downloading);
+
+        let parsed: serde_json::Value =
+            serde_json::from_str(&catalog_for_entries_json(&entries, b"[]", "", ""))
+                .expect("catalog JSON");
+        assert_eq!(parsed[0]["id"], "arch");
+        assert_eq!(parsed[0]["badge"], "Rolling");
+        assert!(
+            !serde_json::from_str::<serde_json::Value>(&build_os_catalog_json(b"[]", ""))
+                .expect("default catalog JSON")
+                .as_array()
+                .expect("array")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn incus_aliases_and_disk_files_are_recognised_independently() {
+        let entries = vec![
+            OsEntry {
+                id: "by-alias".into(),
+                alias: "Images/Fedora".into(),
+                name: "Fedora".into(),
+                badge: "".into(),
+                description: "".into(),
+            },
+            OsEntry {
+                id: "by-properties".into(),
+                alias: "debian/13".into(),
+                name: "Properties".into(),
+                badge: "".into(),
+                description: "".into(),
+            },
+            OsEntry {
+                id: "by-local-alias".into(),
+                alias: "unused".into(),
+                name: "Local".into(),
+                badge: "".into(),
+                description: "".into(),
+            },
+        ];
+        let images = br#"[
+            {"size":1048576,"aliases":[{"name":"images/fedora"}],"properties":{}},
+            {"size":2097152,"aliases":[],"properties":{"os":"Debian","release":"13"}},
+            {"size":-1,"aliases":[{"name":"aibox-by-local-alias"}],"properties":{}},
+            {"size":1024,"aliases":[{"name":""}],"properties":{"os":"","release":"x"}}
+        ]"#;
+        let catalog = catalog_for_entries(&entries, images, "", "");
+        assert_eq!(catalog.len(), 3);
+        assert_eq!(catalog[0].size_text, "Cached · 1 MiB");
+        assert_eq!(catalog[1].size_text, "Cached · 2 MiB");
+        assert_eq!(catalog[2].size_text, "Cached · 0 MiB");
+
+        let dir = unique_temp_dir("aibox-os-partial-cache");
+        fs::write(dir.join("by-alias"), b"meta").expect("write meta");
+        let partial = catalog_for_entries(&entries[..1], b"[]", "", &dir.to_string_lossy());
+        assert!(
+            !partial[0].downloaded,
+            "a lone metadata file is not a cache"
+        );
+        fs::write(dir.join("by-alias.root"), b"root").expect("write rootfs");
+        let complete = catalog_for_entries(&entries[..1], b"[]", "", &dir.to_string_lossy());
+        assert!(complete[0].downloaded);
+        assert!(complete[0].size_text.starts_with("Saved · "));
         let _ = fs::remove_dir_all(&dir);
     }
 }

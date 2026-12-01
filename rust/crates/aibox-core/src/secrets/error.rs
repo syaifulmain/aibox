@@ -56,3 +56,41 @@ impl From<SecretsError> for String {
         err.to_string()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secret_not_found_messages_name_the_secret_and_environment() {
+        let global = SecretsError::SecretNotFound {
+            name: "API_KEY".to_string(),
+            env: None,
+        };
+        assert_eq!(global.to_string(), "Secret 'API_KEY' was not found.");
+
+        let scoped = SecretsError::SecretNotFound {
+            name: "API_KEY".to_string(),
+            env: Some("dev-box".to_string()),
+        };
+        assert_eq!(
+            scoped.to_string(),
+            "Secret 'API_KEY' does not belong to environment 'dev-box'."
+        );
+    }
+
+    #[test]
+    fn string_conversion_keeps_the_rendered_message() {
+        let message: String = SecretsError::InvalidPath.into();
+        assert_eq!(message, "Invalid secrets store path.");
+
+        let invalid = SecretsError::InvalidSecretName {
+            name: "lower".to_string(),
+        };
+        assert_eq!(
+            invalid.to_string(),
+            "Invalid secret name 'lower'. Use ^[A-Z_][A-Z0-9_]*$."
+        );
+        assert_eq!(String::from(SecretsError::TempFile("no temp")), "no temp");
+    }
+}

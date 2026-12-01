@@ -2,11 +2,24 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde::Serialize;
 
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ParseDefaults {
     pub auto_snapshot: bool,
     pub auto_stop: bool,
     pub record_sessions: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct CachedWorkspaceFs {
+    pub ws_ino: u64,
+    pub ws_is_dir: bool,
+    pub on_btrfs: bool,
+    pub snap_dir_mtime_ns: Option<i128>,
+    pub ws_snapshots: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -17,6 +30,7 @@ pub struct CounterState {
     pub(crate) prev_host_total: Vec<i64>,
     pub(crate) last_list_hash: Option<u64>,
     pub(crate) last_parse_had_active_rates: bool,
+    pub(crate) workspace_fs_cache: HashMap<String, CachedWorkspaceFs>,
 }
 
 impl CounterState {
@@ -35,6 +49,8 @@ pub struct PortForwardEntry {
     pub connect: Option<String>,
     pub host_port: i32,
     pub guest_port: i32,
+    pub bind_address: String,
+    pub lan_exposed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -123,6 +139,23 @@ pub struct Environment {
     pub idle_stop_ignore_ports: bool,
     pub record_override: String,
     pub record_enabled: bool,
+    /// `user.aibox.desktop` is on; legacy instances infer this from an X11 or
+    /// Wayland device so existing GUI environments keep working.
+    pub desktop_enabled: bool,
+    /// `user.aibox.audio` (`off`, `output`, `full`); legacy instances infer
+    /// this from an existing `pulse`/`pipewire` device.
+    pub audio_mode: String,
+    /// `user.aibox.dbus` is on; legacy instances without the key follow
+    /// `desktop_enabled` or an existing `dbus` device.
+    pub dbus_enabled: bool,
+    /// Opt-in host hardware access (`user.aibox.camera|usb|printer`). All three
+    /// default to off because they expose real host devices.
+    pub camera_enabled: bool,
+    pub usb_enabled: bool,
+    pub printer_enabled: bool,
+    pub boot_autostart: bool,
+    pub boot_autostart_priority: i32,
+    pub boot_autostart_delay: i32,
     pub last_used_epoch: i64,
     pub disk_alert_level: i32,
     pub is_template: bool,
@@ -130,14 +163,45 @@ pub struct Environment {
     pub network_allowlist: String,
     pub network_blocked: bool,
     pub egress_recording: bool,
+    pub local_domain: String,
     /// Explicit container swap value: `Off`, a size such as `4GiB`, or empty
     /// when the instance follows the Incus default (`Host`).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub swap_limit: String,
+    /// Root storage pool name from `expanded_devices.root.pool` / `devices.root.pool` (not serialized).
+    #[serde(skip)]
+    pub root_pool: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub login_user: String,
+    #[serde(skip_serializing_if = "is_zero_u32")]
+    pub login_uid: u32,
+    #[serde(skip_serializing_if = "is_zero_u32")]
+    pub login_gid: u32,
+}
+
+impl Environment {
+    /// Returns the configured non-root login user when both username and UID are valid.
+    pub fn login_user(&self) -> Option<crate::provision::user::LoginUser> {
+        if self.login_user.is_empty() || self.login_uid == 0 {
+            return None;
+        }
+        Some(crate::provision::user::LoginUser {
+            name: self.login_user.clone(),
+            uid: self.login_uid,
+            gid: self.login_gid,
+        })
+    }
 }
 
 pub fn environment_by_name<'a>(envs: &'a [Environment], name: &str) -> Option<&'a Environment> {
     envs.iter().find(|env| env.name == name)
+}
+
+pub fn environment_by_name_mut<'a>(
+    envs: &'a mut [Environment],
+    name: &str,
+) -> Option<&'a mut Environment> {
+    envs.iter_mut().find(|env| env.name == name)
 }
 
 pub fn templates(envs: &[Environment]) -> Vec<&Environment> {

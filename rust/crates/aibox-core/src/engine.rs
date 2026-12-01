@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::config::error::ConfigError;
 use crate::config::model::{self, Config};
-use crate::health::pool::{parse_incus_storage_info, sum_root_disk_quotas_bytes, StoragePoolInfo};
+use crate::health::pool::{parse_incus_storage_info, sum_env_root_disk_quotas, StoragePoolInfo};
 use crate::history::{
     acknowledge_operation_history, clear_operation_history, load_history_seen_marker,
     load_operation_history, recent_failed_history_count, record_operation_history,
@@ -14,7 +14,8 @@ use crate::history::{
 };
 use crate::incus::catalog::{build_os_catalog, catalog_for_entries, OsCatalogEntry};
 use crate::incus::list::{
-    parse as parse_incus_list, parse_if_changed as parse_incus_list_if_changed,
+    parse_checked as parse_incus_list_checked,
+    parse_if_changed_checked as parse_incus_list_if_changed_checked,
     templates as extract_templates, CounterState, Environment, ParseDefaults,
 };
 use crate::process::CommandRunner;
@@ -237,6 +238,76 @@ impl Engine {
         Self::fetch_snapshot_with_options(runner, true, true)
     }
 
+    /// Fetches raw Incus CLI outputs with optional catalog and storage pool queries,
+    /// running independent `incus` queries concurrently when `runner` is `Sync`.
+    pub fn fetch_snapshot_parallel(
+        runner: &(impl CommandRunner + Sync),
+        include_catalog: bool,
+        include_pool: bool,
+    ) -> Result<RawSnapshot, EngineError> {
+        if !include_catalog && !include_pool {
+            return Self::fetch_snapshot_with_options(runner, false, false);
+        }
+
+        let (list_res, images_json, pool_pair) = std::thread::scope(|scope| {
+            let list_handle = scope.spawn(|| runner.run("incus", &["list", "--format=json"]));
+            let images_handle = include_catalog.then(|| {
+                scope.spawn(|| {
+                    let img_out = runner.run("incus", &["image", "list", "--format=json"]);
+                    if img_out.exit_code == 0 {
+                        img_out.std_out.into_bytes()
+                    } else {
+                        Vec::new()
+                    }
+                })
+            });
+            let pool_handle = include_pool.then(|| {
+                scope.spawn(|| {
+                    let mut storage_info_text = String::new();
+                    let mut pool_size_text = String::new();
+                    let mut pool_out =
+                        runner.run("incus", &["storage", "info", "default", "--bytes"]);
+                    if pool_out.exit_code != 0 {
+                        pool_out = runner.run("incus", &["storage", "info", "default"]);
+                    }
+                    if pool_out.exit_code == 0 {
+                        storage_info_text = pool_out.std_out;
+                    }
+                    let size_out = runner.run("incus", &["storage", "get", "default", "size"]);
+                    if size_out.exit_code == 0 {
+                        pool_size_text = size_out.std_out.trim().to_string();
+                    }
+                    (storage_info_text, pool_size_text)
+                })
+            });
+
+            let out = list_handle.join().unwrap_or_default();
+            let images = images_handle
+                .and_then(|h| h.join().ok())
+                .unwrap_or_default();
+            let pool = pool_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+            (out, images, pool)
+        });
+
+        if list_res.exit_code != 0 {
+            let err = list_res.std_err.trim();
+            return Err(EngineError::IncusDaemonUnreachable(if err.is_empty() {
+                "Incus daemon is not reachable.".to_string()
+            } else {
+                err.to_string()
+            }));
+        }
+
+        Ok(RawSnapshot {
+            list_json: list_res.std_out.into_bytes(),
+            images_json,
+            storage_info_text: pool_pair.0,
+            pool_size_text: pool_pair.1,
+            include_catalog,
+            include_pool,
+        })
+    }
+
     /// Fetches raw Incus CLI outputs with optional catalog and storage pool queries.
     pub fn fetch_snapshot_with_options(
         runner: &dyn CommandRunner,
@@ -294,25 +365,9 @@ impl Engine {
         raw: &RawSnapshot,
         ctx: &RefreshContext,
     ) -> Result<RefreshDelta, EngineError> {
-        if let Err(source) = serde_json::from_slice::<Vec<serde::de::IgnoredAny>>(&raw.list_json) {
-            return Err(EngineError::InvalidJson {
-                context: "incus list",
-                source,
-            });
-        }
-
         let defaults = self.parse_defaults();
         let parsed_envs = if ctx.force_reparse || !ctx.track_cpu_and_net {
-            Some(parse_incus_list(
-                &raw.list_json,
-                &self.paths.workspace_base,
-                &mut self.counter_state,
-                ctx.elapsed_wall_ns,
-                defaults,
-                ctx.track_cpu_and_net,
-            ))
-        } else {
-            parse_incus_list_if_changed(
+            let envs = parse_incus_list_checked(
                 &raw.list_json,
                 &self.paths.workspace_base,
                 &mut self.counter_state,
@@ -320,6 +375,34 @@ impl Engine {
                 defaults,
                 ctx.track_cpu_and_net,
             )
+            .map_err(|source| EngineError::InvalidJson {
+                context: "incus list",
+                source,
+            })?;
+            if ctx.track_cpu_and_net {
+                self.counter_state.last_list_hash = Some(crate::incus::list::hash_list_inputs(
+                    &raw.list_json,
+                    &self.paths.workspace_base,
+                    defaults,
+                ));
+                self.counter_state.last_parse_had_active_rates = envs.iter().any(|e| {
+                    e.running && (e.cpu_percent > 0 || e.net_rx_rate > 0 || e.net_tx_rate > 0)
+                });
+            }
+            Some(envs)
+        } else {
+            parse_incus_list_if_changed_checked(
+                &raw.list_json,
+                &self.paths.workspace_base,
+                &mut self.counter_state,
+                ctx.elapsed_wall_ns,
+                defaults,
+                ctx.track_cpu_and_net,
+            )
+            .map_err(|source| EngineError::InvalidJson {
+                context: "incus list",
+                source,
+            })?
         };
 
         let mut delta = RefreshDelta::default();
@@ -327,9 +410,12 @@ impl Engine {
             delta.list_parsed = true;
             if ctx.disk_warn_percent > 0 || ctx.disk_critical_percent > 0 {
                 for env in &mut envs {
-                    env.disk_alert_level = if env.disk_percent >= ctx.disk_critical_percent {
+                    env.disk_alert_level = if ctx.disk_critical_percent > 0
+                        && env.disk_percent >= ctx.disk_critical_percent
+                    {
                         2
-                    } else if env.disk_percent >= ctx.disk_warn_percent {
+                    } else if ctx.disk_warn_percent > 0 && env.disk_percent >= ctx.disk_warn_percent
+                    {
                         1
                     } else {
                         0
@@ -343,7 +429,7 @@ impl Engine {
 
         // Root file access lives outside `incus list`, so its state must be
         // re-evaluated on every refresh, not only when the list JSON changes.
-        if !self.environments.is_empty() {
+        if delta.list_parsed || !self.environments.is_empty() || !self.file_access.envs.is_empty() {
             self.refresh_file_access();
         }
 
@@ -369,9 +455,8 @@ impl Engine {
                 next_pool.resizable = true;
             }
             if ctx.compute_pool_quotas {
-                let list_str = String::from_utf8_lossy(&raw.list_json);
                 let (allocated, unbounded) =
-                    sum_root_disk_quotas_bytes(&list_str, "", &next_pool.name);
+                    sum_env_root_disk_quotas(&self.environments, "", &next_pool.name);
                 delta.allocated_bytes = allocated;
                 delta.unbounded_count = unbounded;
             }
@@ -423,7 +508,7 @@ impl Engine {
         script: &str,
     ) -> i32 {
         let started_at = Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
-        let out = runner.run("/bin/bash", &["-c", script]);
+        let out = runner.run_with_timeout("/bin/bash", &["-c", script], None);
         let mut combined = Vec::new();
         combined.extend_from_slice(out.std_out.as_bytes());
         if !out.std_err.is_empty() {
@@ -544,6 +629,7 @@ mod tests {
     use super::*;
     use crate::process::CommandOutput;
     use std::cell::RefCell;
+    use std::collections::VecDeque;
     use std::fs;
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -614,6 +700,76 @@ mod tests {
                     std_out: "ok\n".to_string(),
                     std_err: String::new(),
                 }
+            }
+        }
+
+        fn socket_writable(&self, _path: &str) -> bool {
+            true
+        }
+    }
+
+    /// Runner whose `incus list` output advances on each call while images and
+    /// storage queries stay fixed, so refresh failures can be replayed in order.
+    struct SequenceRunner {
+        list_outputs: RefCell<VecDeque<CommandOutput>>,
+    }
+
+    impl SequenceRunner {
+        fn new(list_outputs: Vec<CommandOutput>) -> Self {
+            Self {
+                list_outputs: RefCell::new(list_outputs.into()),
+            }
+        }
+
+        fn list_ok(json: &str) -> CommandOutput {
+            CommandOutput {
+                exit_code: 0,
+                std_out: json.to_string(),
+                std_err: String::new(),
+            }
+        }
+
+        fn list_failure(stderr: &str) -> CommandOutput {
+            CommandOutput {
+                exit_code: 1,
+                std_out: String::new(),
+                std_err: stderr.to_string(),
+            }
+        }
+    }
+
+    impl CommandRunner for SequenceRunner {
+        fn run(&self, program: &str, args: &[&str]) -> CommandOutput {
+            if program == "incus" && args.first() == Some(&"list") {
+                return self
+                    .list_outputs
+                    .borrow_mut()
+                    .pop_front()
+                    .unwrap_or_else(|| Self::list_ok("[]"));
+            }
+            if program == "incus" && args.first() == Some(&"image") {
+                return CommandOutput {
+                    exit_code: 0,
+                    std_out: "[]".to_string(),
+                    std_err: String::new(),
+                };
+            }
+            if program == "incus" && args.first() == Some(&"storage") {
+                let std_out = if args.get(1) == Some(&"get") {
+                    "20GiB\n".to_string()
+                } else {
+                    "info:\n  description: \"\"\n  driver: btrfs\n  name: default\n  space used: 1000\n  total space: 10000\n".to_string()
+                };
+                return CommandOutput {
+                    exit_code: 0,
+                    std_out,
+                    std_err: String::new(),
+                };
+            }
+            CommandOutput {
+                exit_code: 0,
+                std_out: String::new(),
+                std_err: String::new(),
             }
         }
 
@@ -804,5 +960,424 @@ mod tests {
         assert_eq!(engine.pool_info.size_text, "50GiB");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn repeated_refresh_failures_never_record_or_duplicate_history() {
+        let (dir, mut engine) = make_test_engine("refresh-failure-flood");
+
+        // Seed three entries (two failed, one success) through the public API.
+        for (description, status) in [
+            ("Failing op", "failed"),
+            ("Successful op", "success"),
+            ("Another failure", "failed"),
+        ] {
+            record_operation_history(&RecordOperationParams {
+                state_dir: &engine.paths.state_dir,
+                max_entries: 50,
+                description,
+                env_name: "dev",
+                status,
+                exit_code: if status == "failed" { 1 } else { 0 },
+                started_at_iso: "",
+                log_bytes: b"entry\n",
+                reason: "",
+                secret_values: &[],
+            })
+            .expect("seed history");
+        }
+        engine.reload_history();
+        assert_eq!(engine.cached_operation_history().len(), 3);
+        assert_eq!(engine.recent_failed_history_count(), 2);
+
+        // Product policy: refresh errors go back to the caller and are never
+        // written to operation history, so a dead daemon cannot flood 50 slots.
+        let outputs = (0..60)
+            .map(|_| SequenceRunner::list_ok("{not valid json"))
+            .collect::<Vec<_>>();
+        let runner = SequenceRunner::new(outputs);
+        for _ in 0..60 {
+            assert!(engine.refresh(&runner).is_err());
+        }
+        engine.reload_history();
+        assert_eq!(
+            engine.cached_operation_history().len(),
+            3,
+            "refresh failures must not append history"
+        );
+        assert_eq!(
+            load_operation_history(&engine.paths.state_dir).len(),
+            3,
+            "refresh failures must not touch the on-disk history file"
+        );
+        assert_eq!(engine.recent_failed_history_count(), 2);
+
+        // A real operation still records exactly one new entry.
+        let code = engine.run_script_blocking(&MockRunner::new("[]"), "Real op", "dev", "true");
+        assert_eq!(code, 0);
+        engine.reload_history();
+        assert_eq!(engine.cached_operation_history().len(), 4);
+        assert_eq!(engine.recent_failed_history_count(), 2);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn refresh_failure_preserves_environments_and_history_cache() {
+        let (dir, mut engine) = make_test_engine("refresh-failure-invariants");
+        let runner = SequenceRunner::new(vec![
+            SequenceRunner::list_ok(
+                r#"[{"name":"dev","type":"container","status":"Running","config":{},"expanded_devices":{},"snapshots":[]}]"#,
+            ),
+            SequenceRunner::list_ok("{not valid json"),
+            SequenceRunner::list_ok("{not valid json"),
+            SequenceRunner::list_failure(
+                "Error: Get \"http://unix.socket/1.0\": dial unix /var/lib/incus/unix.socket: connect: no such file or directory",
+            ),
+        ]);
+
+        // 1. A successful refresh loads the environment.
+        let delta = engine.refresh(&runner).expect("first refresh");
+        assert!(delta.environments_changed);
+        assert_eq!(engine.environments.len(), 1);
+        assert_eq!(engine.environments[0].name, "dev");
+
+        // Seed one failed history entry through the public API. Refresh errors
+        // must neither lose it nor append duplicates.
+        let seeded = record_operation_history(&RecordOperationParams {
+            state_dir: &engine.paths.state_dir,
+            max_entries: 50,
+            description: "Refresh failed",
+            env_name: "dev",
+            status: "failed",
+            exit_code: 1,
+            started_at_iso: "",
+            log_bytes: b"refresh failure\n",
+            reason: "incus list returned invalid JSON",
+            secret_values: &[],
+        })
+        .expect("seed history");
+        engine.set_history_cache(seeded);
+        assert_eq!(engine.recent_failed_history_count(), 1);
+
+        // 2. Corrupt JSON must keep the previously loaded environment and history.
+        let err = engine.refresh(&runner).expect_err("corrupt json");
+        assert!(matches!(
+            err,
+            EngineError::InvalidJson {
+                context: "incus list",
+                ..
+            }
+        ));
+        assert_eq!(engine.environments.len(), 1);
+        assert_eq!(engine.environments[0].name, "dev");
+        assert_eq!(engine.recent_failed_history_count(), 1);
+
+        // 3. Repeating the identical failure and reloading twice must not duplicate.
+        let err = engine.refresh(&runner).expect_err("corrupt json again");
+        assert!(matches!(err, EngineError::InvalidJson { .. }));
+        engine.reload_history();
+        engine.reload_history();
+        assert_eq!(engine.cached_operation_history().len(), 1);
+        assert_eq!(engine.recent_failed_history_count(), 1);
+        assert_eq!(
+            load_operation_history(&engine.paths.state_dir).len(),
+            1,
+            "repeated refresh failures duplicated history entries"
+        );
+
+        // 4. A daemon outage is a structured error and leaves state intact.
+        let err = engine.refresh(&runner).expect_err("daemon down");
+        assert!(matches!(err, EngineError::IncusDaemonUnreachable(_)));
+        assert_eq!(engine.environments.len(), 1);
+        assert_eq!(engine.environments[0].name, "dev");
+        assert_eq!(engine.cached_operation_history().len(), 1);
+        assert_eq!(engine.recent_failed_history_count(), 1);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolved_paths_and_history_cache_are_consistent() {
+        let dir = temp_dir("resolved-paths");
+        let dir_text = dir.to_string_lossy();
+        let project = ResolvedPaths::resolve(Some(&dir_text), true, "/base");
+        let expected_system = crate::util::paths::clean_path(&format!("{dir_text}/aibox"));
+        assert_eq!(project.system_path, expected_system);
+        assert_eq!(
+            project.project_dir,
+            crate::util::paths::clean_path(&dir_text)
+        );
+        assert_eq!(project.state_dir, format!("{}/state", project.system_path));
+        assert_eq!(
+            project.config_file_path,
+            format!("{}/config.json", project.system_path)
+        );
+        assert_eq!(
+            project.workspace_base,
+            format!("{}/workspaces", project.system_path)
+        );
+
+        let global = ResolvedPaths::resolve(None, false, "/base");
+        assert_eq!(global.project_dir, "");
+        assert!(global.state_dir.ends_with("/.state"));
+
+        let mut engine = Engine::new(Some(&dir_text), true, "/base");
+        assert!(engine.selected_environment(-1).is_none());
+        assert!(engine.selected_environment(0).is_none());
+        assert_eq!(engine.environments_json(), "[]");
+
+        engine.set_history_cache(vec![
+            serde_json::json!({"id":"newest","status":"failed"}),
+            serde_json::json!({"id":"older","status":"success"}),
+        ]);
+        assert_eq!(engine.operation_history().len(), 2);
+        assert_eq!(engine.recent_failed_history_count(), 1);
+        assert_eq!(engine.acknowledge_history().as_deref(), Some("newest"));
+        assert_eq!(engine.history_seen_id(), "newest");
+        assert_eq!(engine.recent_failed_history_count(), 0);
+
+        engine.invalidate_history();
+        assert!(!engine.history_cache.loaded);
+        engine.clear_history();
+        assert!(engine.cached_operation_history().is_empty());
+        assert!(engine.history_seen_id().is_empty());
+        assert!(engine.operation_history().is_empty());
+
+        let from_parts = Engine::from_parts(project, engine.config.clone(), engine.secrets.clone());
+        assert_eq!(
+            from_parts.paths.state_dir,
+            format!("{expected_system}/state")
+        );
+        assert!(from_parts.os_catalog.is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Immutable runner so it satisfies the `Sync` bound of the parallel fetch path.
+    struct ParallelRunner {
+        list_code: i32,
+        list_json: String,
+        list_stderr: String,
+        image_code: i32,
+        image_json: String,
+        pool_bytes_code: i32,
+        pool_plain_code: i32,
+        pool_info_out: String,
+        pool_size_code: i32,
+        pool_size_out: String,
+        bash_code: i32,
+        bash_stdout: String,
+        bash_stderr: String,
+    }
+
+    impl ParallelRunner {
+        fn new(list_json: &str) -> Self {
+            Self {
+                list_code: 0,
+                list_json: list_json.to_string(),
+                list_stderr: String::new(),
+                image_code: 0,
+                image_json: r#"[{"name":"alpine","type":"container"}]"#.to_string(),
+                pool_bytes_code: 0,
+                pool_plain_code: 0,
+                pool_info_out:
+                    "info:\n  description: \"\"\n  driver: btrfs\n  name: default\n  space used: 1000\n  total space: 10000\n"
+                        .to_string(),
+                pool_size_code: 0,
+                pool_size_out: "20GiB\n".to_string(),
+                bash_code: 0,
+                bash_stdout: "ok\n".to_string(),
+                bash_stderr: String::new(),
+            }
+        }
+    }
+
+    impl CommandRunner for ParallelRunner {
+        fn run(&self, program: &str, args: &[&str]) -> CommandOutput {
+            if program == "incus" && args.first() == Some(&"list") {
+                CommandOutput {
+                    exit_code: self.list_code,
+                    std_out: self.list_json.clone(),
+                    std_err: self.list_stderr.clone(),
+                }
+            } else if program == "incus" && args.first() == Some(&"image") {
+                CommandOutput {
+                    exit_code: self.image_code,
+                    std_out: self.image_json.clone(),
+                    std_err: String::new(),
+                }
+            } else if program == "incus" && args.first() == Some(&"storage") {
+                if args.get(1) == Some(&"get") {
+                    CommandOutput {
+                        exit_code: self.pool_size_code,
+                        std_out: self.pool_size_out.clone(),
+                        std_err: String::new(),
+                    }
+                } else {
+                    let code = if args.contains(&"--bytes") {
+                        self.pool_bytes_code
+                    } else {
+                        self.pool_plain_code
+                    };
+                    CommandOutput {
+                        exit_code: code,
+                        std_out: self.pool_info_out.clone(),
+                        std_err: String::new(),
+                    }
+                }
+            } else {
+                CommandOutput {
+                    exit_code: self.bash_code,
+                    std_out: self.bash_stdout.clone(),
+                    std_err: self.bash_stderr.clone(),
+                }
+            }
+        }
+
+        fn socket_writable(&self, _path: &str) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn parallel_fetch_covers_catalog_pool_flags_and_list_failures() {
+        let runner = ParallelRunner::new("[]");
+        let full = Engine::fetch_snapshot_parallel(&runner, true, true).expect("full fetch");
+        assert!(full.include_catalog);
+        assert!(full.include_pool);
+        assert!(!full.images_json.is_empty());
+        assert!(full.storage_info_text.contains("driver: btrfs"));
+        assert_eq!(full.pool_size_text, "20GiB");
+
+        let list_only = Engine::fetch_snapshot_parallel(&runner, false, false).expect("list only");
+        assert!(!list_only.include_catalog);
+        assert!(!list_only.include_pool);
+        assert!(list_only.images_json.is_empty());
+        assert!(list_only.storage_info_text.is_empty());
+        assert!(list_only.pool_size_text.is_empty());
+
+        let mut degraded = ParallelRunner::new("[]");
+        degraded.image_code = 1;
+        degraded.pool_bytes_code = 1;
+        degraded.pool_size_code = 1;
+        let raw = Engine::fetch_snapshot_parallel(&degraded, true, true).expect("degraded fetch");
+        assert!(raw.images_json.is_empty());
+        assert!(raw.storage_info_text.contains("driver: btrfs"));
+        assert!(raw.pool_size_text.is_empty());
+
+        degraded.list_code = 1;
+        degraded.list_stderr = "socket missing".to_string();
+        let err = Engine::fetch_snapshot_parallel(&degraded, true, true)
+            .expect_err("list failure must surface");
+        assert!(err.to_string().contains("socket missing"));
+
+        degraded.list_stderr.clear();
+        let err = Engine::fetch_snapshot_parallel(&degraded, false, false)
+            .expect_err("empty stderr still fails");
+        assert!(err.to_string().contains("not reachable"));
+    }
+
+    #[test]
+    fn apply_snapshot_covers_incremental_parse_alerts_and_catalog_fallback() {
+        let (dir, mut engine) = make_test_engine("apply-branches");
+        // A custom catalog must differ from the built-in fallback, otherwise
+        // clearing it cannot change the catalog.
+        engine.config.os_catalog.truncate(1);
+        let list = r#"[{"name":"busy","type":"container","status":"Running","config":{},"expanded_devices":{},"snapshots":[],"state":{"disk":{"root":{"usage":9500000000,"total":10000000000}}}}]"#;
+        let runner = ParallelRunner::new(list);
+        let raw = Engine::fetch_snapshot_parallel(&runner, true, true).expect("fetch");
+
+        let ctx = RefreshContext {
+            track_cpu_and_net: true,
+            force_reparse: true,
+            disk_warn_percent: 80,
+            disk_critical_percent: 95,
+            compute_pool_quotas: true,
+            ..RefreshContext::default()
+        };
+        let first = engine.apply_snapshot(&raw, &ctx).expect("forced reparse");
+        assert!(first.list_parsed);
+        assert!(first.environments_changed);
+        assert_eq!(engine.environments[0].disk_alert_level, 2);
+        assert!(engine.counter_state.last_list_hash.is_some());
+
+        // Same payload with incremental parsing must not reparse the list but
+        // still refresh root file access because environments are present.
+        let incremental = RefreshContext {
+            track_cpu_and_net: true,
+            ..RefreshContext::default()
+        };
+        let second = engine
+            .apply_snapshot(&raw, &incremental)
+            .expect("incremental");
+        assert!(!second.environments_changed);
+
+        // An empty catalog falls back to the built-in image catalog.
+        engine.config.os_catalog.clear();
+        let fallback = engine
+            .apply_snapshot(&raw, &incremental)
+            .expect("catalog fallback");
+        assert!(fallback.catalog_changed);
+        assert!(!engine.os_catalog.is_empty());
+
+        // Incremental parsing of a broken payload still returns a typed error.
+        let broken = RawSnapshot {
+            list_json: b"{broken".to_vec(),
+            include_catalog: false,
+            include_pool: false,
+            ..RawSnapshot::default()
+        };
+        let err = engine
+            .apply_snapshot(&broken, &incremental)
+            .expect_err("broken incremental payload");
+        assert!(matches!(err, EngineError::InvalidJson { .. }));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn run_script_blocking_records_failed_stderr_and_history_loads_are_lazy() {
+        let (dir, mut engine) = make_test_engine("failed-script");
+        let mut runner = ParallelRunner::new("[]");
+        runner.bash_code = 1;
+        runner.bash_stdout = "partial\n".to_string();
+        runner.bash_stderr = "fatal\n".to_string();
+
+        let code = engine.run_script_blocking(&runner, "Failing op", "dev", "false");
+        assert_eq!(code, 1);
+        let entry = &engine.cached_operation_history()[0];
+        assert_eq!(entry["status"], "failed");
+        assert_eq!(entry["exitCode"], 1);
+        let log = crate::history::read_operation_log(
+            &engine.paths.state_dir,
+            entry["id"].as_str().unwrap_or(""),
+            false,
+        )
+        .unwrap_or_default();
+        assert!(log.contains("partial\nfatal"), "unexpected log: {log}");
+
+        let (dir2, mut lazy_reader) = make_test_engine("lazy-history");
+        record_operation_history(&RecordOperationParams {
+            state_dir: &lazy_reader.paths.state_dir,
+            max_entries: 50,
+            description: "On disk",
+            env_name: "dev",
+            status: "success",
+            exit_code: 0,
+            started_at_iso: "",
+            log_bytes: b"done\n",
+            reason: "",
+            secret_values: &[],
+        })
+        .expect("seed history");
+        assert_eq!(lazy_reader.operation_history().len(), 1);
+
+        let (dir3, mut lazy_ack) = make_test_engine("lazy-ack");
+        assert!(lazy_ack.acknowledge_history().is_none());
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir2);
+        let _ = fs::remove_dir_all(&dir3);
     }
 }

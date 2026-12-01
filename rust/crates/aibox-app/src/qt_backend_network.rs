@@ -1,5 +1,6 @@
 use std::pin::Pin;
-use std::process::Command;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
@@ -8,14 +9,17 @@ use aibox_core::incus::list::environment_by_name;
 use aibox_core::network::acl::{
     add_egress_destination_allowlist, prepare_set_egress_recording, prepare_set_network_mode,
 };
-use aibox_core::network::allowlist::SystemResolver;
-use aibox_core::network::egress::parse_kernel_egress_logs;
+use aibox_core::network::allowlist::{
+    extract_allowlist_hostnames, parse_allowlist_entries, SystemResolver,
+};
+use aibox_core::network::egress::query_kernel_egress_logs;
 use aibox_core::network::ports::{
-    add_port_forward_script, open_forwarded_port_url, remove_port_forward_script,
-    validate_add_port_forward,
+    add_port_forward_script_with_bind, local_domain_setup_hint, open_forwarded_port_url,
+    remove_port_forward_script, validate_add_port_forward_with_bind, AddPortForwardRequest,
 };
 
-use crate::qt_backend::{qobject, spawn_detached};
+use crate::qt_backend::{environment_not_found_message, qobject, spawn_detached};
+use crate::qt_backend_task::NoopResolver;
 use crate::qt_convert::{json_array_to_qvariant_list, serialize_to_qvariant_list};
 
 impl qobject::Backend {
@@ -29,24 +33,77 @@ impl qobject::Backend {
         if name_s.is_empty() || *self.busy() {
             return;
         }
+        if !self.env_exists_active(&name_s) {
+            self.as_mut()
+                .set_error_message(&environment_not_found_message(&name_s));
+            return;
+        }
+        let mode_s = mode.to_string();
+        let allow_s = allowlist.to_string();
         let egress_logging = environment_by_name(&self.engine.environments, &name_s)
             .is_some_and(|e| e.egress_recording);
-        let resolver = SystemResolver;
-        match prepare_set_network_mode(
-            &name_s,
-            &mode.to_string(),
-            &allowlist.to_string(),
-            egress_logging,
-            &resolver,
-        ) {
-            Ok(plan) => {
-                self.as_mut()
-                    .run_shell_task(&plan.description, &plan.script, "", &name_s);
+
+        let needs_dns = mode_s.trim().eq_ignore_ascii_case("allowlist")
+            && !extract_allowlist_hostnames(&parse_allowlist_entries(&allow_s)).is_empty();
+        if !needs_dns {
+            match prepare_set_network_mode(
+                &name_s,
+                &mode_s,
+                &allow_s,
+                egress_logging,
+                &NoopResolver,
+            ) {
+                Ok(plan) => {
+                    self.as_mut()
+                        .run_shell_task(&plan.description, &plan.script, "", &name_s);
+                }
+                Err(err) => {
+                    self.as_mut().set_error_message(&err);
+                }
             }
-            Err(err) => {
-                self.as_mut().set_error_message(&err);
-            }
+            return;
         }
+
+        self.as_mut()
+            .set_busy(true, "Resolving network allowlist...");
+        let preflight_gen = self
+            .preflight_generation
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+            .wrapping_add(1);
+        let qt_thread = self.qt_thread();
+        std::thread::spawn(move || {
+            let res = prepare_set_network_mode(
+                &name_s,
+                &mode_s,
+                &allow_s,
+                egress_logging,
+                &SystemResolver,
+            );
+            let _ = qt_thread.queue(move |mut backend| {
+                if backend
+                    .preflight_generation
+                    .load(std::sync::atomic::Ordering::Acquire)
+                    != preflight_gen
+                    || !*backend.busy()
+                {
+                    return;
+                }
+                backend.as_mut().set_busy(false, "");
+                match res {
+                    Ok(plan) => {
+                        backend.as_mut().run_shell_task(
+                            &plan.description,
+                            &plan.script,
+                            "",
+                            &name_s,
+                        );
+                    }
+                    Err(err) => {
+                        backend.as_mut().set_error_message(&err);
+                    }
+                }
+            });
+        });
     }
 
     pub fn refresh_network_allowlist(self: Pin<&mut Self>, name: &QString) {
@@ -70,34 +127,89 @@ impl qobject::Backend {
             };
             (env.network_mode.clone(), env.network_allowlist.clone())
         };
-        let resolver = SystemResolver;
-        match prepare_set_egress_recording(&name_s, &net_mode, &net_allowlist, enabled, &resolver) {
-            Ok(plan) => {
-                self.as_mut()
-                    .run_shell_task(&plan.description, &plan.script, "", &name_s);
+        let needs_dns = net_mode.trim().eq_ignore_ascii_case("allowlist")
+            && !extract_allowlist_hostnames(&parse_allowlist_entries(&net_allowlist)).is_empty();
+        if !needs_dns {
+            match prepare_set_egress_recording(
+                &name_s,
+                &net_mode,
+                &net_allowlist,
+                enabled,
+                &NoopResolver,
+            ) {
+                Ok(plan) => {
+                    self.as_mut()
+                        .run_shell_task(&plan.description, &plan.script, "", &name_s);
+                }
+                Err(err) => {
+                    self.as_mut().set_error_message(&err);
+                }
             }
-            Err(err) => {
-                self.as_mut().set_error_message(&err);
-            }
+            return;
         }
+
+        self.as_mut()
+            .set_busy(true, "Resolving network allowlist...");
+        let preflight_gen = self
+            .preflight_generation
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+            .wrapping_add(1);
+        let qt_thread = self.qt_thread();
+        std::thread::spawn(move || {
+            let res = prepare_set_egress_recording(
+                &name_s,
+                &net_mode,
+                &net_allowlist,
+                enabled,
+                &SystemResolver,
+            );
+            let _ = qt_thread.queue(move |mut backend| {
+                if backend
+                    .preflight_generation
+                    .load(std::sync::atomic::Ordering::Acquire)
+                    != preflight_gen
+                    || !*backend.busy()
+                {
+                    return;
+                }
+                backend.as_mut().set_busy(false, "");
+                match res {
+                    Ok(plan) => {
+                        backend.as_mut().run_shell_task(
+                            &plan.description,
+                            &plan.script,
+                            "",
+                            &name_s,
+                        );
+                    }
+                    Err(err) => {
+                        backend.as_mut().set_error_message(&err);
+                    }
+                }
+            });
+        });
     }
 
     pub fn refresh_egress_log(mut self: Pin<&mut Self>, name: &QString) {
         let name_s = name.to_string();
-        if name_s.is_empty() {
+        if name_s.is_empty() || !self.env_exists_active(&name_s) {
             return;
         }
-        let (container_ip, host_iface) = {
-            let Some(env) = environment_by_name(&self.engine.environments, &name_s) else {
-                return;
-            };
-            (env.ipv4.clone(), env.host_interface.clone())
-        };
 
+        let switched_env = self.egress_logs_env_name.to_string() != name_s;
         {
             let mut rust = self.as_mut().rust_mut();
             rust.egress_logs_env_name = QString::from(name_s.as_str());
+            if switched_env {
+                rust.egress_logs = Default::default();
+            }
         }
+        if switched_env && !self.demo_mode {
+            self.as_mut().egress_logs_changed();
+        }
+
+        let gen = self.egress_generation.fetch_add(1, Ordering::SeqCst) + 1;
+        let gen_ref = Arc::clone(&self.egress_generation);
 
         if self.demo_mode {
             let demo_rows = serde_json::json!([
@@ -114,17 +226,20 @@ impl qobject::Backend {
             return;
         }
 
+        let (container_ip, host_iface) = {
+            let Some(env) = environment_by_name(&self.engine.environments, &name_s) else {
+                return;
+            };
+            (env.ipv4.clone(), env.host_interface.clone())
+        };
+
         let qt_thread = self.qt_thread();
         std::thread::spawn(move || {
-            let out = Command::new("journalctl")
-                .args(["-k", "-n", "4000", "--no-pager", "--output=short-iso"])
-                .output();
-            let stdout_s = out
-                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-                .unwrap_or_default();
-            let entries = parse_kernel_egress_logs(&stdout_s, &container_ip, &host_iface, 100);
+            let entries = query_kernel_egress_logs(&container_ip, &host_iface);
             let _ = qt_thread.queue(move |mut qobject| {
-                if qobject.egress_logs_env_name.to_string() != name_s {
+                if gen_ref.load(Ordering::SeqCst) != gen
+                    || qobject.egress_logs_env_name.to_string() != name_s
+                {
                     return;
                 }
                 let q_rows = serialize_to_qvariant_list(&entries);
@@ -138,7 +253,7 @@ impl qobject::Backend {
     }
 
     pub fn add_egress_destination_to_allowlist(
-        self: Pin<&mut Self>,
+        mut self: Pin<&mut Self>,
         name: &QString,
         destination_ip: &QString,
     ) {
@@ -146,9 +261,16 @@ impl qobject::Backend {
         if name_s.is_empty() || *self.busy() {
             return;
         }
+        if !self.env_exists_active(&name_s) {
+            self.as_mut()
+                .set_error_message(&environment_not_found_message(&name_s));
+            return;
+        }
         let current = environment_by_name(&self.engine.environments, &name_s)
             .map(|e| e.network_allowlist.clone())
             .unwrap_or_default();
+        // `None` covers an empty destination and one that is already allowed: both leave the
+        // ACL and the task state untouched.
         let Some(updated) = add_egress_destination_allowlist(&current, &destination_ip.to_string())
         else {
             return;
@@ -159,41 +281,65 @@ impl qobject::Backend {
     }
 
     pub fn add_port_forward(
-        mut self: Pin<&mut Self>,
+        self: Pin<&mut Self>,
         name: &QString,
         host_port: i32,
         guest_port: i32,
     ) -> QString {
-        let name_s = name.to_string();
-        let env = if name_s.is_empty() {
+        self.add_port_forward_with_bind(name, host_port, guest_port, false, false)
+    }
+
+    pub fn add_port_forward_with_bind(
+        mut self: Pin<&mut Self>,
+        name: &QString,
+        host_port: i32,
+        guest_port: i32,
+        bind_lan: bool,
+        confirm_lan: bool,
+    ) -> QString {
+        let environment_name = name.to_string();
+        let environment = if environment_name.is_empty() {
             None
         } else {
-            environment_by_name(&self.engine.environments, &name_s)
+            environment_by_name(&self.engine.environments, &environment_name)
         };
-        let existing_ports: Vec<i32> = env
+        let existing_ports: Vec<i32> = environment
             .as_ref()
-            .map(|e| e.port_forwards.iter().map(|p| p.host_port).collect())
+            .map(|item| {
+                item.port_forwards
+                    .iter()
+                    .map(|port| port.host_port)
+                    .collect()
+            })
             .unwrap_or_default();
 
-        if let Err(err) = validate_add_port_forward(
-            &name_s,
-            *self.busy(),
+        if let Err(err) = validate_add_port_forward_with_bind(&AddPortForwardRequest {
+            environment_name: &environment_name,
+            is_busy: *self.busy(),
             host_port,
             guest_port,
-            env.is_some(),
-            &existing_ports,
-        ) {
+            should_bind_lan: bind_lan,
+            has_confirmed_lan: confirm_lan,
+            has_existing_environment: environment.is_some(),
+            existing_host_ports: &existing_ports,
+        }) {
             return QString::from(err.as_str());
         }
 
-        let script = add_port_forward_script(&name_s, host_port, guest_port);
+        let bind_addr = if bind_lan { "0.0.0.0" } else { "127.0.0.1" };
+        let script =
+            add_port_forward_script_with_bind(&environment_name, host_port, guest_port, bind_lan);
         self.as_mut().run_shell_task(
-            &format!("Forwarding 127.0.0.1:{host_port} -> {name_s}:{guest_port}"),
+            &format!("Forwarding {bind_addr}:{host_port} -> {environment_name}:{guest_port}"),
             &script,
             "",
-            &name_s,
+            &environment_name,
         );
         QString::default()
+    }
+
+    pub fn local_domain_setup_command(&self) -> QString {
+        QString::from(local_domain_setup_hint().as_str())
     }
 
     pub fn remove_port_forward(mut self: Pin<&mut Self>, name: &QString, device_name: &QString) {

@@ -1,0 +1,5 @@
+{"id":"20260102-100000-001","timestamp":"2026-01-02 10:00:00","description":"Creating 'legacy'","envName":"legacy","status":"success","exitCode":0,"durationMs":1200}
+{"id":"20260103-110000-002","timestamp":"2026-01-03 11:00:00","startedAt":"2026-01-03T11:00:00","description":"Cloning 'legacy'","envName":"legacy","status":"failed","exitCode":1,"reason":"legacy failure","extraFutureField":"kept"}
+{"id":"20260104-120000-003","timestamp":"2026-01-04 12:00:00","description":"","envName":"legacy","status":"success"}
+not json and must be ignored
+{"id":"20260105-130000-004","status":"success"}

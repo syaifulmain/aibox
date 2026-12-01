@@ -1,0 +1,28 @@
+# Full dark palette with comments and unknown vendor keys.
+mode = "dark"
+
+accent = "#7aa2f7"
+selection = "#292e42"
+muted = "#565f89"
+
+background = "#0e0e10"
+dark_background = "#13141c"
+darker_background = "#0e0e14"
+lighter_background = "#1e202e"
+
+foreground = "#c0caf5"
+dark_foreground = "#565f89"
+light_foreground = "#b4bee6"
+bright_foreground = "#c0caf5"
+
+red = "#f7768e"
+yellow = "#e0af68"
+orange = "#eb927b"
+green = "#9ece6a"
+cyan = "#449dab"
+blue = "#7aa2f7"
+magenta = "#ad8ee6"
+
+# Unused by ThemeColors but common in Omarchy themes.
+brown = "#914c3b"
+bright_red = "#ff7a93"

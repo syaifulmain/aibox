@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "schemaVersion": 2,
+  "firstRunCompleted": true,
+  "workspaceBase": "/srv/aibox/workspaces",
+  "osStoragePath": "/srv/aibox/os-images",
+  "themeModeOverride": "dark",
+  "highContrast": true,
+  "watchdogDiskWarn": 75,
+  "watchdogDiskCritical": 92,
+  "futurePluginSetting": {"enabled": false}
+}

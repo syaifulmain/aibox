@@ -77,6 +77,7 @@ ModalDialog {
         border.color: theme.borderSubtle
 
         Text {
+            objectName: "egressEmptyText"
             anchors.centerIn: parent
             visible: backend.egressLogs.length === 0
             text: qsTr("No egress entries captured yet. Enable 'Record: ON' on the environment and generate traffic.")
@@ -90,9 +91,11 @@ ModalDialog {
 
         ListView {
             id: egressListView
+            objectName: "egressList"
             anchors.fill: parent
             anchors.margins: Style.gapMd
             clip: true
+            reuseItems: true
             spacing: Style.gapSm
             model: backend.egressLogs
             delegate: Rectangle {

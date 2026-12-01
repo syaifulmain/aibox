@@ -1,0 +1,53 @@
+# cargo-mutants configuration for the aibox-core critical modules.
+#
+# Mutation testing is deliberately narrow: script generators, secret handling,
+# workspace diffs, snapshots, and the small pure helpers that they depend on.
+# It is not part of `./bin/test`; run it from `rust/` on demand or let the
+# weekly `.github/workflows/mutants.yml` job run the same set.
+#
+#   cd rust
+#   cargo mutants -p aibox-core --in-place --timeout 120 --list
+#   cargo mutants -p aibox-core --in-place --timeout 120   # full scope
+#
+# cargo-mutants unions `--file` with `examine_globs`, so a bounded local run
+# cannot narrow with `-f`; it must subtract the other modules with `-e`. The
+# command below tests only `util/shell.rs` and `util/names.rs` (10 mutants):
+#
+#   cargo mutants -p aibox-core --in-place --timeout 120 \
+#     -e 'crates/aibox-core/src/provision/*.rs' \
+#     -e 'crates/aibox-core/src/backup/*.rs' \
+#     -e 'crates/aibox-core/src/secrets/*.rs' \
+#     -e 'crates/aibox-core/src/workspace/diff/*.rs' \
+#     -e 'crates/aibox-core/src/snapshot/*.rs' \
+#     -e 'crates/aibox-core/src/util/size.rs'
+#
+# `profile = "release"` matches the suite that `./bin/test` runs, so a mutant is
+# only reported as killed when the same profile fails. Tests run single-threaded
+# because a few timing/port assertions are sensitive to other suite processes
+# racing them; all tests still run, only their concurrency changes.
+examine_globs = [
+    "crates/aibox-core/src/util/shell.rs",
+    "crates/aibox-core/src/util/names.rs",
+    "crates/aibox-core/src/util/size.rs",
+    "crates/aibox-core/src/provision/*.rs",
+    "crates/aibox-core/src/backup/*.rs",
+    "crates/aibox-core/src/secrets/*.rs",
+    "crates/aibox-core/src/workspace/diff/*.rs",
+    "crates/aibox-core/src/snapshot/*.rs",
+]
+exclude_globs = ["**/tests/**", "**/qt_*.rs"]
+test_package = ["aibox-core"]
+# Run the tests that `./bin/test` runs (`--release` semantics). Thin LTO and a
+# single codegen unit make every mutant rebuild take ~2 minutes, which would
+# exceed the 120 s test timeout before a single test starts, so mutation builds
+# disable LTO and use 16 codegen units. The release profile itself, including
+# `panic = "abort"`, is unchanged.
+profile = "release"
+additional_cargo_args = [
+    "--config",
+    "profile.release.lto=false",
+    "--config",
+    "profile.release.codegen-units=16",
+]
+additional_cargo_test_args = ["--locked", "--", "--test-threads=1"]
+minimum_test_timeout = 120

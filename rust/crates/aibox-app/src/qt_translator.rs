@@ -56,6 +56,7 @@ pub mod qobject {
 
 pub struct TranslatorStateRust {
     language: QString,
+    language_str: String,
     language_file: String,
     catalog_directory: String,
     catalog: aibox_core::i18n::Catalog,
@@ -68,6 +69,7 @@ impl Default for TranslatorStateRust {
     fn default() -> Self {
         Self {
             language: QString::default(),
+            language_str: String::new(),
             language_file: String::new(),
             catalog_directory: ":/i18n".to_string(),
             catalog: aibox_core::i18n::Catalog::new(),
@@ -180,6 +182,7 @@ impl qobject::TranslatorState {
         {
             let mut rust = self.as_mut().rust_mut();
             rust.language = QString::from(&new_language);
+            rust.language_str = new_language;
             rust.catalog = catalog;
             rust.loaded = true;
             rust.last_content_hash = Some(content_hash);
@@ -199,8 +202,7 @@ pub fn translator_state_translate(
     n: i32,
 ) -> qobject::TranslatorLookup {
     let rust = state.rust();
-    let language = rust.language.to_string();
-    match rust.catalog.lookup(source_text, &language, n) {
+    match rust.catalog.lookup(source_text, &rust.language_str, n) {
         Some(text) => qobject::TranslatorLookup {
             found: true,
             text: text.to_string(),
@@ -243,4 +245,91 @@ fn translator_content_hash(language_file: &str, catalog_directory: &str, languag
         }
     }
     hash_files(&paths, &(catalog_directory, language))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(prefix: &str) -> Self {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or_default();
+            let path = std::env::temp_dir().join(format!(
+                "aibox-translator-test-{prefix}-{}-{nanos}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&path).expect("create translator test dir");
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn write(path: &Path, contents: &str) {
+        fs::write(path, contents).expect("write translator test file");
+    }
+
+    #[test]
+    fn default_language_file_prefers_override() {
+        assert!(default_language_file("").ends_with(".config/omarchy/language"));
+        assert_eq!(
+            default_language_file("/tmp/custom-lang"),
+            "/tmp/custom-lang"
+        );
+    }
+
+    #[test]
+    fn language_watch_dirs_uses_nearest_parent_and_skips_resources() {
+        let temp = TempDir::new("watch-dirs");
+        let missing_language = temp.0.join("missing/nested/language");
+        let catalogs = temp.0.join("catalogs");
+        fs::create_dir_all(&catalogs).expect("create catalog dir");
+
+        let dirs = language_watch_dirs(&missing_language, &catalogs.to_string_lossy());
+        assert!(dirs.contains(&temp.0), "watch dirs: {dirs:?}");
+        assert!(dirs.contains(&catalogs), "watch dirs: {dirs:?}");
+
+        let resource_dirs = language_watch_dirs(&missing_language, ":/i18n");
+        assert_eq!(resource_dirs, vec![temp.0.clone()]);
+    }
+
+    #[test]
+    fn content_hash_tracks_language_file_and_ignores_resource_catalogs() {
+        let temp = TempDir::new("content-hash");
+        let language_file = temp.0.join("language");
+        let catalogs = temp.0.join("catalogs");
+        fs::create_dir_all(&catalogs).expect("create catalog dir");
+        write(&language_file, "en\n");
+
+        let language_path = language_file.to_string_lossy().to_string();
+        let initial = translator_content_hash(&language_path, ":/i18n", "en");
+        assert_eq!(
+            initial,
+            translator_content_hash(&language_path, ":/i18n", "en")
+        );
+
+        write(&catalogs.join("en.json"), "{\"hello\":\"Hello\"}");
+        assert_eq!(
+            initial,
+            translator_content_hash(&language_path, ":/i18n", "en"),
+            "a resource catalog must not affect the filesystem hash"
+        );
+
+        write(&language_file, "fr\n");
+        assert_ne!(
+            initial,
+            translator_content_hash(&language_path, ":/i18n", "en")
+        );
+    }
 }

@@ -13,7 +13,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::secrets::redact::StreamingRedactor;
-use crate::secrets::store::{default_secrets_store_path, load_secrets_store};
+use crate::secrets::store::{
+    default_secrets_store_path, environment_secrets_dir_path, load_secrets_store,
+};
+use crate::secrets::zeroize_string;
 use crate::util::format::format_bytes;
 use crate::util::names::sanitize_name;
 use crate::util::paths::{atomic_write_with, atomic_write_with_mode, clean_path};
@@ -135,6 +138,8 @@ pub fn build_session_wrap_command(
 
 const MAX_OSC_PENDING: usize = 4096;
 const MAX_CSI_PENDING: usize = 256;
+const CSI_INTRO: &[u8] = b"\x1b[";
+const CSI_INTRO_LEN: usize = CSI_INTRO.len();
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AnsiState {
@@ -215,7 +220,7 @@ impl StreamingAnsiStripper {
                 }
                 b'[' => {
                     self.pending.clear();
-                    self.pending.extend_from_slice(b"\x1b[");
+                    self.pending.extend_from_slice(CSI_INTRO);
                     self.state = AnsiState::CsiParams;
                 }
                 b'(' | b')' | b'#' | b'%' | b'*' | b'+' | b'-' | b'/' => {
@@ -276,7 +281,8 @@ impl StreamingAnsiStripper {
                 } else {
                     let buffered = std::mem::take(&mut self.pending);
                     self.state = AnsiState::Normal;
-                    for pb in buffered {
+                    // Drop the introducer: an oversized CSI must not inject a raw escape.
+                    for pb in buffered.into_iter().skip(CSI_INTRO_LEN) {
                         if pb != b'\r' && pb != 0x07 {
                             out.push(pb);
                         }
@@ -293,7 +299,8 @@ impl StreamingAnsiStripper {
                 } else {
                     let buffered = std::mem::take(&mut self.pending);
                     self.state = AnsiState::Normal;
-                    for pb in buffered {
+                    // Drop the introducer: an oversized CSI must not inject a raw escape.
+                    for pb in buffered.into_iter().skip(CSI_INTRO_LEN) {
                         if pb != b'\r' && pb != 0x07 {
                             out.push(pb);
                         }
@@ -320,11 +327,21 @@ pub fn strip_ansi_sequences(raw_text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Drops leading UTF-8 continuation bytes so a cut that lands inside a
+/// multi-byte character cannot turn into a replacement character.
+fn trim_partial_utf8_start(bytes: &[u8]) -> &[u8] {
+    let mut start = 0;
+    while start < bytes.len() && (bytes[start] & 0b1100_0000) == 0b1000_0000 {
+        start += 1;
+    }
+    &bytes[start..]
+}
+
 fn finalize_truncated_session_text(mut clean: String, cap: usize, mut truncated: bool) -> String {
     let utf8 = clean.as_bytes();
     if utf8.len() > cap {
         truncated = true;
-        let mut tail = &utf8[utf8.len() - cap..];
+        let mut tail = trim_partial_utf8_start(&utf8[utf8.len() - cap..]);
         if let Some(nl) = tail.iter().position(|&b| b == b'\n') {
             if nl < 256 {
                 tail = &tail[nl + 1..];
@@ -350,7 +367,7 @@ pub fn format_recorded_session_text(raw_bytes: &[u8], max_bytes: i32) -> String 
     let raw_budget = cap * 2;
     let slice = if raw_bytes.len() > raw_budget {
         truncated = true;
-        &raw_bytes[raw_bytes.len() - raw_budget..]
+        trim_partial_utf8_start(&raw_bytes[raw_bytes.len() - raw_budget..])
     } else {
         raw_bytes
     };
@@ -367,9 +384,33 @@ pub fn redact_session_log_file(log_file_path: &str, secret_values: &[String]) ->
         return false;
     }
     let path = Path::new(log_file_path);
-    let Ok(in_file) = File::open(path) else {
+    let Ok(mut in_file) = File::open(path) else {
         return false;
     };
+
+    // Scan first so logs without matching secrets avoid creating/writing a temp copy.
+    {
+        let mut reader = BufReader::with_capacity(STREAM_CHUNK_BYTES, &mut in_file);
+        let mut scanner = StreamingRedactor::new(secret_values);
+        let mut buf = vec![0u8; STREAM_CHUNK_BYTES];
+        loop {
+            let Ok(n) = reader.read(&mut buf) else {
+                return false;
+            };
+            if n == 0 {
+                break;
+            }
+            let _ = scanner.feed(&buf[..n]);
+        }
+        let (_, modified) = scanner.finish_with_status();
+        if !modified {
+            return false;
+        }
+    }
+
+    if in_file.seek(SeekFrom::Start(0)).is_err() {
+        return false;
+    }
 
     let res = atomic_write_with(path, Some(0o600), |out_file| {
         let mut reader = BufReader::with_capacity(STREAM_CHUNK_BYTES, in_file);
@@ -426,6 +467,28 @@ fn remove_session_pair_files(pair: &SessionFilePair) {
     if !pair.timing_path.is_empty() {
         let _ = fs::remove_file(&pair.timing_path);
     }
+}
+
+/// True when `path` resolves inside `clean_root` (lexically and after resolving
+/// the parent directory). The session index is a plain JSON file, so a tampered
+/// or corrupt entry must never make pruning delete an unrelated host file.
+fn session_path_within_root(clean_root: &str, canon_root: &Path, path: &str) -> bool {
+    let clean = clean_path(path.trim());
+    if clean.is_empty() || !clean.starts_with(&format!("{clean_root}/")) {
+        return false;
+    }
+    let Some(parent) = Path::new(&clean).parent() else {
+        return false;
+    };
+    fs::canonicalize(parent)
+        .map(|canon_parent| canon_parent.starts_with(canon_root))
+        .unwrap_or(false)
+}
+
+fn session_pair_within_root(clean_root: &str, canon_root: &Path, pair: &SessionFilePair) -> bool {
+    session_path_within_root(clean_root, canon_root, &pair.log_path)
+        && (pair.timing_path.is_empty()
+            || session_path_within_root(clean_root, canon_root, &pair.timing_path))
 }
 
 fn file_mtime_ns(meta: &fs::Metadata) -> i128 {
@@ -506,12 +569,21 @@ pub fn prune_recorded_sessions(sessions_dir: &str, max_per_env: i32, max_total_b
     let Ok(env_entries) = fs::read_dir(root) else {
         return 0;
     };
+    let clean_root = clean_path(sessions_dir);
+    let Ok(canon_root) = fs::canonicalize(&clean_root) else {
+        return 0;
+    };
 
     let mut env_dirs: Vec<(String, PathBuf)> = env_entries
         .flatten()
         .filter_map(|e| {
             let p = e.path();
-            if p.is_dir() {
+            // `symlink_metadata` keeps a symlinked environment directory from
+            // pulling files outside the sessions root into the deletion set.
+            if fs::symlink_metadata(&p)
+                .map(|m| m.is_dir())
+                .unwrap_or(false)
+            {
                 let name = p.file_name()?.to_str()?.to_string();
                 Some((name, p))
             } else {
@@ -541,12 +613,43 @@ pub fn prune_recorded_sessions(sessions_dir: &str, max_per_env: i32, max_total_b
         let dir_mtime_ms = file_mtime_ns(&dir_meta);
 
         let mut pairs = match prev_envs.get(&env_name) {
-            Some(cached) if cached.dir_mtime_ms == dir_mtime_ms => cached.entries.clone(),
+            Some(cached) if cached.dir_mtime_ms == dir_mtime_ms => {
+                let mut refreshed = cached.entries.clone();
+                // Re-stat entries so an active session that grew after an initial
+                // 0-byte `touch` is accurately counted against `max_total_bytes`.
+                for pair in &mut refreshed {
+                    let Ok(log_meta) = fs::metadata(&pair.log_path) else {
+                        continue;
+                    };
+                    let timing_bytes = if pair.timing_path.is_empty() {
+                        0
+                    } else {
+                        fs::metadata(&pair.timing_path)
+                            .map(|m| m.len() as i64)
+                            .unwrap_or(0)
+                    };
+                    let next_total = log_meta.len() as i64 + timing_bytes;
+                    let next_mtime = file_mtime_ns(&log_meta);
+                    if next_total != pair.total_bytes || next_mtime != pair.mtime_ms {
+                        pair.total_bytes = next_total;
+                        pair.mtime_ms = next_mtime;
+                        index_dirty = true;
+                    }
+                }
+                refreshed
+            }
             _ => {
                 index_dirty = true;
                 scan_env_session_pairs(&env_dir)
             }
         };
+
+        // Drop entries that point outside the sessions root (tampered index).
+        let indexed_count = pairs.len();
+        pairs.retain(|pair| session_pair_within_root(&clean_root, &canon_root, pair));
+        if pairs.len() != indexed_count {
+            index_dirty = true;
+        }
 
         // Newest first for per-env cap.
         pairs.sort_by(|a, b| {
@@ -769,10 +872,25 @@ pub fn delete_recorded_session(
         return Err(clean_root);
     }
 
+    let canon_root = fs::canonicalize(&clean_root).map_err(|_| clean_root.clone())?;
+    let log_parent = Path::new(&clean_log)
+        .parent()
+        .ok_or_else(|| clean_root.clone())?;
+    let canon_log_parent = fs::canonicalize(log_parent).map_err(|_| clean_root.clone())?;
+    if !canon_log_parent.starts_with(&canon_root) {
+        return Err(clean_root);
+    }
+
     let _ = fs::remove_file(&clean_log);
     let clean_timing = clean_path(timing_path.trim());
     if !clean_timing.is_empty() && clean_timing.starts_with(&prefix) {
-        let _ = fs::remove_file(&clean_timing);
+        if let Some(timing_parent) = Path::new(&clean_timing).parent() {
+            if let Ok(canon_timing_parent) = fs::canonicalize(timing_parent) {
+                if canon_timing_parent.starts_with(&canon_root) {
+                    let _ = fs::remove_file(&clean_timing);
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -783,17 +901,44 @@ pub fn redact_session_main(log_path: &str, sessions_dir: &str) -> i32 {
         Ok(val) if !val.trim().is_empty() => val.trim().to_string(),
         _ => default_secrets_store_path(),
     };
-    let secret_values: Vec<String> = load_secrets_store(&store_path)
-        .map(|pairs| {
-            pairs
-                .into_iter()
-                .filter(|(_, v)| !v.is_empty())
-                .map(|(_, v)| v)
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut secret_values: Vec<String> = Vec::new();
+    if let Ok(pairs) = load_secrets_store(&store_path) {
+        for (_, mut v) in pairs {
+            if !v.is_empty() && !secret_values.iter().any(|s| s == &v) {
+                secret_values.push(v);
+            } else {
+                zeroize_string(&mut v);
+            }
+        }
+    }
+
+    let instance_dir = environment_secrets_dir_path(&store_path);
+    if !instance_dir.is_empty() && Path::new(&instance_dir).is_dir() {
+        if let Ok(entries) = fs::read_dir(&instance_dir) {
+            let mut paths: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("json"))
+                .collect();
+            paths.sort();
+            for p in paths {
+                if let Ok(pairs) = load_secrets_store(&p.to_string_lossy()) {
+                    for (_, mut v) in pairs {
+                        if !v.is_empty() && !secret_values.iter().any(|s| s == &v) {
+                            secret_values.push(v);
+                        } else {
+                            zeroize_string(&mut v);
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     redact_session_log_file(log_path, &secret_values);
+    for val in &mut secret_values {
+        zeroize_string(val);
+    }
     let _ = fs::set_permissions(log_path, fs::Permissions::from_mode(0o600));
     if !sessions_dir.is_empty() {
         prune_recorded_sessions(
@@ -803,6 +948,33 @@ pub fn redact_session_main(log_path: &str, sessions_dir: &str) -> i32 {
         );
     }
     0
+}
+
+/// Normalizes a session recording override (`"on"`/`"off"`/`"inherit"`).
+pub fn normalize_session_record_override(raw_mode: &str) -> &'static str {
+    match raw_mode.trim().to_ascii_lowercase().as_str() {
+        "on" | "true" | "1" => "true",
+        "off" | "false" | "0" => "false",
+        _ => "inherit",
+    }
+}
+
+/// Builds the shell script to set or unset `user.aibox.record` on an environment.
+pub fn build_set_session_recording_script(environment_name: &str, normalized_mode: &str) -> String {
+    let quoted_name = shell_quote(environment_name);
+    if normalized_mode == "inherit" {
+        format!(
+            "set -euo pipefail\necho '@@STAGE:50:Updating session recording setting...'\n\
+             incus config unset {quoted_name} user.aibox.record >/dev/null 2>&1 || true\n\
+             echo '@@STAGE:100:Session recording updated.'"
+        )
+    } else {
+        format!(
+            "set -euo pipefail\necho '@@STAGE:50:Updating session recording setting...'\n\
+             incus config set {quoted_name} user.aibox.record={normalized_mode}\n\
+             echo '@@STAGE:100:Session recording updated.'"
+        )
+    }
 }
 
 #[cfg(test)]
@@ -1004,6 +1176,77 @@ mod tests {
     }
 
     #[test]
+    fn ansi_state_overflow_and_eof_flush_are_bounded() {
+        let mut input = Vec::new();
+        input.extend_from_slice(b"\x1b]");
+        input.extend_from_slice(&vec![b'x'; MAX_OSC_PENDING + 904]);
+        input.extend_from_slice(b"\x07VISIBLE_OSC\n");
+        input.extend_from_slice(b"\x1b[");
+        input.extend_from_slice("1;".repeat(400).as_bytes());
+        input.extend_from_slice(b"mVISIBLE_CSI\n");
+        input.extend_from_slice(b"\x1b]0;eof-payload");
+
+        let strip = |chunks: &[&[u8]]| -> Vec<u8> {
+            let mut stripper = StreamingAnsiStripper::new();
+            let mut out = Vec::new();
+            for chunk in chunks {
+                stripper.feed_into(chunk, &mut out);
+            }
+            stripper.finish_into(&mut out);
+            out
+        };
+
+        let whole = strip(&[&input]);
+        let byte_chunks: Vec<&[u8]> = input.iter().map(std::slice::from_ref).collect();
+        let per_byte = strip(&byte_chunks);
+        let chunks: Vec<&[u8]> = input.chunks(4096).collect();
+        let per_4096 = strip(&chunks);
+
+        assert_eq!(whole, per_byte, "byte-wise feed diverged");
+        assert_eq!(whole, per_4096, "4096-byte feed diverged");
+        let text = String::from_utf8_lossy(&whole);
+        assert!(text.contains("VISIBLE_OSC"));
+        assert!(text.contains("VISIBLE_CSI"));
+        assert!(
+            text.ends_with("0;eof-payload"),
+            "EOF flush dropped the tail"
+        );
+        assert!(!text.contains('\x1b'), "raw escape introducer leaked");
+        assert!(!text.contains('\r'));
+        assert!(!text.contains('\x07'));
+        assert!(
+            whole.len() < input.len(),
+            "oversized escapes must stay bounded"
+        );
+    }
+
+    #[test]
+    fn csi_intermediate_overflow_drops_introducer() {
+        let mut input = Vec::new();
+        input.extend_from_slice(b"\x1b[");
+        input.extend_from_slice(&vec![b'1'; MAX_CSI_PENDING - 6]);
+        input.extend_from_slice(&[b' '; 8]);
+        input.extend_from_slice(b"VISIBLE_INTER\n");
+
+        let strip = |chunks: &[&[u8]]| -> Vec<u8> {
+            let mut stripper = StreamingAnsiStripper::new();
+            let mut out = Vec::new();
+            for chunk in chunks {
+                stripper.feed_into(chunk, &mut out);
+            }
+            stripper.finish_into(&mut out);
+            out
+        };
+
+        let whole = strip(&[&input]);
+        let byte_chunks: Vec<&[u8]> = input.iter().map(std::slice::from_ref).collect();
+        assert_eq!(whole, strip(&byte_chunks), "byte-wise feed diverged");
+        let text = String::from_utf8_lossy(&whole);
+        assert!(text.contains("VISIBLE_INTER"));
+        assert!(!text.contains('\x1b'), "raw CSI introducer leaked");
+    }
+
+    #[test]
     fn large_50mb_session_redaction_and_tail_read() {
         let dir = TempDir::new("large-50mb");
         let log_path = dir.path.join("50mb.log");
@@ -1122,5 +1365,108 @@ mod tests {
         );
         let idx2 = load_session_index(&idx_path).expect("index reloaded");
         assert_eq!(idx2.envs.get("beta").map(|e| e.entries.len()), Some(2));
+    }
+
+    #[test]
+    fn recording_overrides_normalize_and_build_the_right_scripts() {
+        for (raw, expected) in [
+            ("ON", "true"),
+            ("true", "true"),
+            ("1", "true"),
+            ("Off", "false"),
+            ("FALSE", "false"),
+            ("0", "false"),
+            ("inherit", "inherit"),
+            ("garbage", "inherit"),
+        ] {
+            assert_eq!(normalize_session_record_override(raw), expected);
+        }
+        let off = build_set_session_recording_script("box", "false");
+        assert!(off.contains("user.aibox.record=false"));
+        let inherit = build_set_session_recording_script("box", "inherit");
+        assert!(inherit.contains("config unset 'box' user.aibox.record"));
+    }
+
+    #[test]
+    fn session_view_caps_tail_and_strips_ansi_and_partial_utf8() {
+        assert_eq!(format_recorded_session_text(b"", 2048), "");
+        assert_eq!(
+            format_recorded_session_text(b"\x1b[31mred\x1b[0m text", 2048),
+            "red text"
+        );
+        assert_eq!(strip_ansi_sequences("a\x1b[1;32mb\x1b[0mc"), "abc");
+
+        let long = format!("first-line\n{}", "x".repeat(4096));
+        let capped = format_recorded_session_text(long.as_bytes(), 1024);
+        assert!(capped.starts_with("[... truncated to last 200 KB ...]\n"));
+        assert!(capped.ends_with(&"x".repeat(1024)));
+
+        let mut bytes = "prefix\n".repeat(200).into_bytes();
+        bytes.extend_from_slice("é".as_bytes());
+        let cut = format_recorded_session_text(&bytes, 1024);
+        assert!(cut.starts_with("[... truncated to last 200 KB ...]"));
+        assert!(!cut.contains('\u{fffd}'));
+    }
+
+    #[test]
+    fn recorded_log_reader_handles_demo_empty_and_large_files() {
+        assert_eq!(read_recorded_session_log("", false).as_deref(), Some(""));
+        assert!(read_recorded_session_log("demo://stub", true).is_some_and(|text| !text.is_empty()));
+        assert!(read_recorded_session_log("demo://stub", false).is_none());
+
+        let dir = TempDir::new("reader");
+        let log = dir.path.join("session.log");
+        fs::write(&log, b"").expect("write empty log");
+        assert_eq!(
+            read_recorded_session_log(&log.to_string_lossy(), false).as_deref(),
+            Some("")
+        );
+        fs::write(&log, b"\x1b[32mhello\x1b[0m").expect("write log");
+        assert_eq!(
+            read_recorded_session_log(&log.to_string_lossy(), false).as_deref(),
+            Some("hello")
+        );
+        let body = format!("header\n{}", "z".repeat(500_000));
+        fs::write(&log, body.as_bytes()).expect("write large log");
+        let viewed = read_recorded_session_log(&log.to_string_lossy(), false).expect("view");
+        assert!(viewed.contains("[... truncated to last 200 KB ...]"));
+
+        let replay = build_replay_command("a b.log", "t b.timing");
+        assert!(replay.contains("'t b.timing'"));
+        assert!(replay.contains("'a b.log'"));
+    }
+
+    #[test]
+    fn deleting_sessions_refuses_paths_outside_the_root() {
+        let dir = TempDir::new("delete-session");
+        let root = dir.path.join("sessions");
+        let inside = root.join("env");
+        fs::create_dir_all(&inside).expect("mkdir");
+        let log = inside.join("one.log");
+        let timing = inside.join("one.timing");
+        fs::write(&log, b"log").expect("write log");
+        fs::write(&timing, b"timing").expect("write timing");
+        let outside = dir.path.join("outside.log");
+        fs::write(&outside, b"outside").expect("write outside");
+
+        let root_str = root.to_string_lossy();
+        assert_eq!(
+            delete_recorded_session(&root_str, &outside.to_string_lossy(), ""),
+            Err(root_str.to_string())
+        );
+        assert_eq!(
+            delete_recorded_session(&root_str, "", ""),
+            Err(root_str.to_string())
+        );
+        assert!(outside.exists());
+
+        assert!(delete_recorded_session(
+            &root_str,
+            &log.to_string_lossy(),
+            &timing.to_string_lossy()
+        )
+        .is_ok());
+        assert!(!log.exists());
+        assert!(!timing.exists());
     }
 }

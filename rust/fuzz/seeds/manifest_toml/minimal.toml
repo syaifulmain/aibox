@@ -1,0 +1,3 @@
+# Minimal manifest: every other field falls back to EnvManifest::default.
+[environment]
+name = 'box-1'

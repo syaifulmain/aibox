@@ -5,7 +5,10 @@ use std::net::IpAddr;
 
 use serde_json::Value;
 
-use crate::network::allowlist::{parse_allowlist_entries, resolve_allowlist_cidrs, HostResolver};
+use crate::network::allowlist::{
+    parse_allowlist_entries, parse_allowlist_entries_with_warnings, resolve_allowlist_cidrs,
+    HostResolver,
+};
 use crate::util::shell::shell_quote;
 
 /// Result of preparing a `setNetworkMode` or `setEgressRecording` shell task.
@@ -107,7 +110,7 @@ pub fn acl_diff_shell_snippet(
         lines.push(format_acl_rule_add(&q_acl, cidr, egress_logging));
     }
     lines.push(format!(
-        "incus config set {q_name} user.aibox.netallow {q_allow}"
+        "incus config set {q_name} user.aibox.netallow={q_allow}"
     ));
     lines.join("\n")
 }
@@ -144,7 +147,7 @@ pub fn acl_apply_shell_snippet(
             "incus config device override {q_name} eth0 security.acls={q_acl} security.acls.default.egress.action=drop security.acls.default.egress.logged=true"
         ));
         lines.push(format!(
-            "incus config set {q_name} user.aibox.egresslog true"
+            "incus config set {q_name} user.aibox.egresslog=true"
         ));
     } else {
         lines.push(format!(
@@ -155,10 +158,10 @@ pub fn acl_apply_shell_snippet(
         ));
     }
     lines.push(format!(
-        "incus config set {q_name} user.aibox.netmode allowlist"
+        "incus config set {q_name} user.aibox.netmode=allowlist"
     ));
     lines.push(format!(
-        "incus config set {q_name} user.aibox.netallow {q_allow}"
+        "incus config set {q_name} user.aibox.netallow={q_allow}"
     ));
     lines.join("\n")
 }
@@ -189,7 +192,7 @@ pub fn network_control_script(
             "incus network acl delete {q_log_acl} >/dev/null 2>&1 || true"
         ));
         lines.push(format!(
-            "incus config set {q_name} user.aibox.netmode offline"
+            "incus config set {q_name} user.aibox.netmode=offline"
         ));
         lines.push(format!(
             "incus config unset {q_name} user.aibox.egresslog >/dev/null 2>&1 || true"
@@ -232,7 +235,7 @@ pub fn network_control_script(
                 "incus config device override {q_name} eth0 security.acls={q_log_acl} security.acls.default.egress.action=allow security.acls.default.egress.logged=true"
             ));
             lines.push(format!(
-                "incus config set {q_name} user.aibox.egresslog true"
+                "incus config set {q_name} user.aibox.egresslog=true"
             ));
         } else {
             lines.push(format!(
@@ -286,7 +289,10 @@ pub fn prepare_set_network_mode(
     let mut cidrs = Vec::new();
     let mut normalized_allowlist = String::new();
     if normalized_mode == "allowlist" {
-        let entries = parse_allowlist_entries(allowlist);
+        let (entries, invalid_warnings) = parse_allowlist_entries_with_warnings(allowlist);
+        if !invalid_warnings.is_empty() {
+            return Err(invalid_warnings.join(" "));
+        }
         if entries.is_empty() {
             return Err("Enter at least one domain, IP, or CIDR for allowlist mode.".to_string());
         }
@@ -331,14 +337,19 @@ pub fn prepare_set_egress_recording(
     let mut allow_raw = String::new();
     let mut cidrs = Vec::new();
     let target_mode = if mode == "allowlist" {
-        allow_raw = allowlist.to_string();
-        let entries = parse_allowlist_entries(&allow_raw);
+        let (entries, invalid_warnings) = parse_allowlist_entries_with_warnings(allowlist);
+        if !invalid_warnings.is_empty() {
+            return Err(invalid_warnings.join(" "));
+        }
         let (resolved, _) = resolve_allowlist_cidrs(&entries, resolver);
         if entries.is_empty() || resolved.is_empty() {
             return Err(
                 "Allowlist entries could not be resolved. Update the allowlist first.".to_string(),
             );
         }
+        // Store only normalized entries so comments and duplicates never reach
+        // `user.aibox.netallow`.
+        allow_raw = entries.join(", ");
         cidrs = resolved;
         "allowlist"
     } else {
@@ -358,6 +369,9 @@ pub fn prepare_set_egress_recording(
 }
 
 /// Appends `destination_ip` to `existing_allowlist` if not already present (as IP or `/32` / `/128`).
+///
+/// Returns `None` when there is nothing to write: an empty destination or one that is already
+/// allowed. Callers re-apply the ACL for `Some`, so a repeated destination stays a no-op.
 pub fn add_egress_destination_allowlist(
     existing_allowlist: &str,
     destination_ip: &str,
@@ -371,9 +385,13 @@ pub fn add_egress_destination_allowlist(
         Ok(IpAddr::V6(_)) => format!("{ip}/128"),
         _ => format!("{ip}/32"),
     };
-    if !entries.iter().any(|e| e == &ip || e == &ip_cidr) {
-        entries.push(ip);
+    if entries
+        .iter()
+        .any(|entry| entry == &ip || entry == &ip_cidr)
+    {
+        return None;
     }
+    entries.push(ip);
     Some(entries.join(", "))
 }
 
@@ -405,7 +423,7 @@ mod tests {
 
         let offline_script = network_control_script("agent-1", "offline", "", &[], false);
         assert!(offline_script.contains("incus config device add 'agent-1' eth0 none"));
-        assert!(offline_script.contains("user.aibox.netmode offline"));
+        assert!(offline_script.contains("user.aibox.netmode=offline"));
 
         let online_script = network_control_script("agent-1", "online", "", &[], false);
         assert!(online_script.contains("incus config device remove 'agent-1' eth0"));
@@ -441,17 +459,23 @@ mod tests {
         assert!(
             prepare_set_egress_recording("box1", "offline", "", true, &empty_resolver).is_err()
         );
+        // An allowed destination is a no-op, so the ACL is never re-applied for it.
+        assert_eq!(add_egress_destination_allowlist("1.1.1.1", "1.1.1.1"), None);
         assert_eq!(
-            add_egress_destination_allowlist("1.1.1.1", "1.1.1.1"),
-            Some("1.1.1.1".to_string())
+            add_egress_destination_allowlist("8.8.8.8/32", "8.8.8.8"),
+            None
+        );
+        assert_eq!(
+            add_egress_destination_allowlist("2606:4700:4700::1111/128", "2606:4700:4700::1111"),
+            None
         );
         assert_eq!(
             add_egress_destination_allowlist("1.1.1.1", "8.8.8.8"),
             Some("1.1.1.1, 8.8.8.8".to_string())
         );
         assert_eq!(
-            add_egress_destination_allowlist("2606:4700:4700::1111/128", "2606:4700:4700::1111"),
-            Some("2606:4700:4700::1111/128".to_string())
+            add_egress_destination_allowlist("", "8.8.8.8"),
+            Some("8.8.8.8".to_string())
         );
     }
 

@@ -1,0 +1,508 @@
+{
+  "catppuccin": {
+    "create": {
+      "dhash": "f0f4d4ccfcdc4c1c",
+      "palette": "e71eef64cff40039"
+    },
+    "gallery": {
+      "dhash": "53492363f57c0e02",
+      "palette": "0115431a6c45a897"
+    },
+    "main": {
+      "dhash": "3919196959b92913",
+      "palette": "7268f3220a454d73"
+    },
+    "settings": {
+      "dhash": "808180b0f8fa3a29",
+      "palette": "e71eef64cff40039"
+    },
+    "wipe": {
+      "dhash": "1109686878792912",
+      "palette": "6b38f6e40fae6ed2"
+    }
+  },
+  "catppuccin-latte": {
+    "create": {
+      "dhash": "c8c8c0c0c0c0c0c0",
+      "palette": "76bfba24d429a336"
+    },
+    "gallery": {
+      "dhash": "a4b4080842070181",
+      "palette": "333d009465c00a04"
+    },
+    "main": {
+      "dhash": "c6c626868602d0e5",
+      "palette": "63407de626f2794d"
+    },
+    "settings": {
+      "dhash": "8686cec6848484c4",
+      "palette": "76bfba24d429a336"
+    },
+    "wipe": {
+      "dhash": "868470f0e060d0e5",
+      "palette": "30f442730ada3256"
+    }
+  },
+  "ethereal": {
+    "create": {
+      "dhash": "c0f44ccc5cdc5c1c",
+      "palette": "4a15d0f02666d053"
+    },
+    "gallery": {
+      "dhash": "53492323f5786e2e",
+      "palette": "dae0d64bb3c59bfb"
+    },
+    "main": {
+      "dhash": "3919196959b9291b",
+      "palette": "722edb9df0d78204"
+    },
+    "settings": {
+      "dhash": "0001a2b0fafa6a29",
+      "palette": "4a15d0f02666d053"
+    },
+    "wipe": {
+      "dhash": "3129686878592912",
+      "palette": "ebf3df936fc4a913"
+    }
+  },
+  "everforest": {
+    "create": {
+      "dhash": "f4f4c4ccdcdcdc1c",
+      "palette": "85b98d84a7b39b0a"
+    },
+    "gallery": {
+      "dhash": "5b492363e57c0e02",
+      "palette": "56f34a2fca5ab1be"
+    },
+    "main": {
+      "dhash": "3939196949392933",
+      "palette": "b6822cb814d89f1c"
+    },
+    "settings": {
+      "dhash": "818190b068fa6a29",
+      "palette": "85b98d84a7b39b0a"
+    },
+    "wipe": {
+      "dhash": "1919686979792912",
+      "palette": "85b98d84a7b39b0a"
+    }
+  },
+  "flexoki-light": {
+    "create": {
+      "dhash": "e8c8c0e0c0c0c0e0",
+      "palette": "89591ae50218bbe1"
+    },
+    "gallery": {
+      "dhash": "2434080846030181",
+      "palette": "e7cf95973242a01c"
+    },
+    "main": {
+      "dhash": "c6c6a6868642d0e1",
+      "palette": "200e55339299ae00"
+    },
+    "settings": {
+      "dhash": "8082ccc4848484d4",
+      "palette": "89591ae50218bbe1"
+    },
+    "wipe": {
+      "dhash": "c4c4f0f0e060d0e5",
+      "palette": "38b152b96141e928"
+    }
+  },
+  "gruvbox": {
+    "create": {
+      "dhash": "f4f4c4ccfcdc5c3c",
+      "palette": "5b68cf9d29a8a292"
+    },
+    "gallery": {
+      "dhash": "53492363f57c0e02",
+      "palette": "5b68cf9d29a8a292"
+    },
+    "main": {
+      "dhash": "1939196959992913",
+      "palette": "5a304ba3bbcc3861"
+    },
+    "settings": {
+      "dhash": "8181a0b078ea6a39",
+      "palette": "5b68cf9d29a8a292"
+    },
+    "wipe": {
+      "dhash": "190968687979290a",
+      "palette": "5b68cf9d29a8a292"
+    }
+  },
+  "hackerman": {
+    "create": {
+      "dhash": "d4f4ccccdcdc1c1c",
+      "palette": "e9d0d5fa35bc7adf"
+    },
+    "gallery": {
+      "dhash": "13492367f17c2e06",
+      "palette": "248e316466969fb4"
+    },
+    "main": {
+      "dhash": "3939196959b92d1a",
+      "palette": "5e5f87c752589933"
+    },
+    "settings": {
+      "dhash": "010192b0faea3a2b",
+      "palette": "e9d0d5fa35bc7adf"
+    },
+    "wipe": {
+      "dhash": "1909686879790d12",
+      "palette": "c0fef88a4b08b4e1"
+    }
+  },
+  "jade-horse": {
+    "create": {
+      "dhash": "d0f4ccccdcdc5c1c",
+      "palette": "015f74b52e1d83bb"
+    },
+    "gallery": {
+      "dhash": "53492363f57c0e02",
+      "palette": "64f4bc1e037d5836"
+    },
+    "main": {
+      "dhash": "1939194959b92f1b",
+      "palette": "2e6854ee5088a70e"
+    },
+    "settings": {
+      "dhash": "818190b0f8fa3a39",
+      "palette": "015f74b52e1d83bb"
+    },
+    "wipe": {
+      "dhash": "1919606879792913",
+      "palette": "0ee02a0c5e2ed797"
+    }
+  },
+  "kanagawa": {
+    "create": {
+      "dhash": "f4f4d4ccdcdc0c1c",
+      "palette": "20d46bbb9e92824d"
+    },
+    "gallery": {
+      "dhash": "3b492367f5780e02",
+      "palette": "0575e79139eb6af5"
+    },
+    "main": {
+      "dhash": "3939196959a92f33",
+      "palette": "7237ac181199c01c"
+    },
+    "settings": {
+      "dhash": "818190b0fafa3a29",
+      "palette": "04b4440811915588"
+    },
+    "wipe": {
+      "dhash": "1919686879780912",
+      "palette": "5ad36452beb5eff7"
+    }
+  },
+  "last-horizon": {
+    "create": {
+      "dhash": "c0f44ccc5cdc5c1c",
+      "palette": "5037b6f5ecc22923"
+    },
+    "gallery": {
+      "dhash": "1b492323f1786e06",
+      "palette": "ebcbab135ee8bb05"
+    },
+    "main": {
+      "dhash": "3919197959b9291b",
+      "palette": "6111a6544ead02b4"
+    },
+    "settings": {
+      "dhash": "0101a2b1fafa5a2a",
+      "palette": "5037b6f5ecc22923"
+    },
+    "wipe": {
+      "dhash": "3129686878592912",
+      "palette": "5037b6f5ecc22923"
+    }
+  },
+  "lumon": {
+    "create": {
+      "dhash": "f4f4c4ccdcdc5c1c",
+      "palette": "7ce70046cd129d88"
+    },
+    "gallery": {
+      "dhash": "53492363f5780e02",
+      "palette": "30875b992f0e3f94"
+    },
+    "main": {
+      "dhash": "1939196949a92f1b",
+      "palette": "9f3315191942262e"
+    },
+    "settings": {
+      "dhash": "818180b1b8ea2a39",
+      "palette": "7ce70046cd129d88"
+    },
+    "wipe": {
+      "dhash": "1919686879792912",
+      "palette": "a1de6b848c789ebf"
+    }
+  },
+  "lupine": {
+    "create": {
+      "dhash": "e8c8c0e0c0e0c0e0",
+      "palette": "777926454890f4b6"
+    },
+    "gallery": {
+      "dhash": "2434880842030181",
+      "palette": "717edd7a0178aade"
+    },
+    "main": {
+      "dhash": "c6c6e6868602d0f5",
+      "palette": "06e42197fa63a148"
+    },
+    "settings": {
+      "dhash": "8286cccc848484d4",
+      "palette": "e7906e295feb8d9a"
+    },
+    "wipe": {
+      "dhash": "c6c4f0f0e060d0e4",
+      "palette": "c374e7344ac401b2"
+    }
+  },
+  "matte-black": {
+    "create": {
+      "dhash": "d4f4ccccdcdc5c1c",
+      "palette": "0c241ea24e3d6bb2"
+    },
+    "gallery": {
+      "dhash": "0b492363f17c0e06",
+      "palette": "4e202aa0033a5e09"
+    },
+    "main": {
+      "dhash": "3939194949b92d1b",
+      "palette": "0c6431af91f999cf"
+    },
+    "settings": {
+      "dhash": "818192b0baea3a29",
+      "palette": "3fb91b340659806e"
+    },
+    "wipe": {
+      "dhash": "2929686878790912",
+      "palette": "0c241ea24e3d6bb2"
+    }
+  },
+  "miasma": {
+    "create": {
+      "dhash": "d4f4ccccdcdcdc1c",
+      "palette": "011afc848b3327d8"
+    },
+    "gallery": {
+      "dhash": "1b492363e5780e02",
+      "palette": "f48433547eb09921"
+    },
+    "main": {
+      "dhash": "1939196959b9291b",
+      "palette": "93b47e0e1e0b1024"
+    },
+    "settings": {
+      "dhash": "818180b078ea5a19",
+      "palette": "011afc848b3327d8"
+    },
+    "wipe": {
+      "dhash": "190968687979290a",
+      "palette": "011afc848b3327d8"
+    }
+  },
+  "nord": {
+    "create": {
+      "dhash": "f4f4d4ccdcdcdc1c",
+      "palette": "c2f9cbcf3188c02b"
+    },
+    "gallery": {
+      "dhash": "53492367e57c0e02",
+      "palette": "051fd3c73376e885"
+    },
+    "main": {
+      "dhash": "3939196959192933",
+      "palette": "64eb6b440b093f78"
+    },
+    "settings": {
+      "dhash": "818190b138ea3a29",
+      "palette": "c2f9cbcf3188c02b"
+    },
+    "wipe": {
+      "dhash": "1919696979f82913",
+      "palette": "9c84e8d7a29d9e25"
+    }
+  },
+  "retro-82": {
+    "create": {
+      "dhash": "d0f4ccccdcdc1c1c",
+      "palette": "33cb617e9ed8d1e3"
+    },
+    "gallery": {
+      "dhash": "5b492363f1780e0a",
+      "palette": "6ea230a75c4cacf2"
+    },
+    "main": {
+      "dhash": "1939196959b92f1a",
+      "palette": "726197721caba755"
+    },
+    "settings": {
+      "dhash": "818192b17afa6a29",
+      "palette": "33cb617e9ed8d1e3"
+    },
+    "wipe": {
+      "dhash": "1929686878f92902",
+      "palette": "d0068b854a9616b1"
+    }
+  },
+  "ristretto": {
+    "create": {
+      "dhash": "d4f4d4ccdcdc5c1c",
+      "palette": "4819fb3b34900ddd"
+    },
+    "gallery": {
+      "dhash": "53492363e57c0e02",
+      "palette": "070c600862aac90b"
+    },
+    "main": {
+      "dhash": "1939194959992d13",
+      "palette": "1533919ebec8b486"
+    },
+    "settings": {
+      "dhash": "818180b078fa5a19",
+      "palette": "6f6afa09f5d7b415"
+    },
+    "wipe": {
+      "dhash": "1909686879792912",
+      "palette": "4819fb3b34900ddd"
+    }
+  },
+  "rose-pine": {
+    "create": {
+      "dhash": "c8c8c0e0c0c0c0e0",
+      "palette": "57e5306d2f25d392"
+    },
+    "gallery": {
+      "dhash": "24a4080802070181",
+      "palette": "e970fb17a3c745b4"
+    },
+    "main": {
+      "dhash": "c6c626868602d0e5",
+      "palette": "9bdc31efa658f5b5"
+    },
+    "settings": {
+      "dhash": "c686cec4848484c4",
+      "palette": "57e5306d2f25d392"
+    },
+    "wipe": {
+      "dhash": "86c4f0f0e060d0e1",
+      "palette": "8e7241742e559661"
+    }
+  },
+  "solitude": {
+    "create": {
+      "dhash": "c0f4c4ccdcdc5c1c",
+      "palette": "2b316fdd16a5cb98"
+    },
+    "gallery": {
+      "dhash": "73692363e57c0e02",
+      "palette": "f282d3bf4320d92f"
+    },
+    "main": {
+      "dhash": "1939195959b92913",
+      "palette": "a6020737a0f2671f"
+    },
+    "settings": {
+      "dhash": "818192b0fafa3a28",
+      "palette": "2b316fdd16a5cb98"
+    },
+    "wipe": {
+      "dhash": "2929686878780812",
+      "palette": "c13d9b1965c075e2"
+    }
+  },
+  "starship": {
+    "create": {
+      "dhash": "d4f4ccccdcdc5c1c",
+      "palette": "28c4c3ae64684c6f"
+    },
+    "gallery": {
+      "dhash": "13492363f57c0e02",
+      "palette": "af62d083c5175b28"
+    },
+    "main": {
+      "dhash": "3939196959b92b1b",
+      "palette": "c182d5b60c43fa8f"
+    },
+    "settings": {
+      "dhash": "818180b0f8ea7a39",
+      "palette": "28c4c3ae64684c6f"
+    },
+    "wipe": {
+      "dhash": "1919686879782912",
+      "palette": "28c4c3ae64684c6f"
+    }
+  },
+  "tokyo-night": {
+    "create": {
+      "dhash": "c0f4ccccdcdc4c1c",
+      "palette": "7614c28846f65cf8"
+    },
+    "gallery": {
+      "dhash": "5b492363e57c0e02",
+      "palette": "b76c6fc424004d9e"
+    },
+    "main": {
+      "dhash": "1939194949992d1b",
+      "palette": "82c0ae0e72c78a7a"
+    },
+    "settings": {
+      "dhash": "818180b1a8ea5a29",
+      "palette": "9c18364c3593e282"
+    },
+    "wipe": {
+      "dhash": "191960687979290b",
+      "palette": "5167c3ba87b1e530"
+    }
+  },
+  "vantablack": {
+    "create": {
+      "dhash": "d4f4ccccdcdc5c1c",
+      "palette": "293994dfbe90cee5"
+    },
+    "gallery": {
+      "dhash": "d3c923a3997c6e26",
+      "palette": "a0739e75696d02b7"
+    },
+    "main": {
+      "dhash": "1938187859b92f0e",
+      "palette": "a0739e75696d02b7"
+    },
+    "settings": {
+      "dhash": "0000a2b0eaea2a08",
+      "palette": "cd93b8fbb21cb765"
+    },
+    "wipe": {
+      "dhash": "1918686878d80d0a",
+      "palette": "8b1149b26f0173ee"
+    }
+  },
+  "white": {
+    "create": {
+      "dhash": "e8c8c0d0c0c0c0e0",
+      "palette": "f7ea7b0ce5f39738"
+    },
+    "gallery": {
+      "dhash": "2426080842070181",
+      "palette": "93711d178e718c38"
+    },
+    "main": {
+      "dhash": "c6c6a6068642d0f0",
+      "palette": "d28f87d7d45148ee"
+    },
+    "settings": {
+      "dhash": "8082c8cc848484d4",
+      "palette": "e3047fa86cd0c52c"
+    },
+    "wipe": {
+      "dhash": "c4c4f0f0e060d0f1",
+      "palette": "7cd1c29163324c93"
+    }
+  }
+}

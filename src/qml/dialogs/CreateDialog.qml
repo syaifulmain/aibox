@@ -6,6 +6,7 @@ import "create"
 
 ModalDialog {
     id: createDialogRoot
+    objectName: "createDialog"
     property QtObject app: null
     open: app.createVisible
     size: "md"
@@ -83,6 +84,10 @@ ModalDialog {
             ResourceSection {
                 app: createDialogRoot.app
             }
+
+            UserSection {
+                app: createDialogRoot.app
+            }
         }
     }
 
@@ -91,20 +96,26 @@ ModalDialog {
         visible: !backend.busy
 
         ActionButton {
+            objectName: "createSubmitButton"
             label: app.createFromTemplate ? qsTr("Create from Template") : qsTr("Create Environment")
             variant: "primary"
-            disabled: backend.busy || app.newEnvName.trim().length === 0 || (app.createFromTemplate && app.newEnvTemplateName.length === 0)
+            disabled: backend.busy || app.newEnvName.trim().length === 0
+                      || app.isEnvironmentNameTaken(app.newEnvName)
+                      || (app.createFromTemplate && app.newEnvTemplateName.length === 0)
+                      || (!app.createFromTemplate && app.newEnvCreateUser && app.newEnvUserName.trim().length === 0)
             onClicked: {
                 if (app.createFromTemplate) {
                     backend.cloneEnvironment(app.newEnvTemplateName, app.newEnvName,
                                              app.newEnvDisk, app.newEnvRam, app.newEnvCpu, true,
-                                             app.newEnvProcLimit, app.newEnvIoLimit,
+                                             app.newEnvProcessLimit, app.newEnvIoLimit,
                                              app.newEnvSwap, app.newEnvSharedPath)
                 } else {
                     backend.createEnvironment(app.newEnvName, app.newEnvOsId, app.newEnvPreset,
                                               app.newEnvDisk, app.newEnvRam, app.newEnvCpu,
-                                              app.newEnvProcLimit, app.newEnvIoLimit,
-                                              app.newEnvSwap, app.newEnvSharedPath)
+                                              app.newEnvProcessLimit, app.newEnvIoLimit,
+                                              app.newEnvSwap, app.newEnvSharedPath,
+                                              app.newEnvCreateUser, app.newEnvUserName,
+                                              app.newEnvUserSudo)
                 }
             }
         }
@@ -151,7 +162,8 @@ ModalDialog {
         // Live terminal log output
         Rectangle {
             Layout.fillWidth: true
-            height: Style.controlHeight + Style.gap
+            Layout.preferredHeight: Style.controlHeight + Style.gap
+            Layout.maximumHeight: Style.controlHeight + Style.gap
             radius: Math.min(Style.radiusMd, theme.radius)
             color: theme.surfaceInput
             border.width: Style.hairline

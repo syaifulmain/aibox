@@ -5,13 +5,14 @@ import "../components"
 ModalDialog {
     id: restoreDialogRoot
     property QtObject app: null
+    readonly property var env: backend.selectedEnvironment
     open: app.restoreDialogVisible
     size: "sm"
     onDismissed: app.restoreDialogVisible = false
 
     ModalHeader {
-        title: qsTr("Restore Snapshot '%1'").arg(app.restoreSnapName)
-        subtitle: qsTr("Choose what to restore for environment '%1':").arg(backend.selectedEnvironment.name || "")
+        title: qsTr("Restore Snapshot '%1'").arg(app.restoreSnapshotName)
+        subtitle: qsTr("Choose what to restore for environment '%1':").arg(restoreDialogRoot.env.name || "")
         onClosed: app.restoreDialogVisible = false
     }
 
@@ -26,6 +27,7 @@ ModalDialog {
                 { id: "workspace", title: qsTr("Workspace only"), desc: qsTr("Restore %1 from Btrfs snapshot; leave OS packages untouched.").arg(backend.containerWorkspacePath), enabled: app.restoreHasWorkspace }
             ]
             delegate: Rectangle {
+                id: restoreOptionCard
                 required property var modelData
                 Layout.fillWidth: true
                 implicitHeight: restoreOptionRow.implicitHeight + Style.padCard * 2
@@ -44,8 +46,12 @@ ModalDialog {
 
                     // Radio indicator
                     Rectangle {
-                        width: Style.padSection
-                        height: Style.padSection
+                        implicitWidth: Style.padSection
+                        implicitHeight: implicitWidth
+                        Layout.preferredWidth: implicitWidth
+                        Layout.preferredHeight: implicitHeight
+                        Layout.maximumWidth: implicitWidth
+                        Layout.maximumHeight: implicitHeight
                         radius: width / 2
                         color: "transparent"
                         border.width: Style.hairline
@@ -82,6 +88,7 @@ ModalDialog {
                 }
 
                 MouseArea {
+                    objectName: "restoreOption-" + restoreOptionCard.modelData.id
                     anchors.fill: parent
                     enabled: modelData.enabled
                     cursorShape: modelData.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
@@ -92,6 +99,7 @@ ModalDialog {
     }
 
     Rectangle {
+        objectName: "restoreNote"
         Layout.fillWidth: true
         visible: app.restoreMode !== "system"
         implicitHeight: restoreNoteText.implicitHeight + Style.padSection
@@ -106,8 +114,8 @@ ModalDialog {
             anchors.margins: Style.gapMd
             wrapMode: Text.WordWrap
             lineHeight: 1.3
-            text: (backend.selectedEnvironment.running || false)
-                  ? qsTr("A safety snapshot (pre-restore) of your current %1 will be created first, and '%2' will be stopped automatically before swapping %1.").arg(backend.containerWorkspacePath).arg(backend.selectedEnvironment.name || "")
+            text: (restoreDialogRoot.env.running || false)
+                  ? qsTr("A safety snapshot (pre-restore) of your current %1 will be created first, and '%2' will be stopped automatically before swapping %1.").arg(backend.containerWorkspacePath).arg(restoreDialogRoot.env.name || "")
                   : qsTr("A safety snapshot (pre-restore) of your current %1 will be created before swapping %1.").arg(backend.containerWorkspacePath)
             color: theme.textMuted
             font.family: Style.fontSans
@@ -117,10 +125,12 @@ ModalDialog {
 
     DialogFooter {
         ActionButton {
+            objectName: "restoreConfirmButton"
             label: qsTr("Restore Snapshot")
             variant: "primary"
+            disabled: backend.busy
             onClicked: {
-                backend.restoreSnapshot(backend.selectedEnvironment.name || "", app.restoreSnapName, app.restoreMode)
+                backend.restoreSnapshot(restoreDialogRoot.env.name || "", app.restoreSnapshotName, app.restoreMode)
                 app.restoreDialogVisible = false
             }
         }

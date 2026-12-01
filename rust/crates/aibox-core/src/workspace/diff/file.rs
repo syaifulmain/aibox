@@ -67,6 +67,43 @@ fn symlink_target_display(path: &Path) -> String {
     }
 }
 
+pub(crate) fn is_safe_snapshot_name(snapshot_name: &str) -> bool {
+    !snapshot_name.is_empty()
+        && snapshot_name != "."
+        && snapshot_name != ".."
+        && !snapshot_name.contains('/')
+        && !snapshot_name.contains('\0')
+}
+
+pub fn has_intermediate_symlink_escape(root_dir: &Path, relative_path: &str) -> bool {
+    let Ok(canon_root) = fs::canonicalize(root_dir) else {
+        return false;
+    };
+    let mut cur = root_dir.to_path_buf();
+    let parts: Vec<&str> = relative_path.split('/').filter(|s| !s.is_empty()).collect();
+    if parts.len() <= 1 {
+        return false;
+    }
+    for seg in &parts[..parts.len() - 1] {
+        cur.push(seg);
+        match fs::symlink_metadata(&cur) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return true;
+                }
+                if let Ok(canon_cur) = fs::canonicalize(&cur) {
+                    if !canon_cur.starts_with(&canon_root) {
+                        return true;
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(_) => return true,
+        }
+    }
+    false
+}
+
 pub fn prepare_file_diff(
     name: &str,
     snapshot_name: &str,
@@ -74,7 +111,10 @@ pub fn prepare_file_diff(
     relative_path: &str,
     status: &str,
 ) -> FileDiffPrep {
-    if name.is_empty() || snapshot_name.is_empty() || !is_safe_relative_path(relative_path) {
+    if name.is_empty()
+        || !is_safe_snapshot_name(snapshot_name)
+        || !is_safe_relative_path(relative_path)
+    {
         return FileDiffPrep::Immediate {
             text: String::new(),
             info: "Invalid file path.".to_string(),
@@ -82,11 +122,22 @@ pub fn prepare_file_diff(
     }
 
     let snap_dir = workspace_snapshot_dir(ws_path, name);
-    let snap_file = format!("{snap_dir}/{snapshot_name}/{relative_path}");
-    let ws_file = format!("{}/{relative_path}", clean_path(ws_path));
+    let snap_root = format!("{snap_dir}/{snapshot_name}");
+    let clean_ws = clean_path(ws_path);
+    let snap_file = format!("{snap_root}/{relative_path}");
+    let ws_file = format!("{clean_ws}/{relative_path}");
 
     let check_snap = status != "added";
     let check_ws = status != "deleted";
+
+    if (check_snap && has_intermediate_symlink_escape(Path::new(&snap_root), relative_path))
+        || (check_ws && has_intermediate_symlink_escape(Path::new(&clean_ws), relative_path))
+    {
+        return FileDiffPrep::Immediate {
+            text: String::new(),
+            info: "Invalid file path (symlink escape).".to_string(),
+        };
+    }
 
     let snap_path = Path::new(&snap_file);
     let ws_file_path = Path::new(&ws_file);
@@ -141,6 +192,15 @@ pub fn prepare_file_diff(
         return FileDiffPrep::Immediate {
             text: String::new(),
             info: "Directory entry — select a file to view its diff.".to_string(),
+        };
+    }
+
+    if snap_meta.as_ref().is_some_and(|m| !m.is_file())
+        || ws_meta.as_ref().is_some_and(|m| !m.is_file())
+    {
+        return FileDiffPrep::Immediate {
+            text: String::new(),
+            info: "Special file — text diff unavailable.".to_string(),
         };
     }
 
@@ -209,6 +269,33 @@ pub fn shape_file_diff_output(exit_code: i32, stdout: &str, relative_path: &str)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::symlink;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct TempDirGuard(PathBuf);
+    impl TempDirGuard {
+        fn new(prefix: &str) -> Self {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!("aibox-rust-file-diff-{prefix}-{nanos}"));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
 
     #[test]
     fn binary_check_and_line_capping() {
@@ -252,5 +339,153 @@ mod tests {
         for path in safe {
             assert!(is_safe_relative_path(path), "expected safe: {path:?}");
         }
+    }
+
+    #[test]
+    fn prepare_file_diff_reports_symlinks_directories_special_files_and_limits() {
+        let dir = TempDirGuard::new("cases");
+        let ws = dir.path().join("workspaces/box1");
+        fs::create_dir_all(&ws).unwrap();
+        let ws_str = ws.to_str().unwrap();
+        let snap_dir = workspace_snapshot_dir(ws_str, "box1");
+        let snap_root = Path::new(&snap_dir).join("s1");
+        fs::create_dir_all(&snap_root).unwrap();
+
+        symlink("missing.txt", snap_root.join("link.txt")).unwrap();
+        match prepare_file_diff("box1", "s1", ws_str, "link.txt", "modified") {
+            FileDiffPrep::Immediate { text, info } => {
+                assert!(text.contains("snapshot: missing.txt"), "text: {text}");
+                assert!(text.contains("current:  —"), "text: {text}");
+                assert_eq!(info, "link.txt");
+            }
+            other => panic!("expected Immediate for snapshot-only symlink, got {other:?}"),
+        }
+
+        symlink("neighbor.txt", ws.join("added-link.txt")).unwrap();
+        match prepare_file_diff("box1", "s1", ws_str, "added-link.txt", "added") {
+            FileDiffPrep::Immediate { text, info } => {
+                assert!(text.contains("snapshot: —"), "text: {text}");
+                assert!(text.contains("current:  neighbor.txt"), "text: {text}");
+                assert_eq!(info, "added-link.txt");
+            }
+            other => panic!("expected Immediate for workspace-only symlink, got {other:?}"),
+        }
+
+        fs::create_dir_all(snap_root.join("folder")).unwrap();
+        assert_eq!(
+            prepare_file_diff("box1", "s1", ws_str, "folder", "modified"),
+            FileDiffPrep::Immediate {
+                text: String::new(),
+                info: "Directory entry — select a file to view its diff.".to_string(),
+            }
+        );
+
+        let fifo = snap_root.join("pipe");
+        let c_fifo = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+        assert_eq!(
+            prepare_file_diff("box1", "s1", ws_str, "pipe", "modified"),
+            FileDiffPrep::Immediate {
+                text: String::new(),
+                info: "Special file — text diff unavailable.".to_string(),
+            }
+        );
+
+        let big = snap_root.join("big.bin");
+        fs::File::create(&big)
+            .unwrap()
+            .set_len(MAX_PREVIEW_BYTES + 1)
+            .unwrap();
+        match prepare_file_diff("box1", "s1", ws_str, "big.bin", "modified") {
+            FileDiffPrep::Immediate { text, info } => {
+                assert!(text.is_empty());
+                assert!(info.contains("512 KB preview limit"), "info: {info}");
+                assert!(info.contains("512 KiB"), "info: {info}");
+            }
+            other => panic!("expected Immediate for oversized file, got {other:?}"),
+        }
+
+        fs::write(snap_root.join("normal.txt"), "old\n").unwrap();
+        fs::write(ws.join("normal.txt"), "new\n").unwrap();
+        let expected_snap = format!("{snap_dir}/s1/normal.txt");
+        let expected_ws = format!("{}/normal.txt", clean_path(ws_str));
+        let expected_both = vec![
+            "-u",
+            "--label",
+            "snapshot",
+            "--label",
+            "current",
+            &expected_snap,
+            &expected_ws,
+        ];
+        let expected_added = vec![
+            "-u",
+            "--label",
+            "snapshot",
+            "--label",
+            "current",
+            "/dev/null",
+            &expected_ws,
+        ];
+        let expected_deleted = vec![
+            "-u",
+            "--label",
+            "snapshot",
+            "--label",
+            "current",
+            &expected_snap,
+            "/dev/null",
+        ];
+        for (status, expected) in [
+            ("modified", expected_both),
+            ("added", expected_added),
+            ("deleted", expected_deleted),
+        ] {
+            match prepare_file_diff("box1", "s1", ws_str, "normal.txt", status) {
+                FileDiffPrep::RunDiff { args } => assert_eq!(args, expected, "status: {status}"),
+                other => panic!("expected RunDiff for {status}, got {other:?}"),
+            }
+        }
+
+        for snapshot_name in ["..", "a/b", "", "."] {
+            assert_eq!(
+                prepare_file_diff("box1", snapshot_name, ws_str, "normal.txt", "modified"),
+                FileDiffPrep::Immediate {
+                    text: String::new(),
+                    info: "Invalid file path.".to_string(),
+                },
+                "snapshot name: {snapshot_name:?}"
+            );
+        }
+        assert_eq!(
+            prepare_file_diff("", "s1", ws_str, "normal.txt", "modified"),
+            FileDiffPrep::Immediate {
+                text: String::new(),
+                info: "Invalid file path.".to_string(),
+            }
+        );
+
+        for safe in ["s1", "pre-restore-1", "snap.1"] {
+            assert!(is_safe_snapshot_name(safe), "expected safe: {safe:?}");
+        }
+        for unsafe_name in ["", ".", "..", "a/b", "a\0b"] {
+            assert!(
+                !is_safe_snapshot_name(unsafe_name),
+                "expected unsafe: {unsafe_name:?}"
+            );
+        }
+
+        let root = dir.path().join("link-root");
+        let outside = dir.path().join("outside");
+        fs::create_dir_all(root.join("nested")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        symlink(&outside, root.join("escape")).unwrap();
+        assert!(!has_intermediate_symlink_escape(&root, "nested/file.txt"));
+        assert!(!has_intermediate_symlink_escape(&root, "missing/file.txt"));
+        assert!(has_intermediate_symlink_escape(&root, "escape/file.txt"));
+        assert!(!has_intermediate_symlink_escape(
+            &dir.path().join("no-root"),
+            "nested/file.txt"
+        ));
     }
 }

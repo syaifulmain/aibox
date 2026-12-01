@@ -36,6 +36,7 @@
         <file alias="dialogs/create/WorkspaceSection.qml">qml/dialogs/create/WorkspaceSection.qml</file>
         <file alias="dialogs/create/OsPickerSection.qml">qml/dialogs/create/OsPickerSection.qml</file>
         <file alias="dialogs/create/ResourceSection.qml">qml/dialogs/create/ResourceSection.qml</file>
+        <file alias="dialogs/create/UserSection.qml">qml/dialogs/create/UserSection.qml</file>
         <file alias="dialogs/EditQuotasDialog.qml">qml/dialogs/EditQuotasDialog.qml</file>
         <file alias="dialogs/EgressDialog.qml">qml/dialogs/EgressDialog.qml</file>
         <file alias="dialogs/EnvironmentActionsDialog.qml">qml/dialogs/EnvironmentActionsDialog.qml</file>
@@ -47,6 +48,7 @@
         <file alias="dialogs/RestoreDialog.qml">qml/dialogs/RestoreDialog.qml</file>
         <file alias="dialogs/SecretsDialog.qml">qml/dialogs/SecretsDialog.qml</file>
         <file alias="dialogs/StaleReportDialog.qml">qml/dialogs/StaleReportDialog.qml</file>
+        <file alias="dialogs/StopDialog.qml">qml/dialogs/StopDialog.qml</file>
         <file alias="dialogs/ToolsDialog.qml">qml/dialogs/ToolsDialog.qml</file>
         <file alias="dialogs/WipeDialog.qml">qml/dialogs/WipeDialog.qml</file>
         <file alias="panels/AppHeader.qml">qml/panels/AppHeader.qml</file>
@@ -54,6 +56,12 @@
         <file alias="panels/EnvironmentList.qml">qml/panels/EnvironmentList.qml</file>
         <file alias="panels/EnvironmentInspector.qml">qml/panels/EnvironmentInspector.qml</file>
         <file alias="panels/NetworkModeCard.qml">qml/panels/NetworkModeCard.qml</file>
+        <file alias="panels/AutostartCard.qml">qml/panels/AutostartCard.qml</file>
+        <file alias="panels/DesktopIntegrationCard.qml">qml/panels/DesktopIntegrationCard.qml</file>
+        <file alias="panels/AudioCard.qml">qml/panels/AudioCard.qml</file>
+        <file alias="panels/GpuVideoCard.qml">qml/panels/GpuVideoCard.qml</file>
+        <file alias="panels/HostServicesCard.qml">qml/panels/HostServicesCard.qml</file>
+        <file alias="panels/ExtraDevicesCard.qml">qml/panels/ExtraDevicesCard.qml</file>
         <file alias="panels/SnapshotsCard.qml">qml/panels/SnapshotsCard.qml</file>
         <file alias="panels/OsCatalogPanel.qml">qml/panels/OsCatalogPanel.qml</file>
         <file alias="panels/settings/LocationsSection.qml">qml/panels/settings/LocationsSection.qml</file>
@@ -65,6 +73,5 @@
         <file alias="panels/SettingsPanel.qml">qml/panels/SettingsPanel.qml</file>
         <file alias="panels/StatusBanner.qml">qml/panels/StatusBanner.qml</file>
         <file alias="i18n/en.json">i18n/en.json</file>
-        <file alias="i18n/da.json">i18n/da.json</file>
     </qresource>
 </RCC>

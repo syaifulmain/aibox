@@ -7,6 +7,41 @@ use crate::snapshot::workspace::{
 use crate::util::paths::clean_path;
 use crate::util::shell::shell_quote;
 
+/// Builds the shell script to update `user.aibox.autosnap` on an environment.
+pub fn build_set_auto_snapshot_script(environment_name: &str, is_enabled: bool) -> String {
+    let flag = if is_enabled { "true" } else { "false" };
+    format!(
+        "set -euo pipefail\necho '@@STAGE:50:Updating auto-snapshot setting...'\n\
+         incus config set {} user.aibox.autosnap={}\n\
+         echo '@@STAGE:100:Auto-snapshot updated.'",
+        shell_quote(environment_name),
+        flag
+    )
+}
+
+/// Builds the shell script to update `user.aibox.wssnap` on an environment.
+pub fn build_set_workspace_snapshot_script(environment_name: &str, is_enabled: bool) -> String {
+    let flag = if is_enabled { "true" } else { "false" };
+    format!(
+        "set -euo pipefail\necho '@@STAGE:50:Updating workspace snapshot setting...'\n\
+         incus config set {} user.aibox.wssnap={}\n\
+         echo '@@STAGE:100:Workspace snapshot setting updated.'",
+        shell_quote(environment_name),
+        flag
+    )
+}
+
+/// Builds the shell script to delete the `.pre-subvol` workspace backup directory.
+pub fn build_delete_pre_subvol_backup_script(pre_subvol_path: &str) -> String {
+    format!(
+        "set -euo pipefail\n\
+         echo '@@STAGE:40:Removing pre-subvolume workspace backup...'\n\
+         rm -rf {}\n\
+         echo '@@STAGE:100:Backup removed.'",
+        shell_quote(pre_subvol_path)
+    )
+}
+
 /// Builds the shell script for creating an Incus snapshot (and optional workspace Btrfs snapshot).
 pub fn create_snapshot_script(
     name: &str,
@@ -26,7 +61,10 @@ incus snapshot create {q_name} {q_snap}\n"
     } else {
         String::new()
     };
-    if include_workspace && !snap_dir.is_empty() {
+    // `snap_dir` is only non-empty when workspace snapshots are enabled, so this
+    // guard is the single source of truth (a redundant `include_workspace &&`
+    // would make the condition equivalent under mutation).
+    if !snap_dir.is_empty() {
         let ws_snap = workspace_snapshot_snippet(workspace_path, &snap_dir, snap_name);
         if !ws_snap.is_empty() {
             let warn = format!("Warning: workspace snapshot failed for {name}/{snap_name}");
@@ -138,9 +176,10 @@ pub fn wipe_environment_script(
     environment_secrets_path: &str,
 ) -> String {
     let mut script = format!(
-        "echo '@@STAGE:40:Wiping OS container...'; \
-incus delete {} --force; \
-incus network acl delete {} >/dev/null 2>&1 || true; \
+        "set -euo pipefail\n\
+echo '@@STAGE:40:Wiping OS container...'\n\
+incus delete {} --force\n\
+incus network acl delete {} >/dev/null 2>&1 || true\n\
 incus network acl delete {} >/dev/null 2>&1 || true",
         shell_quote(name),
         shell_quote(&format!("aibox-{name}")),
@@ -228,8 +267,8 @@ mod tests {
         write_executable(
             &stub_dir.join("stat"),
             "#!/bin/sh\n\
-if [ \"$1\" = -f ]; then echo btrfs; exit 0; fi\n\
-if [ \"$1\" = -c ]; then echo 256; exit 0; fi\n\
+if [ \"$1\" = -f ] && [ \"$2\" = -c ] && [ \"$3\" = \"%T\" ]; then echo btrfs; exit 0; fi\n\
+if [ \"$1\" = -c ] && [ \"$2\" = \"%i\" ]; then echo 256; exit 0; fi\n\
 exec /usr/bin/stat \"$@\"\n",
         );
         write_executable(
@@ -420,5 +459,52 @@ exit 0\n",
         assert!(log.contains("$HOME"));
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn wipe_environment_script_enables_strict_error_handling() {
+        let script = wipe_environment_script(
+            "dev-box",
+            "/tmp/ws/dev-box",
+            true,
+            "/tmp/state/sessions/dev-box",
+            "/tmp/secrets/dev-box.json",
+        );
+        assert!(script.starts_with("set -euo pipefail\n"));
+        assert!(script.contains("\nincus delete 'dev-box' --force\n"));
+    }
+
+    #[test]
+    fn setting_and_cleanup_scripts_target_the_expected_config_keys() {
+        let auto_on = build_set_auto_snapshot_script("dev-box", true);
+        assert!(auto_on.starts_with("set -euo pipefail\n"));
+        assert!(auto_on.contains("incus config set 'dev-box' user.aibox.autosnap=true"));
+        assert!(auto_on.contains("@@STAGE:50:") && auto_on.contains("@@STAGE:100:"));
+        let auto_off = build_set_auto_snapshot_script("dev-box", false);
+        assert!(auto_off.contains("incus config set 'dev-box' user.aibox.autosnap=false"));
+        assert!(!auto_off.contains("autosnap=true"));
+
+        let ws_on = build_set_workspace_snapshot_script("dev-box", true);
+        assert!(ws_on.contains("incus config set 'dev-box' user.aibox.wssnap=true"));
+        let ws_off = build_set_workspace_snapshot_script("dev-box", false);
+        assert!(ws_off.contains("incus config set 'dev-box' user.aibox.wssnap=false"));
+        assert!(!ws_off.contains("wssnap=true"));
+
+        let cleanup = build_delete_pre_subvol_backup_script("/ws/dev box.pre-subvol");
+        assert!(cleanup.contains("rm -rf '/ws/dev box.pre-subvol'"));
+        assert!(cleanup.contains("@@STAGE:40:"));
+    }
+
+    #[test]
+    fn create_snapshot_script_only_pairs_a_workspace_snapshot_when_enabled() {
+        let disabled = create_snapshot_script("dev-box", "snap-a", "/tmp/ws/dev-box", false);
+        assert!(disabled.contains("incus snapshot create 'dev-box' 'snap-a'"));
+        assert!(!disabled.contains("btrfs subvolume snapshot"));
+        assert!(!disabled.contains("@@STAGE:75:"));
+
+        let enabled = create_snapshot_script("dev-box", "snap-a", "/tmp/ws/dev-box", true);
+        assert!(enabled.contains("@@STAGE:75:Creating workspace Btrfs snapshot..."));
+        assert!(enabled.contains("btrfs subvolume snapshot"));
+        assert!(enabled.contains("Warning: workspace snapshot failed for dev-box/snap-a"));
     }
 }

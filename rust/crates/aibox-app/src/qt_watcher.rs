@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, OnceLock};
 use std::time::{Duration, Instant};
@@ -290,22 +290,7 @@ fn apply_dirs(
     sub.match_prefixes = prefixes;
 }
 
-/// Returns the nearest existing ancestor directory for `path`.
-pub fn nearest_existing_dir(path: &Path) -> Option<PathBuf> {
-    let mut cur = path.to_path_buf();
-    while !cur.exists() {
-        let parent = cur.parent()?.to_path_buf();
-        if parent == cur {
-            return None;
-        }
-        cur = parent;
-    }
-    if cur.is_dir() {
-        Some(cur)
-    } else {
-        cur.parent().map(Path::to_path_buf)
-    }
-}
+pub use aibox_core::util::paths::nearest_existing_dir;
 
 /// Computes a fast content hash over a list of file paths and extra salt bytes
 /// so callers can skip parsing/reloading when file contents are unchanged.
@@ -370,9 +355,10 @@ mod tests {
         // Allow the watcher thread to register the directory before bursting.
         std::thread::sleep(Duration::from_millis(40));
 
+        // No sleeps between writes: the burst must stay well inside the
+        // debounce window even when the CI runner deschedules this thread.
         for i in 0..10 {
             std::fs::write(&file, format!("step = {i}\n")).unwrap();
-            std::thread::sleep(Duration::from_millis(4));
         }
 
         // Wait past the 120 ms debounce window.

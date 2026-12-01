@@ -16,8 +16,85 @@ Rectangle {
 
     Behavior on color {
         enabled: !theme.reduceMotion
-        ColorAnimation { duration: theme.reduceMotion ? 0 : 150 }
+        ColorAnimation { duration: theme.reduceMotion ? 0 : Style.animationNormalMs }
     }
+
+    ListModel {
+        id: envListModel
+    }
+
+    function syncEnvModel() {
+        const envs = backend.environments || []
+        const sharedLen = Math.min(envListModel.count, envs.length)
+        for (let i = 0; i < sharedLen; ++i) {
+            const e = envs[i] || {}
+            const diskQuotaBytes = e.diskQuotaBytes || 0
+            const diskRatio = diskQuotaBytes > 0 ? (e.diskUsageBytes || 0) / diskQuotaBytes : 0
+            const usageSummary = listRoot.app
+                                 ? listRoot.app.formatSizePair(e.diskUsage, e.diskLimit)
+                                   + "  ·  "
+                                   + listRoot.app.formatSizePair(e.memoryUsage, e.memoryLimit)
+                                 : ""
+            const netMode = e.networkMode || "online"
+            const ipv4 = e.ipv4 || ""
+            const networkLabel = netMode === "offline"
+                                 ? qsTr("NET OFF")
+                                 : (netMode === "allowlist"
+                                    ? qsTr("ACL") + " · " + ipv4
+                                    : ipv4)
+            const cur = envListModel.get(i)
+            const nextName = e.name || ""
+            const nextStatus = e.status || ""
+            const nextRunning = e.running || false
+            const nextTemplate = e.isTemplate || false
+            const nextBoot = e.bootAutostart || false
+            if (cur.name !== nextName) envListModel.setProperty(i, "name", nextName)
+            if (cur.status !== nextStatus) envListModel.setProperty(i, "status", nextStatus)
+            if (cur.running !== nextRunning) envListModel.setProperty(i, "running", nextRunning)
+            if (cur.isTemplate !== nextTemplate) envListModel.setProperty(i, "isTemplate", nextTemplate)
+            if (cur.bootAutostart !== nextBoot) envListModel.setProperty(i, "bootAutostart", nextBoot)
+            if (cur.networkMode !== netMode) envListModel.setProperty(i, "networkMode", netMode)
+            if (cur.diskRatio !== diskRatio) envListModel.setProperty(i, "diskRatio", diskRatio)
+            if (cur.usageSummary !== usageSummary) envListModel.setProperty(i, "usageSummary", usageSummary)
+            if (cur.networkLabel !== networkLabel) envListModel.setProperty(i, "networkLabel", networkLabel)
+        }
+        while (envListModel.count > envs.length)
+            envListModel.remove(envListModel.count - 1)
+        for (let i = sharedLen; i < envs.length; ++i) {
+            const e = envs[i] || {}
+            const diskQuotaBytes = e.diskQuotaBytes || 0
+            const diskRatio = diskQuotaBytes > 0 ? (e.diskUsageBytes || 0) / diskQuotaBytes : 0
+            const usageSummary = listRoot.app
+                                 ? listRoot.app.formatSizePair(e.diskUsage, e.diskLimit)
+                                   + "  ·  "
+                                   + listRoot.app.formatSizePair(e.memoryUsage, e.memoryLimit)
+                                 : ""
+            const netMode = e.networkMode || "online"
+            const ipv4 = e.ipv4 || ""
+            const networkLabel = netMode === "offline"
+                                 ? qsTr("NET OFF")
+                                 : (netMode === "allowlist"
+                                    ? qsTr("ACL") + " · " + ipv4
+                                    : ipv4)
+            envListModel.append({
+                name: e.name || "",
+                status: e.status || "",
+                running: e.running || false,
+                isTemplate: e.isTemplate || false,
+                bootAutostart: e.bootAutostart || false,
+                networkMode: netMode,
+                diskRatio: diskRatio,
+                usageSummary: usageSummary,
+                networkLabel: networkLabel
+            })
+        }
+    }
+
+    Connections {
+        target: backend
+        function onEnvironmentsChanged() { listRoot.syncEnvModel() }
+    }
+    Component.onCompleted: listRoot.syncEnvModel()
 
     ColumnLayout {
         anchors.fill: parent
@@ -30,32 +107,37 @@ Rectangle {
 
         ListView {
             id: envListView
+            objectName: "environmentList"
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
             reuseItems: true
             spacing: Style.gap
-            model: backend.environments
+            model: envListModel
 
             delegate: Item {
                 id: envRow
-                required property var modelData
+                objectName: "environmentRow"
                 required property int index
+                required property string name
+                required property string status
+                required property bool running
+                required property bool isTemplate
+                required property bool bootAutostart
+                required property string networkMode
+                required property real diskRatio
+                required property string usageSummary
+                required property string networkLabel
                 width: envListView.width
                 height: Style.listRowHeight
 
-                readonly property bool selected: backend.selectedIndex === index
-                readonly property real diskRatio: (modelData.diskQuotaBytes || 0) > 0
-                                                 ? (modelData.diskUsageBytes || 0) / modelData.diskQuotaBytes
-                                                 : 0
-                readonly property string usageSummary: app.sizePair(modelData.diskUsage, modelData.diskLimit)
-                                                      + "  ·  "
-                                                      + app.sizePair(modelData.memoryUsage, modelData.memoryLimit)
-                readonly property string networkLabel: modelData.networkMode === "offline"
-                                                       ? qsTr("NET OFF")
-                                                       : (modelData.networkMode === "allowlist"
-                                                          ? qsTr("ACL") + " · " + (modelData.ipv4 || "")
-                                                          : (modelData.ipv4 || ""))
+                readonly property bool selected: backend.selectedIndex === envRow.index
+
+                activeFocusOnTab: true
+                Accessible.role: Accessible.ListItem
+                Accessible.name: envRow.name + " — " + envRow.status
+                Accessible.description: envRow.usageSummary
+                Accessible.selected: envRow.selected
 
                 Rectangle {
                     anchors.fill: parent
@@ -82,13 +164,13 @@ Rectangle {
                                 width: Style.gapMd
                                 height: Style.gapMd
                                 radius: width / 2
-                                color: modelData.running ? theme.success : theme.textMuted
+                                color: envRow.running ? theme.success : theme.textMuted
                             }
 
                             Text {
                                 Layout.fillWidth: true
                                 elide: Text.ElideRight
-                                text: modelData.name
+                                text: envRow.name
                                 color: theme.textPrimary
                                 font.family: Style.fontMono
                                 font.pixelSize: Style.fontBody
@@ -96,14 +178,20 @@ Rectangle {
                             }
 
                             TagBadge {
-                                visible: modelData.isTemplate || false
+                                visible: envRow.isTemplate
                                 text: qsTr("TEMPLATE")
                                 tone: "accent"
                             }
 
                             TagBadge {
-                                text: modelData.status
-                                tone: modelData.running ? "success" : "neutral"
+                                visible: envRow.bootAutostart && !envRow.isTemplate
+                                text: qsTr("BOOT")
+                                tone: "accent"
+                            }
+
+                            TagBadge {
+                                text: envRow.status
+                                tone: envRow.running ? "success" : "neutral"
                             }
                         }
 
@@ -127,7 +215,7 @@ Rectangle {
                                 horizontalAlignment: Text.AlignRight
                                 elide: Text.ElideRight
                                 text: envRow.networkLabel
-                                color: modelData.networkMode === "offline" ? theme.dangerText : theme.accentText
+                                color: envRow.networkMode === "offline" ? theme.dangerText : theme.accentText
                                 font.family: Style.fontMono
                                 font.pixelSize: Style.fontCaption
                                 Layout.alignment: Qt.AlignVCenter
@@ -142,7 +230,21 @@ Rectangle {
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
                         onClicked: backend.selectedIndex = index
-                        onDoubleClicked: backend.enterEnvironment(modelData.name)
+                        onDoubleClicked: {
+                            if (backend.busy)
+                                return
+                            if (envRow.isTemplate) {
+                                if (listRoot.app)
+                                    listRoot.app.openCreateDialog("", envRow.name)
+                            } else {
+                                backend.enterEnvironment(envRow.name)
+                            }
+                        }
+                    }
+
+                    Keys.onReturnPressed: function (event) {
+                        backend.selectedIndex = envRow.index
+                        event.accepted = true
                     }
                 }
             }
@@ -150,7 +252,9 @@ Rectangle {
 
         // Storage pool summary
         Item {
-            visible: backend.poolInfo.valid || false
+            id: poolSummary
+            readonly property var pool: backend.poolInfo
+            visible: pool.valid || false
             Layout.fillWidth: true
             implicitHeight: poolCard.implicitHeight
 
@@ -159,9 +263,9 @@ Rectangle {
                 anchors.fill: parent
                 showHeader: false
                 fillColor: theme.surfaceInput
-                borderColor: backend.poolInfo.alertLevel === 2
+                borderColor: poolSummary.pool.alertLevel === 2
                              ? theme.dangerBorder
-                             : (backend.poolInfo.alertLevel === 1 ? theme.warningBorder : theme.borderSubtle)
+                             : (poolSummary.pool.alertLevel === 1 ? theme.warningBorder : theme.borderSubtle)
                 cardPadding: Style.padCard
                 contentSpacing: Style.gapSm
 
@@ -179,12 +283,12 @@ Rectangle {
                     }
 
                     Text {
-                        text: (backend.poolInfo.usedPercent !== undefined
-                               ? backend.poolInfo.usedPercent
+                        text: (poolSummary.pool.usedPercent !== undefined
+                               ? poolSummary.pool.usedPercent
                                : 0) + "%"
-                        color: backend.poolInfo.alertLevel === 2
+                        color: poolSummary.pool.alertLevel === 2
                                ? theme.dangerText
-                               : (backend.poolInfo.alertLevel === 1 ? theme.warningText : theme.accentText)
+                               : (poolSummary.pool.alertLevel === 1 ? theme.warningText : theme.accentText)
                         font.family: Style.fontMono
                         font.pixelSize: Style.fontCaption
                         font.weight: Font.Medium
@@ -200,11 +304,11 @@ Rectangle {
 
                 MeterBar {
                     Layout.fillWidth: true
-                    value: backend.poolInfo.usedPercent !== undefined ? backend.poolInfo.usedPercent : 0
+                    value: poolSummary.pool.usedPercent !== undefined ? poolSummary.pool.usedPercent : 0
                     minFillWidth: Style.gapSm
-                    fillColor: backend.poolInfo.alertLevel === 2
+                    fillColor: poolSummary.pool.alertLevel === 2
                                ? theme.danger
-                               : (backend.poolInfo.alertLevel === 1 ? theme.warning : theme.accent)
+                               : (poolSummary.pool.alertLevel === 1 ? theme.warning : theme.accent)
                 }
 
                 RowLayout {
@@ -215,18 +319,18 @@ Rectangle {
                         Layout.fillWidth: true
                         elide: Text.ElideRight
                         text: qsTr("%1 / %2 used")
-                                  .arg(backend.poolInfo.usedText || "0 MiB")
-                                  .arg(backend.poolInfo.totalText || "0 MiB")
+                                  .arg(poolSummary.pool.usedText || "0 MiB")
+                                  .arg(poolSummary.pool.totalText || "0 MiB")
                         color: theme.textMuted
                         font.family: Style.fontMono
                         font.pixelSize: Style.fontCaption
                     }
 
                     Text {
-                        visible: (backend.poolInfo.allocatedBytes || 0) > 0
+                        visible: (poolSummary.pool.allocatedBytes || 0) > 0
                         elide: Text.ElideRight
-                        text: qsTr("Allocated %1").arg(backend.poolInfo.allocatedText || "0 MiB")
-                        color: (backend.poolInfo.overcommitted || false) ? theme.warningText : theme.textMuted
+                        text: qsTr("Allocated %1").arg(poolSummary.pool.allocatedText || "0 MiB")
+                        color: (poolSummary.pool.overcommitted || false) ? theme.warningText : theme.textMuted
                         font.family: Style.fontMono
                         font.pixelSize: Style.fontCaption
                     }
@@ -235,7 +339,8 @@ Rectangle {
 
             MouseArea {
                 anchors.fill: parent
-                cursorShape: Qt.PointingHandCursor
+                enabled: !backend.busy && !backend.firstRun
+                cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
                 onClicked: app.openPoolSettings()
             }
         }

@@ -10,14 +10,20 @@ ModalDialog {
     property QtObject app: null
     readonly property bool envScope: app.secretsScope === "environment"
     readonly property string envName: app.secretsEnvName || ""
-    readonly property int rowCount: envScope ? backend.environmentSecrets.length
-                                             : backend.secretsList.length
+    readonly property var globalSecrets: backend.secretsList
+    readonly property var envSecrets: backend.environmentSecrets
+    readonly property var activeSecrets: envScope ? envSecrets : globalSecrets
+    readonly property int rowCount: activeSecrets.length
 
     open: app.secretsVisible
     zOrder: 27
+    clipCard: true
     size: "md"
     cardHeight: Math.min(parent.height - Style.modalGutter,
-                         260 + Math.min(rowCount, 7) * 52 + (envScope ? 40 : 0))
+                         Style.modalSecretsBaseHeight
+                         + Math.min(rowCount, 7) * Style.modalSecretsRowStep
+                         + (envScope ? Style.modalSecretsEnvExtra : 0)
+                         + (secretsErrorBanner.visible ? Style.controlHeight * 2 : 0))
     onDismissed: app.secretsVisible = false
 
     function saveDraft() {
@@ -61,6 +67,7 @@ ModalDialog {
 
     // Store permission or form error banner
     Rectangle {
+        id: secretsErrorBanner
         visible: app.secretFormError.length > 0
                  || (secretsDialogRoot.envScope ? backend.environmentSecretsError.length > 0
                                                 : backend.secretsError.length > 0)
@@ -88,8 +95,8 @@ ModalDialog {
     Text {
         text: secretsDialogRoot.envScope
               ? qsTr("Secrets for '%1' (%2)").arg(secretsDialogRoot.envName)
-                    .arg(backend.environmentSecrets.length)
-              : qsTr("Global Secrets (%1)").arg(backend.secretsList.length)
+                    .arg(secretsDialogRoot.envSecrets.length)
+              : qsTr("Global Secrets (%1)").arg(secretsDialogRoot.globalSecrets.length)
         color: theme.textMuted
         font.family: Style.fontSans
         font.pixelSize: Style.fontSmall
@@ -97,7 +104,7 @@ ModalDialog {
     }
 
     Text {
-        visible: secretsDialogRoot.envScope && backend.secretsList.length > 0
+        visible: secretsDialogRoot.envScope && secretsDialogRoot.globalSecrets.length > 0
         text: qsTr("Global secrets are available to every environment. Their checkbox controls injection here; delete them in Tools → Secrets.")
         color: theme.textMuted
         font.family: Style.fontSans
@@ -117,8 +124,7 @@ ModalDialog {
     }
 
     Text {
-        visible: secretsDialogRoot.envScope ? backend.environmentSecrets.length === 0
-                                            : backend.secretsList.length === 0
+        visible: secretsListView.count === 0
         text: secretsDialogRoot.envScope
               ? qsTr("No secrets for this environment yet. Add one below.")
               : qsTr("No secrets configured yet. Add one below.")
@@ -127,123 +133,119 @@ ModalDialog {
         font.pixelSize: Style.fontSmall
     }
 
-    ScrollView {
+    ListView {
+        id: secretsListView
         Layout.fillWidth: true
         Layout.fillHeight: true
         clip: true
-        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-        ScrollBar.vertical.policy: ScrollBar.AlwaysOff
+        reuseItems: true
+        spacing: Style.gapMd
+        section.property: secretsDialogRoot.envScope ? "scope" : ""
+        section.delegate: Item {
+            width: ListView.view.width
+            height: Style.controlHeightCompact
 
-        ListView {
-            width: parent.width
-            spacing: Style.gapMd
-            section.property: secretsDialogRoot.envScope ? "scope" : ""
-            section.delegate: Item {
-                width: ListView.view.width
-                height: Style.controlHeightCompact
+            Text {
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                text: section === "environment" ? qsTr("Only this environment")
+                                                : qsTr("Global · managed in Tools")
+                color: theme.textMuted
+                font.family: Style.fontSans
+                font.pixelSize: Style.fontCaption
+                font.weight: Font.Medium
+            }
+        }
+        model: secretsDialogRoot.activeSecrets
+
+        delegate: Rectangle {
+            required property var modelData
+            readonly property bool isGlobal: modelData.scope !== "environment"
+            readonly property bool assigned: secretsDialogRoot.envScope
+                                             ? modelData.assigned === true
+                                             : modelData.visibleInEnvironments === true
+            readonly property bool canDelete: !secretsDialogRoot.envScope || !isGlobal
+            width: ListView.view.width
+            implicitHeight: secretRow.implicitHeight + Style.padCard * 2
+            radius: Math.min(Style.radiusMd, theme.radius)
+            color: theme.surfaceInput
+            border.width: Style.hairline
+            border.color: theme.borderSubtle
+
+            RowLayout {
+                id: secretRow
+                anchors.fill: parent
+                anchors.leftMargin: Style.padCard
+                anchors.rightMargin: Style.gap
+                spacing: Style.gap
+
+                // Global manager: show or hide in environment dialogs.
+                // Environment scope: inject into this environment.
+                Rectangle {
+                    Layout.preferredWidth: Style.padSection
+                    Layout.preferredHeight: Style.padSection
+                    radius: Math.min(Style.radiusSm, theme.radius)
+                    color: assigned ? theme.accent : "transparent"
+                    border.width: Style.hairline
+                    border.color: assigned ? theme.accent : theme.borderSubtle
+
+                    Text {
+                        anchors.centerIn: parent
+                        visible: assigned
+                        text: "x"
+                        color: theme.onAccent
+                        font.family: Style.fontMono
+                        font.pixelSize: Style.fontCaption
+                        font.weight: Font.Bold
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        anchors.margins: -Style.gapMd
+                        enabled: !backend.busy
+                        cursorShape: backend.busy ? Qt.ForbiddenCursor : Qt.PointingHandCursor
+                        onClicked: {
+                            if (!secretsDialogRoot.envScope)
+                                app.toggleGlobalSecretVisibility(modelData.name)
+                            else if (isGlobal)
+                                app.toggleEnvSecret(modelData.name)
+                            else
+                                app.toggleLocalSecret(modelData.name)
+                        }
+                    }
+                }
 
                 Text {
-                    anchors.left: parent.left
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: section === "environment" ? qsTr("Only this environment")
-                                                    : qsTr("Global · managed in Tools")
-                    color: theme.textMuted
-                    font.family: Style.fontSans
-                    font.pixelSize: Style.fontCaption
+                    text: modelData.name
+                    color: theme.accentText
+                    font.family: Style.fontMono
+                    font.pixelSize: Style.fontBody
                     font.weight: Font.Medium
+                    Layout.preferredWidth: 200
+                    elide: Text.ElideRight
                 }
-            }
-            model: secretsDialogRoot.envScope ? backend.environmentSecrets : backend.secretsList
 
-            delegate: Rectangle {
-                required property var modelData
-                readonly property bool isGlobal: modelData.scope !== "environment"
-                readonly property bool assigned: secretsDialogRoot.envScope
-                                                 ? modelData.assigned === true
-                                                 : modelData.visibleInEnvironments === true
-                readonly property bool canDelete: !secretsDialogRoot.envScope || !isGlobal
-                width: ListView.view.width
-                implicitHeight: secretRow.implicitHeight + Style.padCard * 2
-                radius: Math.min(Style.radiusMd, theme.radius)
-                color: theme.surfaceInput
-                border.width: Style.hairline
-                border.color: theme.borderSubtle
+                Text {
+                    text: modelData.maskedValue
+                    color: theme.textPrimary
+                    font.family: Style.fontMono
+                    font.pixelSize: Style.fontSmall
+                    Layout.fillWidth: true
+                    elide: Text.ElideRight
+                }
 
-                RowLayout {
-                    id: secretRow
-                    anchors.fill: parent
-                    anchors.leftMargin: Style.padCard
-                    anchors.rightMargin: Style.gap
-                    spacing: Style.gap
+                ActionButton {
+                    compact: true
+                    label: qsTr("Copy")
+                    onClicked: secretsDialogRoot.copyRow(modelData)
+                }
 
-                    // Global manager: show or hide in environment dialogs.
-                    // Environment scope: inject into this environment.
-                    Rectangle {
-                        Layout.preferredWidth: Style.padSection
-                        Layout.preferredHeight: Style.padSection
-                        radius: Math.min(Style.radiusSm, theme.radius)
-                        color: assigned ? theme.accent : "transparent"
-                        border.width: Style.hairline
-                        border.color: assigned ? theme.accent : theme.borderSubtle
-
-                        Text {
-                            anchors.centerIn: parent
-                            visible: assigned
-                            text: "x"
-                            color: theme.onAccent
-                            font.family: Style.fontMono
-                            font.pixelSize: Style.fontCaption
-                            font.weight: Font.Bold
-                        }
-
-                        MouseArea {
-                            anchors.fill: parent
-                            anchors.margins: -Style.gapMd
-                            enabled: !backend.busy
-                            cursorShape: backend.busy ? Qt.ForbiddenCursor : Qt.PointingHandCursor
-                            onClicked: {
-                                if (!secretsDialogRoot.envScope)
-                                    app.toggleGlobalSecretVisibility(modelData.name)
-                                else if (isGlobal)
-                                    app.toggleEnvSecret(modelData.name)
-                                else
-                                    app.toggleLocalSecret(modelData.name)
-                            }
-                        }
-                    }
-
-                    Text {
-                        text: modelData.name
-                        color: theme.accentText
-                        font.family: Style.fontMono
-                        font.pixelSize: Style.fontBody
-                        font.weight: Font.Medium
-                        Layout.preferredWidth: 200
-                        elide: Text.ElideRight
-                    }
-
-                    Text {
-                        text: modelData.maskedValue
-                        color: theme.textPrimary
-                        font.family: Style.fontMono
-                        font.pixelSize: Style.fontSmall
-                        Layout.fillWidth: true
-                        elide: Text.ElideRight
-                    }
-
-                    ActionButton {
-                        compact: true
-                        label: qsTr("Copy")
-                        onClicked: secretsDialogRoot.copyRow(modelData)
-                    }
-
-                    ActionButton {
-                        compact: true
-                        visible: canDelete
-                        label: qsTr("Delete")
-                        variant: "danger"
-                        onClicked: secretsDialogRoot.deleteRow(modelData)
-                    }
+                ActionButton {
+                    compact: true
+                    visible: canDelete
+                    label: qsTr("Delete")
+                    variant: "danger"
+                    onClicked: secretsDialogRoot.deleteRow(modelData)
                 }
             }
         }
@@ -276,6 +278,7 @@ ModalDialog {
             spacing: Style.gap
 
             FlatInput {
+                objectName: "secretNameField"
                 Layout.preferredWidth: 210
                 text: app.secretNameDraft
                 placeholder: "ANTHROPIC_API_KEY"
@@ -283,9 +286,11 @@ ModalDialog {
                     if (text !== app.secretNameDraft)
                         app.secretNameDraft = text
                 }
+                onAccepted: if (app.secretNameDraft.trim().length > 0) secretsDialogRoot.saveDraft()
             }
 
             FlatInput {
+                objectName: "secretValueField"
                 Layout.fillWidth: true
                 text: app.secretValueDraft
                 echoMode: TextInput.Password
@@ -294,12 +299,16 @@ ModalDialog {
                     if (text !== app.secretValueDraft)
                         app.secretValueDraft = text
                 }
+                onAccepted: if (app.secretNameDraft.trim().length > 0) secretsDialogRoot.saveDraft()
             }
 
             ActionButton {
+                objectName: "secretSaveButton"
                 label: qsTr("Save")
                 variant: "primary"
                 disabled: app.secretNameDraft.trim().length === 0
+                          || !backend.isValidSecretName(app.secretNameDraft.trim())
+                          || app.secretValueDraft.length === 0
                 onClicked: secretsDialogRoot.saveDraft()
             }
         }

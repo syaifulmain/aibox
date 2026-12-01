@@ -14,7 +14,7 @@ ModalDialog {
     contentSpacing: 0
     borderColor: theme.borderSubtle
     clipCard: true
-    cardHeight: Math.min(parent.height - Style.modalGutter, 650)
+    cardHeight: Math.min(parent.height - Style.modalGutter, Style.modalHeightSettings)
     onDismissed: app.settingsVisible = false
 
     // The window functions read and write the location and OS catalog fields,
@@ -27,8 +27,8 @@ ModalDialog {
     readonly property string osFieldBadge: osCatalogSection.osFieldBadge
     readonly property string osFieldDescription: osCatalogSection.osFieldDescription
 
-    function setPaths(wsPath, osPath) {
-        locationsSection.setPaths(wsPath, osPath)
+    function setPaths(workspacePath, osStoragePath) {
+        locationsSection.setPaths(workspacePath, osStoragePath)
     }
 
     function clearOsFields() {
@@ -42,17 +42,19 @@ ModalDialog {
     function reloadAll() {
         app.configNotice = ""
         locationsSection.reload()
-        poolSection.reload()
+        if (poolLoader.item)
+            poolLoader.item.reload()
         osCatalogSection.reload()
-        createOptionsSection.reload()
-        safetySection.reload()
-        appearanceSection.reload()
+        if (createOptionsLoader.item)
+            createOptionsLoader.item.reload()
+        if (safetyLoader.item)
+            safetyLoader.item.reload()
+        if (appearanceLoader.item)
+            appearanceLoader.item.reload()
     }
 
-    // The loader creates this panel only when it is already open, so reload on
-    // completion as well as on later visibility changes.
+    // The loader creates this panel only when it is already open, so reload on completion.
     Component.onCompleted: if (visible) reloadAll()
-    onVisibleChanged: if (visible) reloadAll()
 
     RowLayout {
         Layout.fillWidth: true
@@ -69,6 +71,7 @@ ModalDialog {
             radius: Math.min(Style.radiusLg, theme.radius)
             color: theme.surfaceInput
             activeFocusOnTab: true
+            Component.onCompleted: sidebar.forceActiveFocus()
 
             Rectangle {
                 anchors.top: parent.top
@@ -83,7 +86,7 @@ ModalDialog {
                 event.accepted = true
             }
             Keys.onDownPressed: function(event) {
-                app.settingsSection = Math.min(5, app.settingsSection + 1)
+                app.settingsSection = Math.min(Style.settingsSectionMax, app.settingsSection + 1)
                 event.accepted = true
             }
 
@@ -97,8 +100,12 @@ ModalDialog {
                     spacing: Style.gap
 
                     Rectangle {
-                        width: Style.controlHeight
-                        height: Style.controlHeight
+                        implicitWidth: Style.controlHeight
+                        implicitHeight: Style.controlHeight
+                        Layout.preferredWidth: implicitWidth
+                        Layout.preferredHeight: implicitHeight
+                        Layout.maximumWidth: implicitWidth
+                        Layout.maximumHeight: implicitHeight
                         radius: Math.min(Style.radiusMd, theme.radius)
                         color: theme.accentSurface
                         border.width: Style.hairline
@@ -123,7 +130,8 @@ ModalDialog {
                     Layout.fillWidth: true
                     Layout.topMargin: Style.gapMd
                     Layout.bottomMargin: Style.gapSm
-                    height: Style.hairline
+                    Layout.preferredHeight: Style.hairline
+                    Layout.maximumHeight: Style.hairline
                     color: theme.borderSubtle
                 }
 
@@ -161,14 +169,15 @@ ModalDialog {
                         Rectangle {
                             id: navItem
                             Layout.fillWidth: true
-                            height: Style.controlHeight + Style.padSection
+                            Layout.preferredHeight: Style.controlHeight + Style.padSection
+                            Layout.maximumHeight: Style.controlHeight + Style.padSection
                             radius: Math.min(Style.radiusMd, theme.radius)
                             color: active ? theme.surfaceSelected
                                  : (navMouse.containsMouse ? theme.surfaceRaised : "transparent")
 
                             Behavior on color {
                                 enabled: !theme.reduceMotion
-                                ColorAnimation { duration: theme.reduceMotion ? 0 : 120 }
+                                ColorAnimation { duration: theme.reduceMotion ? 0 : Style.animationFastMs }
                             }
 
                             Rectangle {
@@ -226,7 +235,8 @@ ModalDialog {
 
                 Rectangle {
                     Layout.fillWidth: true
-                    height: Style.hairline
+                    Layout.preferredHeight: Style.hairline
+                    Layout.maximumHeight: Style.hairline
                     color: theme.borderSubtle
                 }
 
@@ -255,7 +265,8 @@ ModalDialog {
         }
 
         Rectangle {
-            width: Style.hairline
+            Layout.preferredWidth: Style.hairline
+            Layout.maximumWidth: Style.hairline
             Layout.fillHeight: true
             color: theme.borderSubtle
         }
@@ -270,26 +281,26 @@ ModalDialog {
             spacing: Style.padCard
 
             ModalHeader {
-                title: app.settingsSection === 0
+                title: app.settingsSection === Style.settingsSectionLocations
                        ? qsTr("Storage Locations")
-                       : (app.settingsSection === 1
+                       : (app.settingsSection === Style.settingsSectionStoragePool
                           ? qsTr("Incus Storage Pool")
-                          : (app.settingsSection === 2
+                          : (app.settingsSection === Style.settingsSectionOsCatalog
                              ? qsTr("Linux OS Catalog")
-                             : (app.settingsSection === 3
+                             : (app.settingsSection === Style.settingsSectionCreateOptions
                                 ? qsTr("Create Environment Options")
-                                : (app.settingsSection === 4
+                                : (app.settingsSection === Style.settingsSectionSafety
                                    ? qsTr("Safety & Auto-Snapshots")
                                    : qsTr("Appearance & Accessibility")))))
-                subtitle: app.settingsSection === 0
+                subtitle: app.settingsSection === Style.settingsSectionLocations
                           ? qsTr("Choose where shared project files live and where offline OS image copies are saved.")
-                          : (app.settingsSection === 1
+                          : (app.settingsSection === Style.settingsSectionStoragePool
                              ? qsTr("Monitor pool usage and allocated quotas, and grow the loop file in place when space runs low.")
-                             : (app.settingsSection === 2
+                             : (app.settingsSection === Style.settingsSectionOsCatalog
                                 ? qsTr("Add, edit, or remove the distributions shown in the environment creation dialog.")
-                                : (app.settingsSection === 3
+                                : (app.settingsSection === Style.settingsSectionCreateOptions
                                    ? qsTr("Customize the preset cards, disk quota, RAM, and CPU choices shown in the creation dialog.")
-                                   : (app.settingsSection === 4
+                                   : (app.settingsSection === Style.settingsSectionSafety
                                       ? qsTr("Configure automatic Btrfs snapshots before entering or starting an environment.")
                                       : qsTr("Override light/dark polarity, enable high contrast, or reduce theme transition motion.")))))
                 onClosed: app.settingsVisible = false
@@ -299,7 +310,8 @@ ModalDialog {
             Rectangle {
                 visible: app.configNotice.length > 0
                 Layout.fillWidth: true
-                height: visible ? Style.controlHeight : 0
+                Layout.preferredHeight: visible ? Style.controlHeight : 0
+                Layout.maximumHeight: visible ? Style.controlHeight : 0
                 radius: Math.min(Style.radiusMd, theme.radius)
                 color: app.configNoticeError ? theme.dangerSurface : theme.successSurface
                 border.width: Style.hairline
@@ -333,37 +345,57 @@ ModalDialog {
                     LocationsSection {
                         id: locationsSection
                         app: settingsOverlay.app
-                        visible: app.settingsSection === 0
+                        visible: app.settingsSection === Style.settingsSectionLocations
                     }
 
-                    StoragePoolSection {
-                        id: poolSection
-                        app: settingsOverlay.app
-                        visible: app.settingsSection === 1
+                    Loader {
+                        id: poolLoader
+                        Layout.fillWidth: true
+                        active: app !== null && app.settingsSection === Style.settingsSectionStoragePool
+                        visible: active
+                        onLoaded: if (item && typeof item.reload === "function") item.reload()
+                        sourceComponent: StoragePoolSection {
+                            app: settingsOverlay.app
+                        }
                     }
 
                     OsCatalogSection {
                         id: osCatalogSection
                         app: settingsOverlay.app
-                        visible: app.settingsSection === 2
+                        visible: app.settingsSection === Style.settingsSectionOsCatalog
                     }
 
-                    CreateOptionsSection {
-                        id: createOptionsSection
-                        app: settingsOverlay.app
-                        visible: app.settingsSection === 3
+                    Loader {
+                        id: createOptionsLoader
+                        Layout.fillWidth: true
+                        active: app !== null && app.settingsSection === Style.settingsSectionCreateOptions
+                        visible: active
+                        onLoaded: if (item && typeof item.reload === "function") item.reload()
+                        sourceComponent: CreateOptionsSection {
+                            app: settingsOverlay.app
+                        }
                     }
 
-                    SafetySection {
-                        id: safetySection
-                        app: settingsOverlay.app
-                        visible: app.settingsSection === 4
+                    Loader {
+                        id: safetyLoader
+                        Layout.fillWidth: true
+                        active: app !== null && app.settingsSection === Style.settingsSectionSafety
+                        visible: active
+                        onLoaded: if (item && typeof item.reload === "function") item.reload()
+                        sourceComponent: SafetySection {
+                            app: settingsOverlay.app
+                        }
                     }
 
-                    AppearanceSection {
-                        id: appearanceSection
-                        app: settingsOverlay.app
-                        visible: app.settingsSection === 5
+                    Loader {
+                        id: appearanceLoader
+                        Layout.fillWidth: true
+                        active: app !== null && app.settingsSection === Style.settingsSectionAppearance
+                        visible: active
+                        onLoaded: if (item && typeof item.reload === "function") item.reload()
+                        sourceComponent: AppearanceSection {
+                            app: settingsOverlay.app
+                        }
                     }
                 }
             }

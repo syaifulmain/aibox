@@ -10,9 +10,30 @@ ModalDialog {
     zOrder: 85
     clipCard: true
     size: "lg"
-    cardHeight: Math.min(parent.height - Style.modalGutter, 620)
+    cardHeight: Math.min(parent.height - Style.modalGutter, Style.modalHeightCompact)
     contentSpacing: Style.padCard
     onDismissed: app.historyVisible = false
+
+    Connections {
+        target: backend
+        function onRecordedSessionsChanged() {
+            const list = backend.recordedSessions || []
+            if (list.length === 0) {
+                if (app.selectedSessionId.length > 0)
+                    app.selectRecordedSession(null)
+                return
+            }
+            let found = false
+            for (let i = 0; i < list.length; ++i) {
+                if ((list[i].id || "") === app.selectedSessionId) {
+                    found = true
+                    break
+                }
+            }
+            if (!found)
+                app.selectRecordedSession(list[0])
+        }
+    }
 
     ModalHeader {
         title: qsTr("History")
@@ -23,8 +44,8 @@ ModalDialog {
         SegmentedTabs {
             Layout.alignment: Qt.AlignVCenter
             tabs: [
-                { label: qsTr("Tasks (%1)").arg(backend.operationHistory.length), value: 0 },
-                { label: qsTr("Sessions (%1)").arg(backend.recordedSessions.length), value: 1 }
+                { label: qsTr("Tasks (%1)").arg(historyListView.count), value: 0 },
+                { label: qsTr("Sessions (%1)").arg(sessionsListView.count), value: 1 }
             ]
             currentValue: app.historyTab
             textSize: Style.fontSmall
@@ -58,7 +79,7 @@ ModalDialog {
 
             Text {
                 anchors.centerIn: parent
-                visible: backend.operationHistory.length === 0
+                visible: historyListView.count === 0
                 text: qsTr("No recorded operations yet.")
                 color: theme.textMuted
                 font.family: Style.fontSans
@@ -67,6 +88,7 @@ ModalDialog {
 
             ListView {
                 id: historyListView
+                objectName: "historyTaskList"
                 anchors.fill: parent
                 anchors.margins: Style.gapMd
                 clip: true
@@ -80,13 +102,15 @@ ModalDialog {
                     readonly property bool selected: app.selectedHistoryId === (modelData.id || "")
                     readonly property string statusText: modelData.status === "failed"
                                                          ? qsTr("FAILED")
-                                                         : (modelData.status === "cancelled" ? qsTr("CANCELLED") : qsTr("OK"))
+                                                         : (modelData.status === "cancelled"
+                                                            ? qsTr("CANCELLED")
+                                                            : (modelData.status === "warning" ? qsTr("WARN") : qsTr("OK")))
                     readonly property string statusTone: modelData.status === "failed"
                                                          ? "danger"
-                                                         : (modelData.status === "cancelled" ? "warning" : "success")
+                                                         : ((modelData.status === "cancelled" || modelData.status === "warning") ? "warning" : "success")
                     readonly property color statusBorder: modelData.status === "failed"
                                                           ? theme.dangerBorder
-                                                          : (modelData.status === "cancelled" ? theme.warningBorder : theme.successBorder)
+                                                          : ((modelData.status === "cancelled" || modelData.status === "warning") ? theme.warningBorder : theme.successBorder)
                     readonly property string durationText: modelData.durationMs !== undefined
                                                            ? (modelData.durationMs >= 1000
                                                               ? (Math.round(modelData.durationMs / 100) / 10) + "s"
@@ -99,6 +123,18 @@ ModalDialog {
                     color: selected ? theme.surfaceSelected : theme.surfaceInput
                     border.width: Style.hairline
                     border.color: selected ? theme.accentBorder : theme.borderSubtle
+
+                    activeFocusOnTab: true
+                    Accessible.role: Accessible.ListItem
+                    Accessible.name: historyItem.modelData.description || historyItem.modelData.envName || ""
+                    Accessible.description: historyItem.statusText
+                    Accessible.selected: selected
+
+                    function selectHistory() {
+                        historyOverlay.app.selectedHistoryId = historyItem.modelData.id || ""
+                        historyOverlay.app.selectedHistoryLog =
+                                backend.readOperationLog(historyOverlay.app.selectedHistoryId)
+                    }
 
                     ColumnLayout {
                         id: histItemCol
@@ -163,10 +199,12 @@ ModalDialog {
                     MouseArea {
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            app.selectedHistoryId = modelData.id || ""
-                            app.selectedHistoryLog = backend.readOperationLog(app.selectedHistoryId)
-                        }
+                        onClicked: historyItem.selectHistory()
+                    }
+
+                    Keys.onReturnPressed: function (event) {
+                        historyItem.selectHistory()
+                        event.accepted = true
                     }
                 }
             }
@@ -189,6 +227,7 @@ ModalDialog {
                 ScrollBar.vertical.policy: ScrollBar.AlwaysOff
 
                 TextArea {
+                    objectName: "historyLogText"
                     readOnly: true
                     selectByMouse: true
                     wrapMode: TextEdit.WrapAnywhere
@@ -224,7 +263,7 @@ ModalDialog {
                 width: parent.width - Style.padModal
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.WordWrap
-                visible: backend.recordedSessions.length === 0
+                visible: sessionsListView.count === 0
                 text: qsTr("No recorded interactive sessions yet. Enable Session Recording in Settings -> Safety or per environment.")
                 color: theme.textMuted
                 font.family: Style.fontSans
@@ -233,6 +272,7 @@ ModalDialog {
 
             ListView {
                 id: sessionsListView
+                objectName: "historySessionList"
                 anchors.fill: parent
                 anchors.margins: Style.gapMd
                 clip: true
@@ -241,7 +281,7 @@ ModalDialog {
                 model: backend.recordedSessions
 
                 delegate: Rectangle {
-                    id: historyItem
+                    id: sessionItem
                     required property var modelData
                     readonly property bool selected: app.selectedSessionId === (modelData.id || "")
                     width: sessionsListView.width
@@ -302,12 +342,8 @@ ModalDialog {
                                     onClicked: {
                                         const wasSelected = (app.selectedSessionId === (modelData.id || ""))
                                         backend.deleteRecordedSession(modelData.logPath || "", modelData.timingPath || "")
-                                        if (wasSelected) {
-                                            if (backend.recordedSessions.length > 0)
-                                                app.selectRecordedSession(backend.recordedSessions[0])
-                                            else
-                                                app.selectRecordedSession(null)
-                                        }
+                                        if (wasSelected)
+                                            app.selectRecordedSession(null)
                                     }
                                 }
                             }
@@ -379,10 +415,11 @@ ModalDialog {
 
     DialogFooter {
         ActionButton {
+            objectName: "historyClearButton"
             visible: app.historyTab === 0
             label: qsTr("Clear")
             variant: "danger"
-            disabled: backend.operationHistory.length === 0
+            disabled: historyListView.count === 0
             onClicked: {
                 backend.clearOperationHistory()
                 app.selectedHistoryId = ""
@@ -391,6 +428,7 @@ ModalDialog {
         }
 
         ActionButton {
+            objectName: "historyReplayButton"
             visible: app.historyTab === 1
             label: qsTr("Replay")
             variant: "primary"

@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::ErrorKind;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
@@ -11,13 +12,37 @@ pub fn paste_dir_path(workspace_path: &str) -> String {
         .into_owned()
 }
 
+/// Rejects a paste folder that is a symlink or a non-directory.
+///
+/// `.aibox-paste` lives inside the shared workspace, so a container can replace
+/// it with a link to a host directory. Following that link would write pasted
+/// images (and prune files) outside the workspace.
+fn check_paste_dir(paste_dir: &Path) -> Result<(), String> {
+    let display = paste_dir.display();
+    match fs::symlink_metadata(paste_dir) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(format!(
+            "Refusing to use the paste folder '{display}': it is a symbolic link."
+        )),
+        Ok(meta) if !meta.is_dir() => Err(format!(
+            "Refusing to use the paste folder '{display}': it is not a directory."
+        )),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(format!("Could not inspect the paste folder '{display}'.")),
+    }
+}
+
 pub fn prepare_pasted_image_path(workspace_path: &str) -> Result<String, String> {
     let paste_dir = paste_dir_path(workspace_path);
+    let dir_path = Path::new(&paste_dir);
+    check_paste_dir(dir_path)?;
     fs::create_dir_all(&paste_dir)
         .map_err(|_| format!("Could not create the paste folder '{paste_dir}'."))?;
+    // Re-check after creation so a link planted between the first check and
+    // `create_dir_all` is still refused.
+    check_paste_dir(dir_path)?;
 
     let stamp = Local::now().format("%Y%m%d-%H%M%S").to_string();
-    let dir_path = Path::new(&paste_dir);
     let mut candidate = dir_path.join(format!("paste-{stamp}.png"));
     let mut suffix = 2u32;
     while candidate.exists() {
@@ -29,6 +54,10 @@ pub fn prepare_pasted_image_path(workspace_path: &str) -> Result<String, String>
 
 pub fn prune_stale_pasted_images(workspace_path: &str, max_age_days: i64) {
     let paste_dir = paste_dir_path(workspace_path);
+    // Never follow a symlinked paste folder: pruning must stay inside it.
+    if check_paste_dir(Path::new(&paste_dir)).is_err() {
+        return;
+    }
     let Ok(entries) = fs::read_dir(&paste_dir) else {
         return;
     };
@@ -38,10 +67,15 @@ pub fn prune_stale_pasted_images(workspace_path: &str, max_age_days: i64) {
     };
 
     for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
+        // `DirEntry::file_type`/`metadata` use lstat, so a symlink is never
+        // treated as (or pruned through) its target.
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_file() {
             continue;
         }
+        let path = entry.path();
         let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
             continue;
         };

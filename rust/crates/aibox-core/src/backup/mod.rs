@@ -4,11 +4,10 @@ pub mod archive_scan;
 pub mod export;
 pub mod import;
 pub mod orphans;
+pub mod schedule;
 pub mod scripts;
 pub mod space;
 pub mod stale;
-
-use std::path::Path;
 
 use serde_json::Value;
 
@@ -19,25 +18,28 @@ pub use archive_scan::{
     ArchiveScanEntry, ScanCacheStats,
 };
 pub use export::{
-    decide_scheduled_backup, manifest_path_for, scheduled_backups_to_prune, sha256_bytes,
-    sha256_file, should_create_scheduled_backup, validate_export_request, write_backup_manifest,
-    BackupError, BackupManifest, CompressionCodec, ScheduledBackupPlan, ScheduledBackupPolicy,
+    decide_scheduled_backup, manifest_path_for, prepare_unique_archive_paths,
+    scheduled_backups_to_prune, sha256_bytes, sha256_file, should_create_scheduled_backup,
+    validate_export_request, write_backup_manifest, ArchiveExportPaths, BackupError,
+    BackupManifest, CompressionCodec, ScheduledBackupPlan, ScheduledBackupPolicy,
 };
 pub use import::{
-    delete_backup_files, read_backup_manifest, validate_import_request, verify_backup_archive,
-    ArchiveVerification,
+    delete_backup_files, is_safe_archive_member, read_backup_manifest, unsafe_archive_members,
+    validate_import_request, verify_backup_archive, ArchiveVerification,
 };
+#[cfg(feature = "fuzzing")]
+pub use import::{read_backup_manifest_bytes_for_fuzz, validate_legacy_archive_header_for_fuzz};
 pub use orphans::{
     admin_delete_script_text, delete_orphan_script, detect_orphans, execute_orphan_cleanup,
-    plan_orphan_cleanup, prepare_delete_orphan_as_admin, validate_orphan_path,
-    validate_orphan_request, OrphanCleanupMode, OrphanCleanupPlan, OrphanCleanupReport,
-    OrphanPlanItem,
+    plan_orphan_cleanup, prepare_delete_orphan_as_admin, validate_backup_delete_request,
+    validate_orphan_path, validate_orphan_request, OrphanCleanupMode, OrphanCleanupPlan,
+    OrphanCleanupReport, OrphanPlanItem,
 };
 pub use scripts::{
-    build_export_steps, build_export_steps_with_options, export_and_wipe_environment_script,
-    export_and_wipe_environment_script_with_options, export_environment_script,
-    export_environment_script_with_options, import_environment_script,
-    import_environment_script_with_options,
+    build_archive_guard_snippet, build_export_steps, build_export_steps_with_options,
+    export_and_wipe_environment_script, export_and_wipe_environment_script_with_options,
+    export_environment_script, export_environment_script_with_options, import_environment_script,
+    import_environment_script_with_options, ExportAndWipeSpec,
 };
 pub use space::{
     available_disk_bytes, check_export_space, check_export_space_json, directory_size_bytes,
@@ -47,13 +49,7 @@ pub use stale::{
     build_stale_report, classify_environment_staleness, StalenessClass, StalenessResult,
 };
 
-pub(crate) fn expand_tilde(path: &str, home: &Path) -> String {
-    if let Some(rest) = path.strip_prefix("~/") {
-        format!("{}/{rest}", home.display())
-    } else {
-        path.to_string()
-    }
-}
+pub(crate) use crate::util::paths::expand_tilde_with_home as expand_tilde;
 
 /// Returns the backups directory path under `os_storage_path`.
 pub fn backups_dir_path(os_storage_path: &str) -> String {
@@ -101,6 +97,8 @@ pub fn build_stale_report_json(
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
     use serde_json::json;
     use std::fs;
@@ -250,7 +248,7 @@ mod tests {
         assert!(log_text.contains(&format!("import {} myenv-copy", backup_file.display())));
         assert!(log_text.contains("config unset myenv-copy user.aibox.template"));
         assert!(log_text.contains(&format!(
-            "config set myenv-copy user.aibox.workspace {}",
+            "config set myenv-copy user.aibox.workspace={}",
             ws_dst.display()
         )));
     }
@@ -702,6 +700,110 @@ mod tests {
     }
 
     #[test]
+    fn manifest_mismatch_corruption_and_missing_workspace_are_structured() {
+        let dir = TempDir::new("manifest-errors");
+        let backup_file = dir.path().join("env.tar.gz");
+        let ws_archive = dir.path().join("env-workspace.tar.gz");
+        fs::write(&backup_file, b"\x1f\x8binstance-bytes").unwrap();
+        fs::write(&ws_archive, b"\x1f\x8bworkspace-bytes").unwrap();
+        let backup_str = backup_file.to_string_lossy().into_owned();
+        let ws_str = ws_archive.to_string_lossy().into_owned();
+        let manifest_file = manifest_path_for(&backup_str);
+
+        let write_manifest = || {
+            write_backup_manifest(
+                "env",
+                &backup_str,
+                Some(&ws_str),
+                CompressionCodec::Gzip,
+                1_794_500_000,
+            )
+            .unwrap();
+        };
+        let original_ws = fs::read(&ws_archive).unwrap();
+
+        // 1. Workspace archive grew -> SizeMismatch for that file.
+        write_manifest();
+        fs::write(&ws_archive, b"\x1f\x8bworkspace-bytes-extra").unwrap();
+        let err = verify_backup_archive(&backup_str, &ws_str).unwrap_err();
+        match err {
+            BackupError::SizeMismatch { file, .. } => assert_eq!(file, ws_str),
+            other => panic!("expected SizeMismatch, got {other:?}"),
+        }
+
+        // 2. Same size but different bytes -> ChecksumMismatch for that file.
+        let mut tampered = original_ws.clone();
+        let last = tampered.len() - 1;
+        tampered[last] ^= 0xff;
+        fs::write(&ws_archive, &tampered).unwrap();
+        let err = verify_backup_archive(&backup_str, &ws_str).unwrap_err();
+        match err {
+            BackupError::ChecksumMismatch { file, .. } => assert_eq!(file, ws_str),
+            other => panic!("expected ChecksumMismatch, got {other:?}"),
+        }
+
+        // 3. Manifest missing a required field -> ManifestCorrupt, not panic.
+        fs::write(&ws_archive, &original_ws).unwrap();
+        write_manifest();
+        let raw = fs::read_to_string(&manifest_file).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        value
+            .as_object_mut()
+            .expect("manifest object")
+            .remove("archiveSha256");
+        fs::write(&manifest_file, serde_json::to_string(&value).unwrap()).unwrap();
+        let err = verify_backup_archive(&backup_str, &ws_str).unwrap_err();
+        assert!(matches!(err, BackupError::ManifestCorrupt { .. }));
+
+        // 4. Corrupt JSON -> ManifestCorrupt, not panic.
+        fs::write(&manifest_file, b"{not-json").unwrap();
+        let err = verify_backup_archive(&backup_str, &ws_str).unwrap_err();
+        assert!(matches!(err, BackupError::ManifestCorrupt { .. }));
+
+        // 5. Manifest lists a workspace archive that no longer exists -> NotFound.
+        write_manifest();
+        fs::remove_file(&ws_archive).unwrap();
+        let err = verify_backup_archive(&backup_str, &ws_str).unwrap_err();
+        match err {
+            BackupError::NotFound(path) => assert_eq!(path, ws_str),
+            other => panic!("expected NotFound, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn archive_scan_recovers_from_corrupt_cache_and_drops_stale_entries() {
+        let dir = TempDir::new("scan-corrupt-cache");
+        let one = dir.path().join("one-20261118-100000.tar.gz");
+        let two = dir.path().join("two-20261118-110000.tar.gz");
+        fs::write(&one, b"one").unwrap();
+        fs::write(&two, b"two-two").unwrap();
+        let index_file = dir.path().join(".archive-index.json");
+        fs::write(&index_file, b"{corrupt").unwrap();
+
+        let (first, stats1) = scan_backup_archives_with_stats(&dir.path().to_string_lossy());
+        assert_eq!(first.len(), 2);
+        assert_eq!(stats1.cache_misses, 2);
+        assert_eq!(stats1.cache_hits, 0);
+        let rewritten = fs::read_to_string(&index_file).unwrap();
+        assert!(serde_json::from_str::<serde_json::Value>(&rewritten).is_ok());
+
+        let (second, stats2) = scan_backup_archives_with_stats(&dir.path().to_string_lossy());
+        assert_eq!(second.len(), 2);
+        assert_eq!(stats2.cache_hits, 2);
+        assert_eq!(stats2.cache_misses, 0);
+
+        // A deleted archive must disappear from results and from the cache.
+        fs::remove_file(&two).unwrap();
+        let (third, stats3) = scan_backup_archives_with_stats(&dir.path().to_string_lossy());
+        assert_eq!(third.len(), 1);
+        assert_eq!(third[0].file_name, "one-20261118-100000.tar.gz");
+        assert_eq!(stats3.cache_hits, 1);
+        assert_eq!(stats3.cache_misses, 0);
+        let cache = fs::read_to_string(&index_file).unwrap();
+        assert!(!cache.contains("two-20261118-110000.tar.gz"));
+    }
+
+    #[test]
     fn safe_orphan_cleanup_dry_run_and_active_env_protection() {
         let dir = TempDir::new("safe-orphan-cleanup");
         let ws_base = dir.path().join("ws");
@@ -901,5 +1003,93 @@ mod tests {
         let prune = scheduled_backups_to_prune(&entries, "dev", 2);
         assert_eq!(prune.len(), 1);
         assert_eq!(prune[0].0, "/b/dev-1.tar.gz");
+    }
+
+    #[test]
+    fn backups_dir_path_appends_the_backups_segment() {
+        assert_eq!(backups_dir_path("/srv/aibox"), "/srv/aibox/backups");
+        // A path with a space must stay untouched; only the suffix is added.
+        assert_eq!(backups_dir_path("/srv/ai box"), "/srv/ai box/backups");
+    }
+
+    #[test]
+    fn json_wrappers_serialize_orphan_and_stale_reports() {
+        let dir = TempDir::new("json-wrappers");
+        let ws_base = dir.path().join("ws");
+        let backups_dir = dir.path().join("backups");
+        fs::create_dir_all(ws_base.join("orphan-env")).unwrap();
+        fs::create_dir_all(&backups_dir).unwrap();
+        let ws_text = ws_base.to_string_lossy().to_string();
+        let backups_text = backups_dir.to_string_lossy().to_string();
+
+        // Malformed and non-array environment JSON degrade to an empty report.
+        let empty_ws = dir.path().join("empty-ws");
+        fs::create_dir_all(&empty_ws).unwrap();
+        let empty_ws_text = empty_ws.to_string_lossy().to_string();
+        assert_eq!(
+            detect_orphans_json("not json", &empty_ws_text, &backups_text),
+            "[]"
+        );
+        assert_eq!(
+            detect_orphans_json("{\"name\":\"box\"}", &empty_ws_text, &backups_text),
+            "[]"
+        );
+
+        let orphans: Value =
+            serde_json::from_str(&detect_orphans_json("[]", &ws_text, &backups_text))
+                .expect("orphans json parses");
+        assert_eq!(orphans[0]["kind"], "workspace");
+        assert_eq!(orphans[0]["name"], "orphan-env");
+
+        let stale: Value = serde_json::from_str(&build_stale_report_json(
+            "[]",
+            &ws_text,
+            &backups_text,
+            30,
+            1_700_000_000,
+        ))
+        .expect("stale report json parses");
+        assert_eq!(stale["staleDays"], 30);
+        assert_eq!(stale["orphanCount"], 1);
+        assert_eq!(stale["orphans"][0]["name"], "orphan-env");
+    }
+
+    #[test]
+    fn json_wrappers_forward_nonempty_environment_arrays() {
+        let dir = TempDir::new("json-arrays");
+        let ws_base = dir.path().join("ws");
+        let backups_dir = dir.path().join("backups");
+        fs::create_dir_all(ws_base.join("stale-env")).unwrap();
+        fs::create_dir_all(&backups_dir).unwrap();
+        let ws_text = ws_base.to_string_lossy().to_string();
+        let backups_text = backups_dir.to_string_lossy().to_string();
+        let now_sec = 1_794_500_000_i64;
+        let environments = json!([{
+            "name": "stale-env",
+            "workspacePath": ws_base.join("stale-env").to_string_lossy(),
+            "lastUsedEpoch": now_sec - 45 * 86_400,
+            "running": false,
+            "isTemplate": false,
+            "type": "CONTAINER",
+        }])
+        .to_string();
+
+        // A known workspace must not appear as an orphan in the JSON report.
+        let orphans: Value =
+            serde_json::from_str(&detect_orphans_json(&environments, &ws_text, &backups_text))
+                .expect("orphans json parses");
+        assert_eq!(orphans.as_array().expect("orphans array").len(), 0);
+
+        // The same array must reach the stale report, not an empty one.
+        let stale: Value = serde_json::from_str(&build_stale_report_json(
+            &environments,
+            &ws_text,
+            &backups_text,
+            30,
+            now_sec,
+        ))
+        .expect("stale report json parses");
+        assert_eq!(stale["staleCount"], 1);
+        assert_eq!(stale["entries"][0]["name"], "stale-env");
     }
 }

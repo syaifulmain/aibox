@@ -6,6 +6,7 @@ import "../components"
 ModalDialog {
     id: mountsOverlay
     property QtObject app: null
+    readonly property var env: backend.selectedEnvironment
     open: app.mountsVisible
     zOrder: 88
     clipCard: true
@@ -15,7 +16,7 @@ ModalDialog {
 
     function submitMount() {
         const err = backend.addExtraMount(
-            backend.selectedEnvironment.name || "",
+            mountsOverlay.env.name || "",
             extraMountPathInput.text,
             extraMountNameInput.text,
             app.mountReadOnlyDraft,
@@ -32,12 +33,13 @@ ModalDialog {
     }
 
     ModalHeader {
-        title: qsTr("Extra Host Mounts · %1").arg(backend.selectedEnvironment.name || "")
+        title: qsTr("Extra Host Mounts · %1").arg(mountsOverlay.env.name || "")
         subtitle: qsTr("Mounts additional folders under /home/workspace/<name> (Read-Only by default; system/sensitive paths blocked)")
         onClosed: app.mountsVisible = false
     }
 
     Rectangle {
+        objectName: "mountsErrorBanner"
         visible: app.extraMountError.length > 0
         Layout.fillWidth: true
         implicitHeight: mountErrTxt.implicitHeight + Style.padCard * 2
@@ -66,8 +68,9 @@ ModalDialog {
         border.color: theme.borderSubtle
 
         Text {
+            objectName: "mountsEmptyText"
             anchors.centerIn: parent
-            visible: !backend.selectedEnvironment.extraMounts || backend.selectedEnvironment.extraMounts.length === 0
+            visible: mountsListView.count === 0
             text: qsTr("No extra host mounts attached.")
             color: theme.textMuted
             font.family: Style.fontSans
@@ -76,11 +79,12 @@ ModalDialog {
 
         ListView {
             id: mountsListView
+            objectName: "mountsList"
             anchors.fill: parent
             anchors.margins: Style.gapMd
             clip: true
             spacing: Style.gapSm
-            model: backend.selectedEnvironment.extraMounts || []
+            model: mountsOverlay.env.extraMounts || []
             delegate: Rectangle {
                 required property var modelData
                 width: mountsListView.width
@@ -119,7 +123,7 @@ ModalDialog {
                         variant: "danger"
                         disabled: backend.busy
                         onClicked: backend.removeExtraMount(
-                            backend.selectedEnvironment.name || "", modelData.deviceName || "")
+                            mountsOverlay.env.name || "", modelData.deviceName || "")
                     }
                 }
             }
@@ -132,6 +136,7 @@ ModalDialog {
 
         FlatInput {
             id: extraMountPathInput
+            objectName: "mountsHostField"
             Layout.fillWidth: true
             placeholder: qsTr("Host folder (e.g. ~/datasets or ~/repos/ref)")
         }
@@ -143,6 +148,7 @@ ModalDialog {
 
         FlatInput {
             id: extraMountNameInput
+            objectName: "mountsNameField"
             Layout.preferredWidth: 145
             placeholder: qsTr("Mount name (e.g. data)")
         }
@@ -181,6 +187,7 @@ ModalDialog {
         ]
 
         ActionButton {
+            objectName: "mountsAddButton"
             label: qsTr("Add Mount")
             variant: "primary"
             disabled: backend.busy

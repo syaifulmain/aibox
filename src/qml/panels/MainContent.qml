@@ -11,6 +11,10 @@ Item {
     Layout.fillHeight: true
     readonly property string snapshotNameText: environmentInspector.snapshotNameText
 
+    function clearSnapshotName() {
+        environmentInspector.clearSnapshotName()
+    }
+
     // --------------------------------------------------------------
     // TAB 0: ENVIRONMENTS (MASTER-DETAIL VIEW)
     // --------------------------------------------------------------
@@ -22,9 +26,10 @@ Item {
 
         // Empty state
         Rectangle {
+            objectName: "emptyStatePanel"
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: backend.environments.length === 0
+            visible: backend.count === 0
             color: theme.surfaceCard
             radius: theme.radius
             border.width: Style.hairline
@@ -70,6 +75,7 @@ Item {
                     spacing: Style.gap
 
                     ActionButton {
+                        objectName: "emptyStateCreateButton"
                         label: qsTr("+ Create First Environment")
                         variant: "primary"
                         disabled: backend.busy
@@ -88,7 +94,7 @@ Item {
             app: mainContentRoot.app
             Layout.preferredWidth: 352
             Layout.fillHeight: true
-            visible: backend.environments.length > 0
+            visible: backend.count > 0
         }
 
         EnvironmentInspector {
@@ -96,15 +102,19 @@ Item {
             app: mainContentRoot.app
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: backend.environments.length > 0
+            visible: backend.count > 0
         }
     }
 
     // --------------------------------------------------------------
     // TAB 1: OS IMAGES & ONE-TAP DOWNLOADS
     // --------------------------------------------------------------
-    OsCatalogPanel {
-        app: mainContentRoot.app
-        visible: mainContentRoot.app.activeTab === 1
+    Loader {
+        anchors.fill: parent
+        active: mainContentRoot.app !== null && mainContentRoot.app.activeTab === 1
+        visible: active
+        sourceComponent: OsCatalogPanel {
+            app: mainContentRoot.app
+        }
     }
 }

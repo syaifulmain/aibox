@@ -74,12 +74,28 @@ cluster: null
 EOF
 fi
 
+# The preseed above is skipped when the storage pool already exists, so a host
+# may have the pool without the bridge or the default profile devices. Ensure
+# both idempotently; AIBox environments need them for networking and quotas.
+if ! sudo incus network show incusbr0 >/dev/null 2>&1; then
+    sudo incus network create incusbr0 ipv4.address=auto ipv4.nat=true ipv6.address=none
+fi
+if ! sudo incus profile device get default root path >/dev/null 2>&1; then
+    sudo incus profile device add default root disk path=/ pool=default
+fi
+if ! sudo incus profile device get default eth0 network >/dev/null 2>&1; then
+    sudo incus profile device add default eth0 nic network=incusbr0 name=eth0
+fi
+
 sudo btrfs quota enable /var/lib/incus/storage-pools/default 2>/dev/null || true
 
 if ! sudo incus profile show ai-gui >/dev/null 2>&1; then
     sudo incus profile create ai-gui
 fi
 sudo incus profile set ai-gui security.nesting=true
+# Stop every environment on host shutdown and never restore the last running
+# state at boot; only environments with boot.autostart=true start on their own.
+sudo incus profile set ai-gui boot.autostart=false boot.host_shutdown_action=stop boot.host_shutdown_timeout=60
 sudo incus profile device remove ai-gui gpu >/dev/null 2>&1 || true
 sudo incus profile device add ai-gui gpu gpu mode=0666
 sudo incus profile device remove ai-gui kvm >/dev/null 2>&1 || true

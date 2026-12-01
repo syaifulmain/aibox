@@ -1,7 +1,8 @@
 //! Backup archive directory scanning with an on-disk metadata index cache.
 
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
@@ -15,7 +16,10 @@ use crate::util::json::to_json_compact;
 use crate::util::paths::{atomic_write, clean_path};
 
 const ARCHIVE_INDEX_FILE: &str = ".archive-index.json";
-const ARCHIVE_INDEX_VERSION: u32 = 1;
+// Bumped when the cached fingerprint changed: v2 adds the leading-bytes hash
+// that tells apart archives whose mtime and size happen to match.
+const ARCHIVE_INDEX_VERSION: u32 = 2;
+const QUICK_HASH_LIMIT_BYTES: usize = 64 * 1024;
 
 #[derive(Clone)]
 struct ArchiveFile {
@@ -30,6 +34,11 @@ struct ArchiveFile {
 struct CachedArchiveMeta {
     mtime_secs: i64,
     size_bytes: i64,
+    // SHA-256 of the first 64 KiB. mtime and size alone cannot distinguish a
+    // rewritten archive of the same length, which is what a truncated export
+    // followed by a re-run leaves behind.
+    #[serde(default)]
+    content_hash: String,
     env_name: String,
     created_at: String,
 }
@@ -116,6 +125,24 @@ fn save_archive_index(dir: &Path, index: &ArchiveIndex) {
     }
 }
 
+/// Returns the SHA-256 of the first 64 KiB of `path`, or an empty string when
+/// the file cannot be read (which always forces a cache miss).
+fn quick_content_hash(path: &Path) -> String {
+    let Ok(mut file) = File::open(path) else {
+        return String::new();
+    };
+    let mut buf = vec![0u8; QUICK_HASH_LIMIT_BYTES];
+    let mut filled = 0;
+    while filled < buf.len() {
+        match file.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(read) => filled += read,
+            Err(_) => return String::new(),
+        }
+    }
+    crate::backup::export::sha256_bytes(&buf[..filled])
+}
+
 /// Scans `backups_dir` for `*.tar.gz` / `*.tar.zst` archives using `.archive-index.json` cache,
 /// returning structured entries and cache statistics.
 pub fn scan_backup_archives_with_stats(
@@ -131,14 +158,14 @@ pub fn scan_backup_archives_with_stats(
 
     let mut entries: Vec<ArchiveFile> = Vec::new();
     for entry in read_dir.flatten() {
+        let file_name = entry.file_name().to_string_lossy().into_owned();
+        if !is_archive_file(&file_name) {
+            continue;
+        }
         let Ok(meta) = fs::metadata(entry.path()) else {
             continue;
         };
         if !meta.is_file() {
-            continue;
-        }
-        let file_name = entry.file_name().to_string_lossy().into_owned();
-        if !is_archive_file(&file_name) {
             continue;
         }
         let mtime_secs = meta
@@ -176,7 +203,9 @@ pub fn scan_backup_archives_with_stats(
         entries: BTreeMap::new(),
     };
     let mut stats = ScanCacheStats::default();
-    let ts_suffix_re = Regex::new(r"-\d{8}-\d{6}$").expect("valid regex");
+    static TS_SUFFIX_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let ts_suffix_re =
+        TS_SUFFIX_RE.get_or_init(|| Regex::new(r"-\d{8}-\d{6}$").expect("valid regex"));
     let mut result = Vec::new();
 
     for fi in &entries {
@@ -185,10 +214,13 @@ pub fn scan_backup_archives_with_stats(
         }
         let base_name = strip_archive_suffix(&fi.file_name).unwrap_or(&fi.file_name);
 
-        let cached_meta = old_index
-            .entries
-            .get(&fi.file_name)
-            .filter(|c| c.mtime_secs == fi.mtime_secs && c.size_bytes == fi.size_bytes);
+        let content_hash = quick_content_hash(Path::new(&fi.abs_path));
+        let cached_meta = old_index.entries.get(&fi.file_name).filter(|c| {
+            c.mtime_secs == fi.mtime_secs
+                && c.size_bytes == fi.size_bytes
+                && !c.content_hash.is_empty()
+                && c.content_hash == content_hash
+        });
 
         let (env_name, created_at) = if let Some(cached) = cached_meta {
             stats.cache_hits += 1;
@@ -206,6 +238,7 @@ pub fn scan_backup_archives_with_stats(
             CachedArchiveMeta {
                 mtime_secs: fi.mtime_secs,
                 size_bytes: fi.size_bytes,
+                content_hash,
                 env_name: env_name.clone(),
                 created_at: created_at.clone(),
             },

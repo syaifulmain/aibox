@@ -4,6 +4,24 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
+# Spawns real helper processes that re-exec this binary, so it needs its own
+# `main()` instead of the libtest harness.
+[[test]]
+name = "task_lock_concurrency"
+path = "tests/task_lock_concurrency.rs"
+harness = false
+
+[features]
+# Exposes byte-slice entry points for the nightly-only `rust/fuzz` crate.
+# Never enabled by `./bin/test` or the packaged binary.
+fuzzing = []
+
+[lints.rust]
+# cargo-llvm-cov sets `--cfg coverage`; the performance guards use it to skip
+# their CPU-time budgets under instrumentation. Declare it so `-D warnings`
+# does not reject the attribute.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage)"] }
+
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 libc = "0.2"

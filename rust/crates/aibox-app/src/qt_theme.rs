@@ -1,9 +1,11 @@
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
+
+use aibox_core::process::{CommandRunner, SystemRunner};
+use aibox_core::util::paths::find_executable;
 
 use cxx_qt::{CxxQtType, Initialize, Threading};
 use cxx_qt_lib::QString;
@@ -283,12 +285,14 @@ impl qobject::Theme {
 
         let stop_flag = Arc::new(AtomicBool::new(false));
         let qt_thread_fs = self.qt_thread();
-        let watch_handle =
-            SharedWatcher::global().subscribe(theme_watch_dirs(Path::new(&directory)), move || {
+        let watch_handle = SharedWatcher::global().subscribe(
+            theme_watch_dirs_for(Path::new(&directory), !hyprctl.is_empty()),
+            move || {
                 let _ = qt_thread_fs.queue(|theme| {
                     theme.reload();
                 });
-            });
+            },
+        );
 
         let rounding_wake_tx = if !hyprctl.is_empty() {
             let (wake_tx, wake_rx) = mpsc::channel::<()>();
@@ -305,7 +309,7 @@ impl qobject::Theme {
                             theme.apply_rounding(radius);
                         });
                     }
-                    match wake_rx.recv_timeout(Duration::from_millis(1000)) {
+                    match wake_rx.recv_timeout(Duration::from_secs(30)) {
                         Ok(()) => {
                             // Drain any extra wakeups before polling once.
                             while wake_rx.try_recv().is_ok() {}
@@ -372,10 +376,11 @@ impl qobject::Theme {
     }
 
     fn reload(mut self: Pin<&mut Self>) {
-        let (directory, rounding_wake_tx, palette_options, loaded, last_hash) = {
+        let (directory, hyprctl_active, rounding_wake_tx, palette_options, loaded, last_hash) = {
             let rust = self.rust();
             (
                 rust.directory.clone(),
+                !rust.hyprctl.is_empty(),
                 rust.rounding_wake_tx.clone(),
                 rust.palette_options,
                 rust.loaded,
@@ -389,7 +394,7 @@ impl qobject::Theme {
 
         let dir_path = Path::new(&directory);
         if let Some(handle) = self.rust().watch_handle.as_ref() {
-            handle.update_dirs(theme_watch_dirs(dir_path));
+            handle.update_dirs(theme_watch_dirs_for(dir_path, hyprctl_active));
         }
 
         let content_hash = theme_content_hash(dir_path, palette_options);
@@ -447,18 +452,7 @@ fn default_theme_dir(override_dir: &str) -> String {
     format!("{home}/.local/state/omarchy/current")
 }
 
-fn find_executable(name: &str) -> Option<String> {
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
-        let candidate = dir.join(name);
-        if candidate.is_file() {
-            return Some(candidate.to_string_lossy().into_owned());
-        }
-    }
-    None
-}
-
-fn theme_watch_dirs(directory: &Path) -> Vec<PathBuf> {
+fn theme_watch_dirs_for(directory: &Path, watch_hypr: bool) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(ancestor) = nearest_existing_dir(directory) {
         if let Some(parent) = ancestor.parent() {
@@ -474,6 +468,14 @@ fn theme_watch_dirs(directory: &Path) -> Vec<PathBuf> {
     let theme_subdir = directory.join("theme");
     if theme_subdir.is_dir() {
         dirs.push(theme_subdir);
+    }
+    if watch_hypr {
+        if let Ok(home) = std::env::var("HOME") {
+            let hypr_dir = Path::new(&home).join(".config/hypr");
+            if hypr_dir.is_dir() {
+                dirs.push(hypr_dir);
+            }
+        }
     }
     dirs
 }
@@ -492,31 +494,14 @@ fn theme_content_hash(directory: &Path, opts: aibox_core::theme::PaletteOptions)
 }
 
 fn query_hyprctl_rounding(hyprctl: &str) -> Option<i32> {
-    let child = Command::new(hyprctl)
-        .args(["-j", "getoption", "decoration:rounding"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-
-    let pid = child.id();
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(child.wait_with_output());
-    });
-
-    match rx.recv_timeout(Duration::from_millis(500)) {
-        Ok(Ok(output)) if output.status.success() => {
-            aibox_core::theme::parse_rounding(&output.stdout)
-        }
-        Ok(_) => None,
-        Err(_) => {
-            #[cfg(unix)]
-            unsafe {
-                libc::kill(pid as libc::pid_t, libc::SIGKILL);
-            }
-            None
-        }
+    let out = SystemRunner.run_with_timeout(
+        hyprctl,
+        &["-j", "getoption", "decoration:rounding"],
+        Some(Duration::from_millis(500)),
+    );
+    if out.exit_code == 0 {
+        aibox_core::theme::parse_rounding(out.std_out.as_bytes())
+    } else {
+        None
     }
 }

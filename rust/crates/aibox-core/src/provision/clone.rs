@@ -1,9 +1,12 @@
 use crate::network::acl::acl_apply_shell_snippet;
 use crate::network::allowlist::{parse_allowlist_entries, resolve_allowlist_cidrs, HostResolver};
-use crate::provision::templates::{render_template, rollback_trap_snippet, CLONE_SCRIPT_TEMPLATE};
+use crate::provision::templates::{
+    build_rollback_trap_snippet, render_template, CLONE_SCRIPT_TEMPLATE,
+};
 use crate::provision::{
-    is_host_swap_value, is_valid_size_spec, swap_config_value, validate_limits,
-    validate_new_env_name, validate_swap_limit, ProvisionError,
+    is_host_swap_value, is_valid_size_spec, is_vm_environment_type, swap_config_value,
+    validate_limits, validate_new_environment_name, validate_swap_limit, ProvisionError,
+    ResourceQuotasSpec, MAX_CPU_CORES,
 };
 use crate::snapshot::workspace::workspace_create_snippet;
 use crate::util::paths::{resolve_workspace_path, CONTAINER_WORKSPACE_PATH};
@@ -16,140 +19,148 @@ pub struct CloneEnvironmentPlan {
     pub script: String,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn clone_environment_script(
-    source_name: &str,
-    new_name: &str,
-    workspace: &str,
-    disk_gib: &str,
-    ram_gib: &str,
-    cpu_cores: i32,
-    start_after: bool,
-    net_mode: &str,
-    net_allowlist: &str,
-    resolved_cidrs: &[String],
-    process_limit: &str,
-    io_limit: &str,
-    swap_limit: &str,
-    is_vm: bool,
-) -> String {
-    clone_environment_script_with_source(
-        source_name,
-        new_name,
-        workspace,
-        "",
-        disk_gib,
-        ram_gib,
-        cpu_cores,
-        start_after,
-        net_mode,
-        net_allowlist,
-        resolved_cidrs,
-        process_limit,
-        io_limit,
-        swap_limit,
-        is_vm,
-    )
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CloneScriptSpec<'a> {
+    pub source_name: &'a str,
+    pub new_name: &'a str,
+    pub host_workspace_path: &'a str,
+    pub source_workspace_path: &'a str,
+    pub quotas: ResourceQuotasSpec<'a>,
+    pub should_start_after: bool,
+    pub network_mode: &'a str,
+    pub network_allowlist: &'a str,
+    pub resolved_cidrs: &'a [String],
+    pub is_vm: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn clone_environment_script_with_source(
-    source_name: &str,
-    new_name: &str,
-    workspace: &str,
-    source_workspace: &str,
-    disk_gib: &str,
-    ram_gib: &str,
-    cpu_cores: i32,
-    start_after: bool,
-    net_mode: &str,
-    net_allowlist: &str,
-    resolved_cidrs: &[String],
-    process_limit: &str,
-    io_limit: &str,
-    swap_limit: &str,
+#[derive(Debug, Clone, Copy)]
+pub struct CloneEnvironmentRequest<'a> {
+    pub is_busy: bool,
+    pub source_name: &'a str,
+    pub does_source_exist: bool,
+    pub source_network_mode: &'a str,
+    pub source_network_allowlist: &'a str,
+    pub source_environment_type: &'a str,
+    pub source_workspace_path: &'a str,
+    pub raw_new_name: &'a str,
+    pub existing_names: &'a [String],
+    pub quotas: ResourceQuotasSpec<'a>,
+    pub should_start_after: bool,
+    pub workspace_parent: &'a str,
+    pub workspace_base: &'a str,
+}
+
+fn build_clone_quota_lines(
+    quoted_new_name: &str,
+    quotas: &ResourceQuotasSpec<'_>,
     is_vm: bool,
 ) -> String {
-    let q_new = shell_quote(new_name);
     let mut quota_lines = String::new();
-    if cpu_cores > 0 {
+    if quotas.cpu_cores > 0 {
         quota_lines.push_str(&format!(
-            "incus config set {q_new} limits.cpu {}\n",
-            shell_quote(&cpu_cores.to_string())
+            "incus config set {quoted_new_name} limits.cpu={}\n",
+            shell_quote(&quotas.cpu_cores.to_string())
         ));
     }
-    let trimmed_ram = ram_gib.trim();
+    let trimmed_ram = quotas.ram_limit_spec.trim();
     if !trimmed_ram.is_empty() {
         quota_lines.push_str(&format!(
-            "incus config set {q_new} limits.memory {}\n",
+            "incus config set {quoted_new_name} limits.memory={}\n",
             shell_quote(trimmed_ram)
         ));
     }
-    let clean_proc = process_limit.trim();
-    if !is_vm && !clean_proc.is_empty() && !clean_proc.eq_ignore_ascii_case("unlimited") {
+    let clean_process_limit = quotas.process_limit.trim();
+    if !is_vm
+        && !clean_process_limit.is_empty()
+        && !clean_process_limit.eq_ignore_ascii_case("unlimited")
+    {
         quota_lines.push_str(&format!(
-            "incus config set {q_new} limits.processes {}\n",
-            shell_quote(clean_proc)
+            "incus config set {quoted_new_name} limits.processes={}\n",
+            shell_quote(clean_process_limit)
         ));
     }
-    let clean_swap = swap_limit.trim();
-    if !is_vm && !clean_swap.is_empty() {
-        if is_host_swap_value(clean_swap) {
-            quota_lines.push_str(&format!("incus config unset {q_new} limits.memory.swap\n"));
-        } else if let Some(swap_value) = swap_config_value(clean_swap) {
+    let clean_swap_limit = quotas.swap_limit.trim();
+    if !is_vm && !clean_swap_limit.is_empty() {
+        if is_host_swap_value(clean_swap_limit) {
             quota_lines.push_str(&format!(
-                "incus config set {q_new} limits.memory.swap {}\n",
+                "incus config unset {quoted_new_name} limits.memory.swap\n"
+            ));
+        } else if let Some(swap_value) = swap_config_value(clean_swap_limit) {
+            quota_lines.push_str(&format!(
+                "incus config set {quoted_new_name} limits.memory.swap={}\n",
                 shell_quote(&swap_value)
             ));
         }
     }
-    let trimmed_disk = disk_gib.trim();
+    let trimmed_disk = quotas.disk_quota_spec.trim();
     if !trimmed_disk.is_empty() {
-        let q_disk = shell_quote(trimmed_disk);
+        let quoted_disk = shell_quote(trimmed_disk);
         quota_lines.push_str(&format!(
-            "incus config device set {q_new} root size={q_disk} >/dev/null 2>&1 || incus config device override {q_new} root size={q_disk}\n"
+            "incus config device set {quoted_new_name} root size={quoted_disk} >/dev/null 2>&1 || incus config device override {quoted_new_name} root size={quoted_disk}\n"
         ));
     }
-    let clean_io = io_limit.trim();
-    if !clean_io.is_empty() && !clean_io.eq_ignore_ascii_case("unlimited") {
-        let q_io = shell_quote(clean_io);
+    let clean_io_limit = quotas.io_limit.trim();
+    if !clean_io_limit.is_empty() && !clean_io_limit.eq_ignore_ascii_case("unlimited") {
+        let quoted_io = shell_quote(clean_io_limit);
         quota_lines.push_str(&format!(
-            "incus config device set {q_new} root limits.read={q_io} limits.write={q_io} >/dev/null 2>&1 || incus config device override {q_new} root limits.read={q_io} limits.write={q_io}\n"
+            "incus config device set {quoted_new_name} root limits.read={quoted_io} limits.write={quoted_io} >/dev/null 2>&1 || incus config device override {quoted_new_name} root limits.read={quoted_io} limits.write={quoted_io}\n"
         ));
     }
+    quota_lines
+}
 
-    let mut net_snippet = if net_mode == "allowlist" {
-        acl_apply_shell_snippet(new_name, net_allowlist, resolved_cidrs, false)
-    } else if net_mode == "offline" {
+fn build_clone_network_snippet(
+    quoted_new_name: &str,
+    new_name: &str,
+    network_mode: &str,
+    network_allowlist: &str,
+    resolved_cidrs: &[String],
+) -> String {
+    let mut net_snippet = if network_mode == "allowlist" {
+        acl_apply_shell_snippet(new_name, network_allowlist, resolved_cidrs, false)
+    } else if network_mode == "offline" {
         format!(
-            "incus config device remove {q_new} eth0 >/dev/null 2>&1 || true\nincus config device add {q_new} eth0 none >/dev/null 2>&1 || true"
+            "incus config device remove {quoted_new_name} eth0 >/dev/null 2>&1 || true\nincus config device add {quoted_new_name} eth0 none >/dev/null 2>&1 || true"
         )
     } else {
-        format!("incus config device remove {q_new} eth0 >/dev/null 2>&1 || true")
+        format!("incus config device remove {quoted_new_name} eth0 >/dev/null 2>&1 || true")
     };
     net_snippet.push_str(&format!(
-        "\nincus config unset {q_new} user.aibox.egresslog >/dev/null 2>&1 || true"
+        "\nincus config unset {quoted_new_name} user.aibox.egresslog >/dev/null 2>&1 || true"
     ));
+    net_snippet
+}
 
-    let start_snippet = if start_after {
+pub fn build_clone_environment_script(spec: &CloneScriptSpec<'_>) -> String {
+    let quoted_new_name = shell_quote(spec.new_name);
+    let quota_lines = build_clone_quota_lines(&quoted_new_name, &spec.quotas, spec.is_vm);
+    let net_snippet = build_clone_network_snippet(
+        &quoted_new_name,
+        spec.new_name,
+        spec.network_mode,
+        spec.network_allowlist,
+        spec.resolved_cidrs,
+    );
+
+    let start_snippet = if spec.should_start_after {
         "\necho \"@@STAGE:85:Starting cloned environment...\"\nincus start \"$DST\"\nfor _ in 1 2 3 4 5; do\n    if incus list \"$DST\" -f csv -c 4 | grep -q \"[0-9]\"; then\n        break\n    fi\n    sleep 1\ndone\n"
     } else {
         ""
     };
 
-    let rollback_trap = rollback_trap_snippet("DST");
-    let ws_create = workspace_create_snippet(workspace);
+    let rollback_trap = build_rollback_trap_snippet("DST");
+    let workspace_snippet = workspace_create_snippet(spec.host_workspace_path);
 
     render_template(
         CLONE_SCRIPT_TEMPLATE,
         &[
-            ("SRC", &shell_quote(source_name)),
-            ("DST", &shell_quote(new_name)),
-            ("WORKSPACE", &shell_quote(workspace)),
-            ("SRC_WORKSPACE", &shell_quote(source_workspace)),
+            ("SRC", &shell_quote(spec.source_name)),
+            ("DST", &quoted_new_name),
+            ("WORKSPACE", &shell_quote(spec.host_workspace_path)),
+            ("SRC_WORKSPACE", &shell_quote(spec.source_workspace_path)),
             ("WS_PATH", &shell_quote(CONTAINER_WORKSPACE_PATH)),
             ("ROLLBACK_TRAP", &rollback_trap),
-            ("WORKSPACE_CREATE", &ws_create),
+            ("WORKSPACE_CREATE", &workspace_snippet),
             ("QUOTA_LINES", quota_lines.trim()),
             ("NET_SNIPPET", &net_snippet),
             ("START_SNIPPET", start_snippet),
@@ -157,79 +168,71 @@ pub fn clone_environment_script_with_source(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn prepare_clone_environment<R: HostResolver>(
-    busy: bool,
-    source_name: &str,
-    source_exists: bool,
-    source_net_mode: &str,
-    source_net_allowlist: &str,
-    source_type: &str,
-    source_workspace: &str,
-    raw_new_name: &str,
-    existing_names: &[String],
-    disk_gib: &str,
-    ram_gib: &str,
-    cpu_cores: i32,
-    start_after: bool,
-    process_limit: &str,
-    io_limit: &str,
-    swap_limit: &str,
-    workspace_parent: &str,
-    workspace_base: &str,
+    request: &CloneEnvironmentRequest<'_>,
     resolver: &R,
 ) -> Result<CloneEnvironmentPlan, ProvisionError> {
-    if busy {
+    if request.is_busy {
         return Err(ProvisionError::Busy);
     }
-    if !source_exists {
-        return Err(ProvisionError::SourceNotFound(source_name.to_string()));
+    if !request.does_source_exist {
+        return Err(ProvisionError::SourceNotFound(
+            request.source_name.to_string(),
+        ));
     }
-    let new_name = validate_new_env_name(raw_new_name, existing_names)?;
+    let new_name = validate_new_environment_name(request.raw_new_name, request.existing_names)?;
 
-    if !(0..=1024).contains(&cpu_cores) {
+    if !(0..=MAX_CPU_CORES).contains(&request.quotas.cpu_cores) {
         return Err(ProvisionError::InvalidCpuCores);
     }
-    if !disk_gib.trim().is_empty() && !is_valid_size_spec(disk_gib) {
+    if !request.quotas.disk_quota_spec.trim().is_empty()
+        && !is_valid_size_spec(request.quotas.disk_quota_spec)
+    {
         return Err(ProvisionError::InvalidDiskQuota);
     }
-    if !ram_gib.trim().is_empty() && !is_valid_size_spec(ram_gib) {
+    if !request.quotas.ram_limit_spec.trim().is_empty()
+        && !is_valid_size_spec(request.quotas.ram_limit_spec)
+    {
         return Err(ProvisionError::InvalidRamLimit);
     }
 
-    let (clean_proc, clean_io) = validate_limits(process_limit, io_limit)?;
-    validate_swap_limit(swap_limit)?;
+    let (clean_process_limit, clean_io_limit) =
+        validate_limits(request.quotas.process_limit, request.quotas.io_limit)?;
+    validate_swap_limit(request.quotas.swap_limit)?;
 
-    let resolved_cidrs = if source_net_mode == "allowlist" {
-        let entries = parse_allowlist_entries(source_net_allowlist);
+    let resolved_cidrs = if request.source_network_mode == "allowlist" {
+        let entries = parse_allowlist_entries(request.source_network_allowlist);
         resolve_allowlist_cidrs(&entries, resolver).0
     } else {
         Vec::new()
     };
 
-    let is_vm = source_type.eq_ignore_ascii_case("VM");
-    let host_workspace = resolve_workspace_path(workspace_parent, &new_name, workspace_base)
-        .map_err(ProvisionError::InvalidWorkspacePath)?;
-    let script = clone_environment_script_with_source(
-        source_name,
-        &new_name,
-        &host_workspace,
-        source_workspace,
-        disk_gib,
-        ram_gib,
-        cpu_cores,
-        start_after,
-        source_net_mode,
-        source_net_allowlist,
-        &resolved_cidrs,
-        &clean_proc,
-        &clean_io,
-        swap_limit,
+    let is_vm = is_vm_environment_type(request.source_environment_type);
+    let host_workspace_path =
+        resolve_workspace_path(request.workspace_parent, &new_name, request.workspace_base)
+            .map_err(ProvisionError::InvalidWorkspacePath)?;
+    let script = build_clone_environment_script(&CloneScriptSpec {
+        source_name: request.source_name,
+        new_name: &new_name,
+        host_workspace_path: &host_workspace_path,
+        source_workspace_path: request.source_workspace_path,
+        quotas: ResourceQuotasSpec {
+            cpu_cores: request.quotas.cpu_cores,
+            ram_limit_spec: request.quotas.ram_limit_spec,
+            disk_quota_spec: request.quotas.disk_quota_spec,
+            process_limit: &clean_process_limit,
+            io_limit: &clean_io_limit,
+            swap_limit: request.quotas.swap_limit,
+        },
+        should_start_after: request.should_start_after,
+        network_mode: request.source_network_mode,
+        network_allowlist: request.source_network_allowlist,
+        resolved_cidrs: &resolved_cidrs,
         is_vm,
-    );
+    });
 
     Ok(CloneEnvironmentPlan {
-        title: format!("Cloning '{source_name}' to '{new_name}'"),
+        title: format!("Cloning '{}' to '{new_name}'", request.source_name),
         new_name,
         script,
     })
@@ -272,22 +275,25 @@ mod tests {
         let workspace = dir.join("ws/cloned-box");
         let workspace_str = workspace.to_string_lossy().to_string();
         let script_path = dir.join("clone.sh");
-        let script = clone_environment_script(
-            "node-tpl",
-            "cloned-box",
-            &workspace_str,
-            "40GiB",
-            "8GiB",
-            4,
-            false,
-            "online",
-            "",
-            &[],
-            "",
-            "",
-            "",
-            false,
-        );
+        let script = build_clone_environment_script(&CloneScriptSpec {
+            source_name: "node-tpl",
+            new_name: "cloned-box",
+            host_workspace_path: &workspace_str,
+            source_workspace_path: "",
+            quotas: ResourceQuotasSpec {
+                cpu_cores: 4,
+                ram_limit_spec: "8GiB",
+                disk_quota_spec: "40GiB",
+                process_limit: "",
+                io_limit: "",
+                swap_limit: "",
+            },
+            should_start_after: false,
+            network_mode: "online",
+            network_allowlist: "",
+            resolved_cidrs: &[],
+            is_vm: false,
+        });
         fs::write(&script_path, script).unwrap();
 
         let path_env = format!(
@@ -310,33 +316,36 @@ mod tests {
         assert!(log.contains(&format!(
             "config device add cloned-box workspace disk source={workspace_str} path=/home/workspace shift=true"
         )));
-        assert!(log.contains("config set cloned-box limits.cpu 4"));
-        assert!(log.contains("config set cloned-box limits.memory 8GiB"));
+        assert!(log.contains("config set cloned-box limits.cpu=4"));
+        assert!(log.contains("config set cloned-box limits.memory=8GiB"));
         assert!(workspace.is_dir());
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn runaway_limits_clone_script() {
-        let clone_script = clone_environment_script(
-            "src",
-            "dst",
-            "/tmp/ws",
-            "40GiB",
-            "8GiB",
-            4,
-            false,
-            "online",
-            "",
-            &[],
-            "1024",
-            "100MB",
-            "Off",
-            false,
-        );
-        assert!(clone_script.contains("limits.processes '1024'"));
+        let clone_script = build_clone_environment_script(&CloneScriptSpec {
+            source_name: "src",
+            new_name: "dst",
+            host_workspace_path: "/tmp/ws",
+            source_workspace_path: "",
+            quotas: ResourceQuotasSpec {
+                cpu_cores: 4,
+                ram_limit_spec: "8GiB",
+                disk_quota_spec: "40GiB",
+                process_limit: "1024",
+                io_limit: "100MB",
+                swap_limit: "Off",
+            },
+            should_start_after: false,
+            network_mode: "online",
+            network_allowlist: "",
+            resolved_cidrs: &[],
+            is_vm: false,
+        });
+        assert!(clone_script.contains("limits.processes='1024'"));
         assert!(clone_script.contains("limits.read='100MB' limits.write='100MB'"));
-        assert!(clone_script.contains("limits.memory.swap 'false'"));
+        assert!(clone_script.contains("limits.memory.swap='false'"));
     }
 
     #[test]
@@ -350,26 +359,35 @@ mod tests {
         let resolver = NoopResolver;
         let existing = vec!["taken".to_string()];
 
+        let base_request = CloneEnvironmentRequest {
+            is_busy: false,
+            source_name: "src",
+            does_source_exist: true,
+            source_network_mode: "online",
+            source_network_allowlist: "",
+            source_environment_type: "CT",
+            source_workspace_path: "/tmp/ws/src",
+            raw_new_name: "dst",
+            existing_names: &existing,
+            quotas: ResourceQuotasSpec {
+                cpu_cores: 4,
+                ram_limit_spec: "8GiB",
+                disk_quota_spec: "40GiB",
+                process_limit: "512",
+                io_limit: "100MB",
+                swap_limit: "",
+            },
+            should_start_after: false,
+            workspace_parent: "",
+            workspace_base: "/tmp/ws",
+        };
+
         assert_eq!(
             prepare_clone_environment(
-                true,
-                "src",
-                true,
-                "online",
-                "",
-                "CT",
-                "/tmp/ws/src",
-                "dst",
-                &existing,
-                "40GiB",
-                "8GiB",
-                4,
-                false,
-                "512",
-                "100MB",
-                "",
-                "",
-                "/tmp/ws",
+                &CloneEnvironmentRequest {
+                    is_busy: true,
+                    ..base_request
+                },
                 &resolver,
             )
             .unwrap_err(),
@@ -377,60 +395,141 @@ mod tests {
         );
         assert_eq!(
             prepare_clone_environment(
-                false, "missing", false, "online", "", "CT", "", "dst", &existing, "40GiB", "8GiB",
-                4, false, "512", "100MB", "", "", "/tmp/ws", &resolver,
+                &CloneEnvironmentRequest {
+                    source_name: "missing",
+                    does_source_exist: false,
+                    ..base_request
+                },
+                &resolver,
             )
             .unwrap_err(),
             ProvisionError::SourceNotFound("missing".into())
         );
         assert_eq!(
             prepare_clone_environment(
-                false, "src", true, "online", "", "CT", "", "!!!", &existing, "40GiB", "8GiB", 4,
-                false, "512", "100MB", "", "", "/tmp/ws", &resolver,
+                &CloneEnvironmentRequest {
+                    raw_new_name: "!!!",
+                    ..base_request
+                },
+                &resolver,
             )
             .unwrap_err(),
             ProvisionError::InvalidName
         );
         assert_eq!(
             prepare_clone_environment(
-                false, "src", true, "online", "", "CT", "", "taken", &existing, "40GiB", "8GiB", 4,
-                false, "512", "100MB", "", "", "/tmp/ws", &resolver,
+                &CloneEnvironmentRequest {
+                    raw_new_name: "taken",
+                    ..base_request
+                },
+                &resolver,
             )
             .unwrap_err(),
             ProvisionError::AlreadyExists("taken".into())
         );
         assert_eq!(
             prepare_clone_environment(
-                false, "src", true, "online", "", "CT", "", "dst", &existing, "40GiB", "8GiB", -1,
-                false, "512", "100MB", "", "", "/tmp/ws", &resolver,
+                &CloneEnvironmentRequest {
+                    quotas: ResourceQuotasSpec {
+                        cpu_cores: -1,
+                        ..base_request.quotas
+                    },
+                    ..base_request
+                },
+                &resolver,
             )
             .unwrap_err(),
             ProvisionError::InvalidCpuCores
         );
         assert_eq!(
             prepare_clone_environment(
-                false, "src", true, "online", "", "CT", "", "dst", &existing, "bad", "8GiB", 4,
-                false, "512", "100MB", "", "", "/tmp/ws", &resolver,
+                &CloneEnvironmentRequest {
+                    quotas: ResourceQuotasSpec {
+                        disk_quota_spec: "bad",
+                        ..base_request.quotas
+                    },
+                    ..base_request
+                },
+                &resolver,
             )
             .unwrap_err(),
             ProvisionError::InvalidDiskQuota
         );
         assert_eq!(
             prepare_clone_environment(
-                false, "src", true, "online", "", "CT", "", "dst", &existing, "40GiB", "bad", 4,
-                false, "512", "100MB", "", "", "/tmp/ws", &resolver,
+                &CloneEnvironmentRequest {
+                    quotas: ResourceQuotasSpec {
+                        ram_limit_spec: "bad",
+                        ..base_request.quotas
+                    },
+                    ..base_request
+                },
+                &resolver,
             )
             .unwrap_err(),
             ProvisionError::InvalidRamLimit
         );
         assert_eq!(
             prepare_clone_environment(
-                false, "src", true, "online", "", "CT", "", "dst", &existing, "40GiB", "8GiB", 4,
-                false, "512", "100MB", "bogus", "", "/tmp/ws", &resolver,
+                &CloneEnvironmentRequest {
+                    quotas: ResourceQuotasSpec {
+                        swap_limit: "bogus",
+                        ..base_request.quotas
+                    },
+                    ..base_request
+                },
+                &resolver,
             )
             .unwrap_err(),
             ProvisionError::InvalidSwapLimit
         );
+
+        // Empty size specs mean "inherit from the source", but zero, malformed,
+        // and overflowing values must be rejected before the clone script runs.
+        assert!(prepare_clone_environment(
+            &CloneEnvironmentRequest {
+                quotas: ResourceQuotasSpec {
+                    disk_quota_spec: "",
+                    ram_limit_spec: "",
+                    ..base_request.quotas
+                },
+                ..base_request
+            },
+            &resolver,
+        )
+        .is_ok());
+        for spec in ["0GiB", "-1GiB", "40G", "99999999999999999999GiB"] {
+            assert_eq!(
+                prepare_clone_environment(
+                    &CloneEnvironmentRequest {
+                        quotas: ResourceQuotasSpec {
+                            disk_quota_spec: spec,
+                            ..base_request.quotas
+                        },
+                        ..base_request
+                    },
+                    &resolver,
+                )
+                .unwrap_err(),
+                ProvisionError::InvalidDiskQuota,
+                "disk quota {spec:?} must be rejected"
+            );
+            assert_eq!(
+                prepare_clone_environment(
+                    &CloneEnvironmentRequest {
+                        quotas: ResourceQuotasSpec {
+                            ram_limit_spec: spec,
+                            ..base_request.quotas
+                        },
+                        ..base_request
+                    },
+                    &resolver,
+                )
+                .unwrap_err(),
+                ProvisionError::InvalidRamLimit,
+                "RAM limit {spec:?} must be rejected"
+            );
+        }
     }
 
     #[test]
@@ -462,23 +561,27 @@ mod tests {
         );
 
         let script_path = dir.join("clone.sh");
-        let script = clone_environment_script_with_source(
-            "src-box",
-            "dst-box",
-            &dst_ws.to_string_lossy(),
-            &src_ws.to_string_lossy(),
-            "40GiB",
-            "8GiB",
-            4,
-            false,
-            "online",
-            "",
-            &[],
-            "",
-            "",
-            "",
-            false,
-        );
+        let dst_ws_str = dst_ws.to_string_lossy().to_string();
+        let src_ws_str = src_ws.to_string_lossy().to_string();
+        let script = build_clone_environment_script(&CloneScriptSpec {
+            source_name: "src-box",
+            new_name: "dst-box",
+            host_workspace_path: &dst_ws_str,
+            source_workspace_path: &src_ws_str,
+            quotas: ResourceQuotasSpec {
+                cpu_cores: 4,
+                ram_limit_spec: "8GiB",
+                disk_quota_spec: "40GiB",
+                process_limit: "",
+                io_limit: "",
+                swap_limit: "",
+            },
+            should_start_after: false,
+            network_mode: "online",
+            network_allowlist: "",
+            resolved_cidrs: &[],
+            is_vm: false,
+        });
         fs::write(&script_path, script).unwrap();
 
         let path_env = format!(
@@ -541,22 +644,26 @@ exit 0
             let ws = base.join(format!("ws-{fail_at}"));
             let log_path = base.join(format!("incus-{fail_at}.log"));
             let script_path = base.join(format!("clone-{fail_at}.sh"));
-            let script = clone_environment_script(
-                "src-tpl",
-                "dst-rb",
-                &ws.to_string_lossy(),
-                "40GiB",
-                "8GiB",
-                4,
-                fail_at == "start",
-                "online",
-                "",
-                &[],
-                "",
-                "",
-                "",
-                false,
-            );
+            let ws_str = ws.to_string_lossy().to_string();
+            let script = build_clone_environment_script(&CloneScriptSpec {
+                source_name: "src-tpl",
+                new_name: "dst-rb",
+                host_workspace_path: &ws_str,
+                source_workspace_path: "",
+                quotas: ResourceQuotasSpec {
+                    cpu_cores: 4,
+                    ram_limit_spec: "8GiB",
+                    disk_quota_spec: "40GiB",
+                    process_limit: "",
+                    io_limit: "",
+                    swap_limit: "",
+                },
+                should_start_after: fail_at == "start",
+                network_mode: "online",
+                network_allowlist: "",
+                resolved_cidrs: &[],
+                is_vm: false,
+            });
             fs::write(&script_path, script).unwrap();
 
             let output = Command::new("/bin/bash")
@@ -589,5 +696,39 @@ exit 0
         }
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn prepare_clone_treats_virtual_machine_type_as_vm() {
+        let resolver = crate::network::allowlist::StaticResolver::default();
+        let existing = vec!["vm-src".to_string()];
+        let plan = prepare_clone_environment(
+            &CloneEnvironmentRequest {
+                is_busy: false,
+                source_name: "vm-src",
+                does_source_exist: true,
+                source_network_mode: "online",
+                source_network_allowlist: "",
+                source_environment_type: "VIRTUAL-MACHINE",
+                source_workspace_path: "/tmp/ws/vm-src",
+                raw_new_name: "vm-copy",
+                existing_names: &existing,
+                quotas: ResourceQuotasSpec {
+                    cpu_cores: 2,
+                    ram_limit_spec: "4GiB",
+                    disk_quota_spec: "40GiB",
+                    process_limit: "100",
+                    io_limit: "10MiB",
+                    swap_limit: "2GiB",
+                },
+                should_start_after: false,
+                workspace_parent: "",
+                workspace_base: "/tmp/ws",
+            },
+            &resolver,
+        )
+        .expect("vm clone plan");
+        assert!(!plan.script.contains("limits.processes"));
+        assert!(!plan.script.contains("limits.memory.swap"));
     }
 }

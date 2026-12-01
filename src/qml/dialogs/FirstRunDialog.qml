@@ -34,12 +34,12 @@ Item {
             return base.length > 1 && base.endsWith("/") ? base.slice(0, -1) : base
         }
 
-        onVisibleChanged: {
-            if (visible) {
-                root.app.firstRunError = ""
-                firstRunPathField.text = backend.systemPath.length > 0 ? backend.systemPath : backend.defaultSystemPath
-            }
+        function syncFields() {
+            root.app.firstRunError = ""
+            firstRunPathField.text = backend.systemPath.length > 0 ? backend.systemPath : backend.defaultSystemPath
         }
+
+        Component.onCompleted: if (visible) syncFields()
 
         RowLayout {
             Layout.fillWidth: true
@@ -101,6 +101,7 @@ Item {
 
                 FlatInput {
                     id: firstRunPathField
+                    objectName: "firstRunPathField"
                     Layout.fillWidth: true
                     text: backend.systemPath.length > 0 ? backend.systemPath : backend.defaultSystemPath
                     placeholder: backend.defaultSystemPath
@@ -166,6 +167,7 @@ Item {
         }
 
         Rectangle {
+            objectName: "firstRunErrorBanner"
             visible: root.app && root.app.firstRunError.length > 0
             Layout.fillWidth: true
             implicitHeight: firstRunErrTxt.implicitHeight + Style.padCard * 2
@@ -188,6 +190,7 @@ Item {
 
         DialogFooter {
             ActionButton {
+                objectName: "firstRunContinueButton"
                 label: qsTr("Continue")
                 variant: "primary"
                 onClicked: root.submit()

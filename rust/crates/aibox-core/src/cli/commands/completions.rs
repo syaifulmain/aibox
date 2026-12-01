@@ -40,7 +40,7 @@ const BASH_COMPLETIONS: &str = r#"_aibox_completions() {
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
 
-    local commands="list check enter exec start stop snapshot snapshots restore diff theme completions help"
+    local commands="list check enter exec start stop snapshot snapshots restore diff backup-schedule export-config healthcheck run ssh-config svc up theme completions help"
     local global_opts="--project -h --help"
 
     if [[ "$prev" == "--project" || "$prev" == "--output" || "$prev" == "--theme-dir" ]]; then
@@ -76,6 +76,27 @@ const BASH_COMPLETIONS: &str = r#"_aibox_completions() {
         check)
             COMPREPLY=( $(compgen -W "--fix --json -h --help" -- "$cur") )
             ;;
+        exec)
+            COMPREPLY=( $(compgen -W "--timeout --summary -h --help" -- "$cur") )
+            ;;
+        backup-schedule)
+            COMPREPLY=( $(compgen -W "--keep -h --help" -- "$cur") )
+            ;;
+        export-config)
+            COMPREPLY=( $(compgen -W "--output -h --help" -- "$cur") )
+            ;;
+        healthcheck)
+            COMPREPLY=( $(compgen -W "--url --set --off --auto-restart --json -h --help" -- "$cur") )
+            ;;
+        up)
+            COMPREPLY=( $(compgen -W "--dry-run -h --help" -- "$cur") )
+            ;;
+        run)
+            COMPREPLY=( $(compgen -W "--ephemeral --from --keep-on-fail -h --help" -- "$cur") )
+            ;;
+        svc)
+            COMPREPLY=( $(compgen -W "list start stop restart enable disable logs --lines --json -h --help" -- "$cur") )
+            ;;
         snapshots|diff)
             COMPREPLY=( $(compgen -W "--json -h --help" -- "$cur") )
             ;;
@@ -105,6 +126,7 @@ _aibox() {
     local -a commands
     commands=(
         'list:List environments'
+        'backup-schedule:Schedule systemd user backups'
         'check:Check/repair host setup'
         'enter:Open interactive shell in /home/workspace'
         'exec:Run command in /home/workspace'
@@ -114,6 +136,12 @@ _aibox() {
         'snapshots:List snapshots and sizes'
         'restore:Restore snapshot'
         'diff:Review /home/workspace changes'
+        'export-config:Export aibox.toml manifest'
+        'healthcheck:Probe service health and auto-restart'
+        'run:Run command in disposable clone'
+        'ssh-config:Print SSH config stanzas'
+        'svc:Manage container services'
+        'up:Provision or reconcile from aibox.toml'
         'theme:Inspect theme tokens or render icon'
         'completions:Generate shell completions'
         'help:Show help'
@@ -136,6 +164,27 @@ _aibox() {
                     ;;
                 check)
                     _arguments '--fix[Attempt automatic fixes]' '--json[JSON output]' '(-h --help)'{-h,--help}'[Show help]'
+                    ;;
+                exec)
+                    _arguments '--timeout[Terminate command after duration]:duration:' '--summary[Print system change summary after command]' '(-h --help)'{-h,--help}'[Show help]'
+                    ;;
+                backup-schedule)
+                    _arguments '--keep[Number of snapshots to retain]:count:' '(-h --help)'{-h,--help}'[Show help]'
+                    ;;
+                export-config)
+                    _arguments '--output[Output TOML path]:file:_files' '(-h --help)'{-h,--help}'[Show help]'
+                    ;;
+                healthcheck)
+                    _arguments '--url[Override probe target]:target:' '--set[Persist health check target]:target:' '--off[Disable health check]' '--auto-restart[Restart when down]' '--json[JSON output]' '(-h --help)'{-h,--help}'[Show help]'
+                    ;;
+                up)
+                    _arguments '--dry-run[Print the script without changing state]' '(-h --help)'{-h,--help}'[Show help]'
+                    ;;
+                run)
+                    _arguments '--ephemeral[Create disposable clone]' '--from[Source template or environment]:env:' '--keep-on-fail[Keep clone on non-zero exit]' '(-h --help)'{-h,--help}'[Show help]'
+                    ;;
+                svc)
+                    _arguments '1:action:(list start stop restart enable disable logs)' '--lines[Log line count]:count:' '--json[JSON output]' '(-h --help)'{-h,--help}'[Show help]'
                     ;;
                 snapshots|diff)
                     _arguments '--json[JSON output]' '(-h --help)'{-h,--help}'[Show help]'
@@ -162,12 +211,13 @@ _aibox "$@"
 
 const FISH_COMPLETIONS: &str = r#"complete -c aibox -f
 
-set -l __aibox_cmds list check enter exec start stop snapshot snapshots restore diff theme completions help
+set -l __aibox_cmds list check enter exec start stop snapshot snapshots restore diff backup-schedule export-config healthcheck run ssh-config svc up theme completions help
 
 complete -c aibox -n "not __fish_seen_subcommand_from $__aibox_cmds" -l project -r -d "Select project directory"
 complete -c aibox -s h -l help -d "Show help"
 
 complete -c aibox -n "not __fish_seen_subcommand_from $__aibox_cmds" -a list -d "List environments"
+complete -c aibox -n "not __fish_seen_subcommand_from $__aibox_cmds" -a backup-schedule -d "Schedule systemd user backups"
 complete -c aibox -n "not __fish_seen_subcommand_from $__aibox_cmds" -a check -d "Check/repair host setup"
 complete -c aibox -n "not __fish_seen_subcommand_from $__aibox_cmds" -a enter -d "Open interactive shell in /home/workspace"
 complete -c aibox -n "not __fish_seen_subcommand_from $__aibox_cmds" -a exec -d "Run command in /home/workspace"
@@ -177,12 +227,32 @@ complete -c aibox -n "not __fish_seen_subcommand_from $__aibox_cmds" -a snapshot
 complete -c aibox -n "not __fish_seen_subcommand_from $__aibox_cmds" -a snapshots -d "List snapshots and sizes"
 complete -c aibox -n "not __fish_seen_subcommand_from $__aibox_cmds" -a restore -d "Restore snapshot"
 complete -c aibox -n "not __fish_seen_subcommand_from $__aibox_cmds" -a diff -d "Review /home/workspace changes"
+complete -c aibox -n "not __fish_seen_subcommand_from $__aibox_cmds" -a export-config -d "Export aibox.toml manifest"
+complete -c aibox -n "not __fish_seen_subcommand_from $__aibox_cmds" -a healthcheck -d "Probe service health and auto-restart"
+complete -c aibox -n "not __fish_seen_subcommand_from $__aibox_cmds" -a run -d "Run command in disposable clone"
+complete -c aibox -n "not __fish_seen_subcommand_from $__aibox_cmds" -a ssh-config -d "Print SSH config stanzas"
+complete -c aibox -n "not __fish_seen_subcommand_from $__aibox_cmds" -a svc -d "Manage container services"
+complete -c aibox -n "not __fish_seen_subcommand_from $__aibox_cmds" -a up -d "Provision or reconcile from aibox.toml"
 complete -c aibox -n "not __fish_seen_subcommand_from $__aibox_cmds" -a theme -d "Inspect theme tokens or render icon"
 complete -c aibox -n "not __fish_seen_subcommand_from $__aibox_cmds" -a completions -d "Generate shell completions"
 complete -c aibox -n "not __fish_seen_subcommand_from $__aibox_cmds" -a help -d "Show help"
 
-complete -c aibox -n "__fish_seen_subcommand_from list check snapshots diff" -l json -d "JSON output"
+complete -c aibox -n "__fish_seen_subcommand_from list check snapshots diff healthcheck svc" -l json -d "JSON output"
 complete -c aibox -n "__fish_seen_subcommand_from check" -l fix -d "Attempt automatic fixes"
+complete -c aibox -n "__fish_seen_subcommand_from exec" -l timeout -r -d "Terminate command after duration"
+complete -c aibox -n "__fish_seen_subcommand_from exec" -l summary -d "Print system change summary"
+complete -c aibox -n "__fish_seen_subcommand_from backup-schedule" -l keep -r -d "Number of snapshots to retain"
+complete -c aibox -n "__fish_seen_subcommand_from export-config" -l output -r -d "Output TOML path"
+complete -c aibox -n "__fish_seen_subcommand_from healthcheck" -l url -r -d "Override probe target"
+complete -c aibox -n "__fish_seen_subcommand_from healthcheck" -l set -r -d "Persist health check target"
+complete -c aibox -n "__fish_seen_subcommand_from healthcheck" -l off -d "Disable health check"
+complete -c aibox -n "__fish_seen_subcommand_from healthcheck" -l auto-restart -d "Restart when down"
+complete -c aibox -n "__fish_seen_subcommand_from up" -l dry-run -d "Print the script without changing state"
+complete -c aibox -n "__fish_seen_subcommand_from run" -l ephemeral -d "Create disposable clone"
+complete -c aibox -n "__fish_seen_subcommand_from run" -l from -r -d "Source template or environment"
+complete -c aibox -n "__fish_seen_subcommand_from run" -l keep-on-fail -d "Keep clone on non-zero exit"
+complete -c aibox -n "__fish_seen_subcommand_from svc" -a "list start stop restart enable disable logs" -d "Service action"
+complete -c aibox -n "__fish_seen_subcommand_from svc" -l lines -r -d "Log line count"
 complete -c aibox -n "__fish_seen_subcommand_from restore" -l system-only -d "Restore OS only"
 complete -c aibox -n "__fish_seen_subcommand_from restore" -l workspace-only -d "Restore workspace only"
 complete -c aibox -n "__fish_seen_subcommand_from restore" -s y -l yes -d "Skip confirmation"

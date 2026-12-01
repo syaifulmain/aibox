@@ -154,7 +154,8 @@ pub fn auto_snapshots_to_prune_tiered(
         let date = dt.date_naive();
         let age_days = (today - date).num_days();
         if age_days < 0 {
-            // Future-dated snapshots are kept in recent/daily if within bounds.
+            // Future-dated snapshots are kept so clock skew never triggers deletion.
+            kept.insert(name.clone());
             continue;
         }
         let mut keep_this = false;
@@ -241,49 +242,64 @@ pub fn auto_snapshot_shell_snippet(
     lines.join("\n")
 }
 
+pub const MIN_AUTO_SNAPSHOT_INTERVAL_SECS: i64 = 300;
+
+#[derive(Debug, Clone, Copy)]
+pub struct AutoSnapshotRequest<'a> {
+    pub environment_name: &'a str,
+    pub is_template: bool,
+    pub is_auto_snapshot_enabled: bool,
+    pub snapshots: &'a [String],
+    pub workspace_path: &'a str,
+    pub is_workspace_snapshot_enabled: bool,
+    pub keep_count: i32,
+    pub last_attempt_epoch: Option<i64>,
+    pub now_epoch: i64,
+    pub now_local_stamp: &'a str,
+}
+
 /// Pure decision logic for `Backend::buildAutoSnapshotIfNeeded`.
-#[allow(clippy::too_many_arguments)]
-pub fn decide_auto_snapshot(
-    name: &str,
-    is_template: bool,
-    auto_snapshot_enabled: bool,
-    snapshots: &[String],
-    workspace_path: &str,
-    workspace_snapshot_enabled: bool,
-    keep_count: i32,
-    last_attempt_epoch: Option<i64>,
-    now_epoch: i64,
-    now_local_stamp: &str,
-) -> Option<String> {
-    if name.is_empty() || is_template || !auto_snapshot_enabled {
-        return None;
-    }
-    if let Some(last) = last_attempt_epoch {
-        if now_epoch - last < 300 {
-            return None;
-        }
-    }
-    if !should_create_auto_snapshot(snapshots, now_epoch, 300) {
-        return None;
-    }
-    if workspace_snapshot_enabled
-        && workspace_unchanged_since_last_snapshot(workspace_path, name, snapshots)
+pub fn decide_auto_snapshot(request: &AutoSnapshotRequest<'_>) -> Option<String> {
+    if request.environment_name.is_empty()
+        || request.is_template
+        || !request.is_auto_snapshot_enabled
     {
         return None;
     }
-    let new_snap = format!("auto-{now_local_stamp}");
-    if snapshots.iter().any(|s| s == &new_snap) {
+    if let Some(last) = request.last_attempt_epoch {
+        if request.now_epoch - last < MIN_AUTO_SNAPSHOT_INTERVAL_SECS {
+            return None;
+        }
+    }
+    if !should_create_auto_snapshot(
+        request.snapshots,
+        request.now_epoch,
+        MIN_AUTO_SNAPSHOT_INTERVAL_SECS,
+    ) {
         return None;
     }
-    let mut all_snaps = snapshots.to_vec();
+    if request.is_workspace_snapshot_enabled
+        && workspace_unchanged_since_last_snapshot(
+            request.workspace_path,
+            request.environment_name,
+            request.snapshots,
+        )
+    {
+        return None;
+    }
+    let new_snap = format!("auto-{}", request.now_local_stamp);
+    if request.snapshots.iter().any(|s| s == &new_snap) {
+        return None;
+    }
+    let mut all_snaps = request.snapshots.to_vec();
     all_snaps.push(new_snap.clone());
-    let prune_names = auto_snapshots_to_prune(&all_snaps, keep_count);
+    let prune_names = auto_snapshots_to_prune(&all_snaps, request.keep_count);
     Some(auto_snapshot_shell_snippet(
-        name,
+        request.environment_name,
         &new_snap,
         &prune_names,
-        workspace_path,
-        workspace_snapshot_enabled,
+        request.workspace_path,
+        request.is_workspace_snapshot_enabled,
     ))
 }
 
@@ -396,50 +412,52 @@ mod tests {
 
         // 299s later: still within 300s interval
         let t1 = clock.advance(299);
+        let stamp_t1 = clock.stamp();
         assert!(!should_create_auto_snapshot(&snaps, t1, 300));
-        assert!(decide_auto_snapshot(
-            "dev-box",
-            false,
-            true,
-            &snaps,
-            "",
-            false,
-            5,
-            None,
-            t1,
-            &clock.stamp(),
-        )
+        assert!(decide_auto_snapshot(&AutoSnapshotRequest {
+            environment_name: "dev-box",
+            is_template: false,
+            is_auto_snapshot_enabled: true,
+            snapshots: &snaps,
+            workspace_path: "",
+            is_workspace_snapshot_enabled: false,
+            keep_count: 5,
+            last_attempt_epoch: None,
+            now_epoch: t1,
+            now_local_stamp: &stamp_t1,
+        })
         .is_none());
 
         // +1s (300s total): boundary reached -> allowed
         let t2 = clock.advance(1);
+        let stamp_t2 = clock.stamp();
         assert!(should_create_auto_snapshot(&snaps, t2, 300));
         // Unless last_attempt_epoch was 60s ago
-        assert!(decide_auto_snapshot(
-            "dev-box",
-            false,
-            true,
-            &snaps,
-            "",
-            false,
-            5,
-            Some(t2 - 60),
-            t2,
-            &clock.stamp(),
-        )
+        assert!(decide_auto_snapshot(&AutoSnapshotRequest {
+            environment_name: "dev-box",
+            is_template: false,
+            is_auto_snapshot_enabled: true,
+            snapshots: &snaps,
+            workspace_path: "",
+            is_workspace_snapshot_enabled: false,
+            keep_count: 5,
+            last_attempt_epoch: Some(t2 - 60),
+            now_epoch: t2,
+            now_local_stamp: &stamp_t2,
+        })
         .is_none());
-        assert!(decide_auto_snapshot(
-            "dev-box",
-            false,
-            true,
-            &snaps,
-            "",
-            false,
-            5,
-            Some(t2 - 300),
-            t2,
-            &clock.stamp(),
-        )
+        assert!(decide_auto_snapshot(&AutoSnapshotRequest {
+            environment_name: "dev-box",
+            is_template: false,
+            is_auto_snapshot_enabled: true,
+            snapshots: &snaps,
+            workspace_path: "",
+            is_workspace_snapshot_enabled: false,
+            keep_count: 5,
+            last_attempt_epoch: Some(t2 - 300),
+            now_epoch: t2,
+            now_local_stamp: &stamp_t2,
+        })
         .is_some());
 
         // Negative or zero min_interval_seconds always allows creation
@@ -500,6 +518,314 @@ mod tests {
         assert!(!prune.iter().any(|s| s == "manual-keep"));
     }
 
+    /// Deterministic xorshift so every generated prune case is reproducible.
+    struct PruneRng(u64);
+
+    impl PruneRng {
+        fn new(seed: u64) -> Self {
+            assert_ne!(seed, 0, "xorshift state must be non-zero");
+            Self(seed)
+        }
+
+        fn next_u64(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        fn below(&mut self, upper: usize) -> usize {
+            assert!(upper > 0, "upper bound must be positive");
+            (self.next_u64() % upper as u64) as usize
+        }
+    }
+
+    fn fixed_local_epoch(stamp: &str) -> i64 {
+        let naive = NaiveDateTime::parse_from_str(stamp, "%Y%m%d-%H%M%S").expect("valid stamp");
+        Local
+            .from_local_datetime(&naive)
+            .earliest()
+            .expect("local timestamp")
+            .timestamp()
+    }
+
+    fn auto_name_at(epoch: i64) -> String {
+        format!(
+            "auto-{}",
+            Local
+                .timestamp_opt(epoch, 0)
+                .earliest()
+                .expect("valid epoch")
+                .format("%Y%m%d-%H%M%S")
+        )
+    }
+
+    fn snapshot_epoch(name: &str) -> i64 {
+        parse_auto_snapshot_timestamp(name)
+            .map(|dt| dt.timestamp())
+            .unwrap_or(0)
+    }
+
+    /// Builds a shuffled mix of unique `auto-*` names (newest at `now_epoch` and older)
+    /// and manual names, plus an occasional malformed `auto-*` name.
+    fn snapshot_mix(
+        rng: &mut PruneRng,
+        now_epoch: i64,
+        auto_count: usize,
+        manual_count: usize,
+    ) -> Vec<String> {
+        let mut autos = Vec::with_capacity(auto_count + 1);
+        let mut used = HashSet::new();
+        let mut cursor = now_epoch;
+        while autos.len() < auto_count {
+            cursor -= 60 * (rng.below(24 * 60) as i64 + 1);
+            let name = auto_name_at(cursor);
+            if used.insert(name.clone()) {
+                autos.push(name);
+            }
+        }
+        if rng.below(4) == 0 {
+            let broken = format!("auto-not-a-timestamp-{}", rng.below(1_000_000));
+            if used.insert(broken.clone()) {
+                autos.push(broken);
+            }
+        }
+
+        let manuals: Vec<String> = (0..manual_count)
+            .map(|i| format!("manual-{}-{i}", rng.below(10_000)))
+            .collect();
+        let mut all: Vec<String> = autos.into_iter().chain(manuals).collect();
+        for i in (1..all.len()).rev() {
+            let j = rng.below(i + 1);
+            all.swap(i, j);
+        }
+        all
+    }
+
+    #[test]
+    fn auto_snapshot_pruning_invariants_hold_for_generated_inputs() {
+        const SEED: u64 = 0x5EED_0005_A1B0_0001;
+        const CASES: usize = 200;
+        let now_epoch = fixed_local_epoch("20261118-180000");
+        let mut rng = PruneRng::new(SEED);
+
+        for case in 0..CASES {
+            let auto_count = rng.below(16);
+            let manual_count = rng.below(5);
+            let keep = rng.below(8) as i32;
+            let snaps = snapshot_mix(&mut rng, now_epoch, auto_count, manual_count);
+            let context = format!("seed={SEED:#x} case={case} keep={keep} snapshots={snaps:?}");
+
+            let prune = auto_snapshots_to_prune(&snaps, keep);
+            let autos: Vec<&String> = snaps
+                .iter()
+                .filter(|snapshot| is_auto_snapshot_name(snapshot))
+                .collect();
+            let expected_len = autos.len().saturating_sub(keep.max(0) as usize);
+            assert_eq!(prune.len(), expected_len, "{context}: wrong prune count");
+
+            for name in &prune {
+                assert!(
+                    is_auto_snapshot_name(name),
+                    "{context}: manual snapshot {name:?} would be pruned"
+                );
+                assert!(
+                    autos.contains(&name),
+                    "{context}: pruned name {name:?} is not in the input"
+                );
+            }
+            for name in &snaps {
+                if !is_auto_snapshot_name(name) {
+                    assert!(
+                        !prune.contains(name),
+                        "{context}: manual snapshot {name:?} was pruned"
+                    );
+                }
+            }
+
+            let epochs: Vec<i64> = prune.iter().map(|name| snapshot_epoch(name)).collect();
+            assert!(
+                epochs.windows(2).all(|pair| pair[0] <= pair[1]),
+                "{context}: pruned names are not oldest-first"
+            );
+
+            let mut sorted: Vec<&String> = autos.clone();
+            sorted.sort_by(|a, b| {
+                snapshot_epoch(a)
+                    .cmp(&snapshot_epoch(b))
+                    .then_with(|| a.cmp(b))
+            });
+            let newest_kept: Vec<&String> = sorted
+                .iter()
+                .rev()
+                .take(keep.max(0) as usize)
+                .copied()
+                .collect();
+            for name in newest_kept {
+                assert!(
+                    !prune.contains(name),
+                    "{context}: newest auto snapshot {name:?} was pruned"
+                );
+            }
+
+            assert_eq!(
+                auto_snapshots_to_prune(&snaps, keep),
+                prune,
+                "{context}: pruning is not deterministic"
+            );
+            let remaining: Vec<String> = snaps
+                .iter()
+                .filter(|snapshot| !prune.contains(snapshot))
+                .cloned()
+                .collect();
+            assert!(
+                auto_snapshots_to_prune(&remaining, keep).is_empty(),
+                "{context}: pruning the survivors again would remove more snapshots"
+            );
+        }
+    }
+
+    #[test]
+    fn tiered_pruning_invariants_hold_for_generated_inputs() {
+        const SEED: u64 = 0x5EED_0005_A1B0_0002;
+        const CASES: usize = 200;
+        let now_epoch = fixed_local_epoch("20261118-180000");
+        let mut rng = PruneRng::new(SEED);
+
+        for case in 0..CASES {
+            let auto_count = rng.below(24);
+            let manual_count = rng.below(5);
+            let snaps = snapshot_mix(&mut rng, now_epoch, auto_count, manual_count);
+            let policy = RetentionPolicy {
+                keep_recent: rng.below(6),
+                keep_daily: rng.below(8),
+                keep_weekly: rng.below(5),
+            };
+            let context =
+                format!("seed={SEED:#x} case={case} policy={policy:?} snapshots={snaps:?}");
+
+            let prune = auto_snapshots_to_prune_tiered(&snaps, policy, now_epoch);
+            let autos: Vec<&String> = snaps
+                .iter()
+                .filter(|snapshot| is_auto_snapshot_name(snapshot))
+                .collect();
+            assert!(
+                prune.len() <= autos.len(),
+                "{context}: pruned more names than the input contains"
+            );
+
+            let unique: HashSet<&String> = prune.iter().collect();
+            assert_eq!(
+                unique.len(),
+                prune.len(),
+                "{context}: duplicate prune entries"
+            );
+            for name in &prune {
+                assert!(
+                    is_auto_snapshot_name(name),
+                    "{context}: manual snapshot {name:?} would be pruned"
+                );
+                assert!(
+                    autos.contains(&name),
+                    "{context}: pruned name {name:?} is not in the input"
+                );
+            }
+            for name in &snaps {
+                if !is_auto_snapshot_name(name) {
+                    assert!(
+                        !prune.contains(name),
+                        "{context}: manual snapshot {name:?} was pruned"
+                    );
+                }
+            }
+
+            let epochs: Vec<i64> = prune.iter().map(|name| snapshot_epoch(name)).collect();
+            assert!(
+                epochs.windows(2).all(|pair| pair[0] <= pair[1]),
+                "{context}: pruned names are not oldest-first"
+            );
+
+            // `keep_recent` is counted on the newest-first ordering.
+            let mut newest_first: Vec<&String> = autos.clone();
+            newest_first.sort_by(|a, b| {
+                snapshot_epoch(b)
+                    .cmp(&snapshot_epoch(a))
+                    .then_with(|| b.cmp(a))
+            });
+            let protected: Vec<&String> = newest_first
+                .iter()
+                .take(policy.keep_recent)
+                .copied()
+                .collect();
+            for name in protected {
+                assert!(
+                    !prune.contains(name),
+                    "{context}: keep_recent snapshot {name:?} was pruned"
+                );
+            }
+
+            let remaining: Vec<String> = snaps
+                .iter()
+                .filter(|snapshot| !prune.contains(snapshot))
+                .cloned()
+                .collect();
+            assert!(
+                auto_snapshots_to_prune_tiered(&remaining, policy, now_epoch).is_empty(),
+                "{context}: tiered pruning the survivors again would remove more snapshots"
+            );
+        }
+    }
+
+    #[test]
+    fn should_create_auto_snapshot_interval_boundaries() {
+        let base = fixed_local_epoch("20261118-180000");
+        let interval = 300i64;
+
+        assert!(should_create_auto_snapshot(&[], base, interval));
+
+        let old_name = auto_name_at(base - interval);
+        let old_epoch = snapshot_epoch(&old_name);
+        assert!(should_create_auto_snapshot(
+            std::slice::from_ref(&old_name),
+            old_epoch + interval,
+            interval
+        ));
+        assert!(!should_create_auto_snapshot(
+            std::slice::from_ref(&old_name),
+            old_epoch + interval - 1,
+            interval
+        ));
+
+        // Manual and malformed names never count as the newest auto-snapshot.
+        assert!(should_create_auto_snapshot(
+            &["manual-20261118-175959".to_string()],
+            base,
+            interval
+        ));
+        assert!(should_create_auto_snapshot(
+            &[
+                "auto-not-a-timestamp".to_string(),
+                "auto-20261340-999999".to_string(),
+            ],
+            base,
+            interval
+        ));
+
+        // A negative interval is treated as zero, so any valid timestamp counts as elapsed.
+        let newest = auto_name_at(base);
+        let newest_epoch = snapshot_epoch(&newest);
+        assert!(should_create_auto_snapshot(
+            std::slice::from_ref(&newest),
+            newest_epoch,
+            -300
+        ));
+        assert!(should_create_auto_snapshot(
+            std::slice::from_ref(&newest),
+            newest_epoch,
+            0
+        ));
+    }
+
     #[test]
     fn smart_auto_snapshot_skips_unchanged_workspace_and_triggers_on_change() {
         let tmp = std::env::temp_dir().join(format!(
@@ -522,35 +848,36 @@ mod tests {
         let old_epoch = parse_auto_snapshot_timestamp_epoch("auto-20261113-100000").expect("epoch");
 
         // Workspace is unchanged since old_snap -> skipped even after 600s.
-        assert!(decide_auto_snapshot(
-            "dev-box",
-            false,
-            true,
-            &snaps,
-            &ws.to_string_lossy(),
-            true,
-            5,
-            None,
-            old_epoch + 600,
-            "20261113-101000",
-        )
+        let ws_str = ws.to_string_lossy().to_string();
+        assert!(decide_auto_snapshot(&AutoSnapshotRequest {
+            environment_name: "dev-box",
+            is_template: false,
+            is_auto_snapshot_enabled: true,
+            snapshots: &snaps,
+            workspace_path: &ws_str,
+            is_workspace_snapshot_enabled: true,
+            keep_count: 5,
+            last_attempt_epoch: None,
+            now_epoch: old_epoch + 600,
+            now_local_stamp: "20261113-101000",
+        })
         .is_none());
 
         // Modify a file in workspace -> mtime advances -> auto-snapshot created.
         std::thread::sleep(std::time::Duration::from_millis(20));
         std::fs::write(ws.join("code.rs"), "fn main() { println!(\"hi\"); }\n").expect("modify");
-        assert!(decide_auto_snapshot(
-            "dev-box",
-            false,
-            true,
-            &snaps,
-            &ws.to_string_lossy(),
-            true,
-            5,
-            None,
-            old_epoch + 600,
-            "20261113-101000",
-        )
+        assert!(decide_auto_snapshot(&AutoSnapshotRequest {
+            environment_name: "dev-box",
+            is_template: false,
+            is_auto_snapshot_enabled: true,
+            snapshots: &snaps,
+            workspace_path: &ws_str,
+            is_workspace_snapshot_enabled: true,
+            keep_count: 5,
+            last_attempt_epoch: None,
+            now_epoch: old_epoch + 600,
+            now_local_stamp: "20261113-101000",
+        })
         .is_some());
 
         let _ = std::fs::remove_dir_all(&tmp);

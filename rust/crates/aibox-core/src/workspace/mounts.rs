@@ -43,6 +43,11 @@ pub fn validate_extra_mount_path(
     }
     let expanded = expand_tilde(trimmed);
     let path = Path::new(&expanded);
+    // A relative path would resolve against whatever working directory the GUI
+    // or CLI happens to have, so reject it before touching the filesystem.
+    if !path.is_absolute() {
+        return Err(format!("Host path '{expanded}' must be an absolute path."));
+    }
     if !path.is_dir() {
         return Err(format!(
             "Host path '{expanded}' does not exist or is not a directory."
@@ -54,7 +59,10 @@ pub fn validate_extra_mount_path(
         Err(_) => clean_path(&expanded),
     };
 
-    let home_clean = clean_path(&home_dir().to_string_lossy());
+    let home_clean = match fs::canonicalize(home_dir()) {
+        Ok(p) => p.to_string_lossy().into_owned(),
+        Err(_) => clean_path(&home_dir().to_string_lossy()),
+    };
     if EXACT_BLOCKED.contains(&canonical.as_str()) || canonical == home_clean {
         return Err(format!(
             "Refusing to mount system root or home directory '{canonical}'. Pick a specific project/data subfolder."
@@ -76,7 +84,10 @@ pub fn validate_extra_mount_path(
     }
 
     for cfg in forbidden_config_paths {
-        let clean_cfg = clean_path(cfg);
+        let clean_cfg = match fs::canonicalize(cfg) {
+            Ok(p) => p.to_string_lossy().into_owned(),
+            Err(_) => clean_path(cfg),
+        };
         if !clean_cfg.is_empty()
             && (canonical == clean_cfg || canonical.starts_with(&format!("{clean_cfg}/")))
         {
@@ -110,9 +121,12 @@ pub fn add_extra_mount_script(
     let q_dev = shell_quote(device_name);
     let q_host = shell_quote(host_path);
     let q_container = shell_quote(container_path);
+    let q_stage = shell_quote(&format!(
+        "@@STAGE:45:Adding extra mount ({container_path})..."
+    ));
     format!(
         "set -euo pipefail\n\
-         echo '@@STAGE:45:Adding extra mount ({q_container})...'\n\
+         echo {q_stage}\n\
          if ! incus config device add {q_name} {q_dev} disk source={q_host} path={q_container} readonly={ro_flag} shift=true >/dev/null 2>&1; then\n    \
              incus config device add {q_name} {q_dev} disk source={q_host} path={q_container} readonly={ro_flag}\n\
          fi\n\
@@ -120,35 +134,39 @@ pub fn add_extra_mount_script(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(Debug, Clone, Copy)]
+pub struct AddExtraMountRequest<'a> {
+    pub environment_name: &'a str,
+    pub is_busy: bool,
+    pub host_path: &'a str,
+    pub mount_name: &'a str,
+    pub is_read_only: bool,
+    pub has_confirmed_read_write: bool,
+    pub forbidden_config_paths: &'a [String],
+    pub has_existing_environment: bool,
+    pub existing_mounts: &'a [(String, String)],
+}
+
 pub fn prepare_add_extra_mount(
-    name: &str,
-    busy: bool,
-    host_path: &str,
-    mount_name: &str,
-    read_only: bool,
-    confirm_read_write: bool,
-    forbidden_config_paths: &[String],
-    env_found: bool,
-    existing_mounts: &[(String, String)],
+    request: &AddExtraMountRequest<'_>,
 ) -> Result<PreparedExtraMount, String> {
-    if name.is_empty() {
+    if request.environment_name.is_empty() {
         return Err("Select an environment first.".to_string());
     }
-    if busy {
+    if request.is_busy {
         return Err("Another operation is currently in progress.".to_string());
     }
-    if !read_only && !confirm_read_write {
+    if !request.is_read_only && !request.has_confirmed_read_write {
         return Err("Read-write extra mounts require explicit second confirmation.".to_string());
     }
 
-    let raw_mount_name = if mount_name.is_empty() {
-        Path::new(host_path.trim())
+    let raw_mount_name = if request.mount_name.is_empty() {
+        Path::new(request.host_path.trim())
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or_default()
     } else {
-        mount_name
+        request.mount_name
     };
     let clean_mount = sanitize_name(raw_mount_name);
     if clean_mount.is_empty()
@@ -161,32 +179,36 @@ pub fn prepare_add_extra_mount(
         );
     }
 
-    let expanded = expand_tilde(host_path.trim());
-    validate_extra_mount_path(&expanded, forbidden_config_paths)?;
+    let expanded = expand_tilde(request.host_path.trim());
+    validate_extra_mount_path(&expanded, request.forbidden_config_paths)?;
 
     let resolved_source = fs::canonicalize(&expanded)
         .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_err(|_| format!("Host path '{expanded}' does not exist or is not accessible."))?;
     let device_name = extra_mount_device_name(&clean_mount);
     let container_path = format!("{CONTAINER_WORKSPACE_PATH}/{clean_mount}");
 
-    if !env_found {
-        return Err(format!("Environment '{name}' was not found."));
+    if !request.has_existing_environment {
+        return Err(format!(
+            "Environment '{}' was not found.",
+            request.environment_name
+        ));
     }
-    for (existing_dev, existing_path) in existing_mounts {
+    for (existing_dev, existing_path) in request.existing_mounts {
         if existing_dev == &device_name || existing_path == &container_path {
             return Err(format!(
-                "Mount '{container_path}' already exists on '{name}'."
+                "Mount '{container_path}' already exists on '{}'.",
+                request.environment_name
             ));
         }
     }
 
     let script = add_extra_mount_script(
-        name,
+        request.environment_name,
         &device_name,
         &resolved_source,
         &container_path,
-        read_only,
+        request.is_read_only,
     );
     Ok(PreparedExtraMount {
         resolved_source,
@@ -241,17 +263,17 @@ mod tests {
             add_extra_mount_script("ct1", "mnt-data", &safe_dir, "/home/workspace/data", true);
         assert!(ro_script.contains("readonly=true shift=true"));
 
-        let rw_err = prepare_add_extra_mount(
-            "ct1",
-            false,
-            &safe_dir,
-            "data",
-            false,
-            false,
-            &[],
-            false,
-            &[],
-        );
+        let rw_err = prepare_add_extra_mount(&AddExtraMountRequest {
+            environment_name: "ct1",
+            is_busy: false,
+            host_path: &safe_dir,
+            mount_name: "data",
+            is_read_only: false,
+            has_confirmed_read_write: false,
+            forbidden_config_paths: &[],
+            has_existing_environment: false,
+            existing_mounts: &[],
+        });
         assert!(rw_err.is_err());
 
         let _ = fs::remove_dir_all(&base);

@@ -1,0 +1,19 @@
+# cargo-nextest configuration, read from the Cargo workspace root (`rust/`).
+#
+# nextest runs every test in its own process, which also isolates the tests that
+# mutate process-wide environment variables (`GoldenEnvGuard`, `secrets_failure`)
+# without needing a serial test group.
+[profile.default]
+fail-fast = false
+# Never retry: a retry would hide a flaky test instead of surfacing it.
+retries = 0
+# Fail (and kill) a test that runs longer than 240 seconds in total.
+slow-timeout = { period = "120s", terminate-after = 2 }
+
+# Reporting-only profile for `./bin/test --nextest`. It inherits the default
+# limits but marks any test over 10 seconds as slow, and the script asks for
+# `--final-status-level slow` so the slowest tests are visible in the log.
+# A slow test is surfaced, never retried and never treated as a failure.
+[profile.slow]
+inherits = "default"
+slow-timeout = { period = "10s" }

@@ -11,7 +11,7 @@ pub(crate) fn render_template(template: &str, vars: &[(&str, &str)]) -> String {
 }
 
 /// Generates a structured reverse-order rollback function and EXIT trap for `target_var` (`NAME` or `DST`).
-pub(crate) fn rollback_trap_snippet(target_var: &str) -> String {
+pub(crate) fn build_rollback_trap_snippet(target_var: &str) -> String {
     render_template(
         r#"AIBOX_DONE=0
 ROLLBACK_WS=0
@@ -88,7 +88,21 @@ else
 fi
 
 echo "@@STAGE:72:Step 3/4 — Launching isolated OS container & applying quotas..."
-script -q -e -c "incus launch \"$SOURCE_IMAGE\" \"$NAME\" ${PROFILE_ARGS[*]} ${QUOTA_ARGS[*]}" /dev/null
+# `-s` makes Incus add an instance-level root disk when no profile defines one,
+# otherwise `-d root,...` fails with "Device not found in profile devices".
+# A failed launch can still leave a created (but not started) instance behind,
+# e.g. when /dev/kvm, storage, or a quota is rejected after create. Record
+# whether the name was already taken so rollback only removes our own instance.
+INSTANCE_EXISTED=0
+if incus info "$NAME" >/dev/null 2>&1; then
+    INSTANCE_EXISTED=1
+fi
+if ! script -q -e -c "incus launch \"$SOURCE_IMAGE\" \"$NAME\" -s {{STORAGE_POOL}} ${PROFILE_ARGS[*]} ${QUOTA_ARGS[*]}" /dev/null; then
+    if [ "$INSTANCE_EXISTED" = "0" ] && incus info "$NAME" >/dev/null 2>&1; then
+        ROLLBACK_INSTANCE=1
+    fi
+    exit 1
+fi
 ROLLBACK_INSTANCE=1
 
 echo "@@STAGE:86:Step 4/4 — Mounting $WS_PATH & waiting for network IP..."
@@ -98,13 +112,8 @@ if ! incus config device add "$NAME" workspace disk source="$WORKSPACE" path="$W
     incus config device add "$NAME" workspace disk source="$WORKSPACE" path="$WS_PATH" >/dev/null
 fi
 
-if [[ "$X11" == "1" ]] && [[ -d /tmp/.X11-unix ]]; then
-    if command -v xhost >/dev/null 2>&1 && [[ -n "${DISPLAY:-}" ]]; then
-        xhost +local: >/dev/null 2>&1 || true
-    fi
-    incus config device add "$NAME" x11 disk source=/tmp/.X11-unix path=/tmp/.X11-unix >/dev/null 2>&1 || true
-fi
-
+{{X11_BLOCK}}
+{{DESKTOP_SETUP}}
 incus exec "$NAME" -- sh -c '
     mkdir -p "$1" && chmod 777 "$1" || true
     if [ -f /etc/dhcpcd.conf ] && ! grep -q "^noarp" /etc/dhcpcd.conf; then
@@ -120,7 +129,7 @@ for _ in 1 2 3 4 5; do
     sleep 1
 done
 
-AIBOX_DONE=1
+{{USER_SETUP}}AIBOX_DONE=1
 echo "@@STAGE:100:Environment ready!"
 "#;
 
