@@ -25,7 +25,7 @@ pub fn help_text(cmd: Command) -> &'static str {
             "Usage: aibox [--project <dir>] capture [--out <path>] [--window] [--wayland] [--wait <secs>] [--install] <env> -- <app...>\n\n\
              Run pre-steps, then screenshot <app...> on a private display inside <env>; the image lands in the shared download folder.\n\n\
              Options:\n\
-             \x20 --out <path>     Absolute path inside the environment (default: /home/workspace/download/screenshot.png)\n\
+             \x20 --out <path>     Absolute path inside the environment (default: /home/workspace/screenshots/screenshot.png)\n\
              \x20 --window         Crop the image to the app window instead of the full display\n\
              \x20 --wayland        Use a headless sway display for Wayland-only apps\n\
              \x20 --wait <secs>    Seconds to wait for the first window (default: 45, max: 600)\n\

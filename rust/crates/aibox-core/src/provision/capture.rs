@@ -17,26 +17,31 @@ pub const DEFAULT_CAPTURE_WAIT_SECS: u64 = 45;
 /// Upper bound keeps a capture from hanging the CLI for longer than a task would.
 pub const MAX_CAPTURE_WAIT_SECS: u64 = 600;
 
-/// Screenshots land in the shared download directory so the host reads them
-/// without `incus file pull`.
+/// Screenshots keep their own folder inside the shared workspace, so they never
+/// mix with app downloads and the host reads them without `incus file pull`.
+pub fn default_capture_dir() -> String {
+    format!("{CONTAINER_WORKSPACE_PATH}/screenshots")
+}
+
+/// Default file for a capture that does not pass `--out`.
 pub fn default_capture_path() -> String {
-    format!("{CONTAINER_WORKSPACE_PATH}/download/screenshot.png")
+    format!("{}/screenshot.png", default_capture_dir())
 }
 
 /// The helper installed into every GUI environment.
 pub const CAPTURE_HELPER_SCRIPT: &str = r#"#!/bin/sh
 # aibox-capture — screenshot a GUI app on a private display inside this environment.
 #
-#   aibox-capture --out /home/workspace/download/screenshot.png -- firefox about:blank
-#   aibox-capture --window --out /home/workspace/download/window.png -- zenity --info --text=Hi
-#   aibox-capture --wayland --out /home/workspace/download/app.png -- foot
+#   aibox-capture --out /home/workspace/screenshots/screenshot.png -- firefox about:blank
+#   aibox-capture --window --out /home/workspace/screenshots/window.png -- zenity --info --text=Hi
+#   aibox-capture --wayland --out /home/workspace/screenshots/app.png -- foot
 #
 # The display is private, so a full-screen grab is the app itself and no window
 # matching is needed. Exit 4 means the frame is blank, which is the failure mode
 # that otherwise looks like success.
 set -eu
 
-OUT=/home/workspace/download/screenshot.png
+OUT=/home/workspace/screenshots/screenshot.png
 MODE=x11
 RESOLUTION=1440x900
 WAIT_SECS=45
@@ -297,11 +302,14 @@ if [ "$MISSING" = "1" ]; then
         echo "aibox-capture: no supported package manager; install xvfb, openbox, xdotool, imagemagick, sway, and grim manually" >&2
     fi
 fi
+mkdir -p {shots}
+chmod 0777 {shots} >/dev/null 2>&1 || true
 mkdir -p /usr/local/bin
 printf '%s' {helper} > {target}
 chmod 0755 {target}
 echo "aibox-capture: helper installed at {target}"
 "#,
+        shots = default_capture_dir(),
         helper = shell_quote(CAPTURE_HELPER_SCRIPT),
         target = CAPTURE_HELPER_PATH,
     )
@@ -431,6 +439,20 @@ mod tests {
         }
         // The helper is single-quote escaped, so compare a marker rather than the raw text.
         assert!(installer.contains("#!/bin/sh"), "helper must be embedded");
+        assert!(
+            installer.contains(&format!("mkdir -p {}", default_capture_dir())),
+            "the screenshots directory must exist after provisioning"
+        );
+    }
+
+    #[test]
+    fn default_output_lives_in_its_own_screenshots_folder() {
+        assert_eq!(default_capture_dir(), "/home/workspace/screenshots");
+        assert_eq!(
+            default_capture_path(),
+            "/home/workspace/screenshots/screenshot.png"
+        );
+        assert!(!default_capture_path().contains("/download/"));
     }
 
     #[test]
@@ -447,7 +469,7 @@ mod tests {
     }
 
     #[test]
-    fn helper_default_output_matches_the_shared_download_directory() {
+    fn helper_default_output_matches_the_shared_screenshots_directory() {
         assert!(CAPTURE_HELPER_SCRIPT.contains(&default_capture_path()));
         assert!(default_capture_path().starts_with(CONTAINER_WORKSPACE_PATH));
     }
@@ -533,7 +555,7 @@ mod tests {
             "--text=Hi there".to_string(),
         ];
         let argv = build_capture_argv(&CaptureCommandSpec {
-            out_path: "/home/workspace/download/shot.png",
+            out_path: "/home/workspace/screenshots/shot.png",
             capture_window: true,
             wayland: false,
             wait_secs: 20,
@@ -544,7 +566,7 @@ mod tests {
             vec![
                 "/usr/local/bin/aibox-capture",
                 "--out",
-                "/home/workspace/download/shot.png",
+                "/home/workspace/screenshots/shot.png",
                 "--window",
                 "--wait",
                 "20",
@@ -591,9 +613,9 @@ mod tests {
         assert_eq!(
             map_capture_path_to_host(
                 "/home/user/aibox/workspaces/box",
-                "/home/workspace/download/a.png"
+                "/home/workspace/screenshots/a.png"
             ),
-            Some("/home/user/aibox/workspaces/box/download/a.png".to_string())
+            Some("/home/user/aibox/workspaces/box/screenshots/a.png".to_string())
         );
         assert_eq!(
             map_capture_path_to_host("/home/user/ws/", "/home/workspace"),
@@ -612,8 +634,8 @@ mod tests {
     #[test]
     fn out_path_validation_requires_an_absolute_path() {
         assert_eq!(
-            validate_capture_out_path("/home/workspace/download/a.png"),
-            Ok("/home/workspace/download/a.png".to_string())
+            validate_capture_out_path("/home/workspace/screenshots/a.png"),
+            Ok("/home/workspace/screenshots/a.png".to_string())
         );
         for raw in ["", "   ", "shot.png", "./shot.png"] {
             assert!(validate_capture_out_path(raw).is_err(), "{raw} must fail");
