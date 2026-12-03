@@ -1,5 +1,6 @@
 use crate::cli::commands::completions::ShellKind;
 use crate::cli::{Command, ExitCode, ParsedArgs};
+use crate::provision::capture::{validate_capture_out_path, validate_capture_wait_secs};
 use crate::util::names::sanitize_name;
 
 pub fn parse_command_name(token: &str) -> Command {
@@ -10,6 +11,7 @@ pub fn parse_command_name(token: &str) -> Command {
         "check" => Command::Check,
         "enter" => Command::Enter,
         "exec" => Command::Exec,
+        "capture" => Command::Capture,
         "start" => Command::Start,
         "stop" => Command::Stop,
         "snapshot" => Command::Snapshot,
@@ -121,7 +123,10 @@ pub fn parse_args(args: &[String]) -> ParsedArgs {
 
         if arg == "--" && !after_double_dash {
             saw_double_dash = true;
-            if parsed.command == Command::Exec || parsed.command == Command::Run {
+            if parsed.command == Command::Exec
+                || parsed.command == Command::Run
+                || parsed.command == Command::Capture
+            {
                 parsing_exec_tail = true;
             } else {
                 after_double_dash = true;
@@ -185,6 +190,64 @@ pub fn parse_args(args: &[String]) -> ParsedArgs {
                     );
                 }
                 parsed.theme_path = val.to_string();
+                i += 1;
+                continue;
+            }
+            if arg == "--out" {
+                if i + 1 >= args.len() || args[i + 1].trim().is_empty() {
+                    return make_usage_error("--out requires a file path.", Command::Capture);
+                }
+                i += 1;
+                match validate_capture_out_path(&args[i]) {
+                    Ok(path) => parsed.capture_out_path = path,
+                    Err(msg) => return make_usage_error(msg, Command::Capture),
+                }
+                i += 1;
+                continue;
+            }
+            if let Some(val) = arg.strip_prefix("--out=") {
+                match validate_capture_out_path(val) {
+                    Ok(path) => parsed.capture_out_path = path,
+                    Err(msg) => return make_usage_error(msg, Command::Capture),
+                }
+                i += 1;
+                continue;
+            }
+            if arg == "--wait" {
+                if i + 1 >= args.len() || args[i + 1].trim().is_empty() {
+                    return make_usage_error(
+                        "--wait requires a number of seconds.",
+                        Command::Capture,
+                    );
+                }
+                i += 1;
+                match validate_capture_wait_secs(&args[i]) {
+                    Ok(secs) => parsed.capture_wait_secs = Some(secs),
+                    Err(msg) => return make_usage_error(msg, Command::Capture),
+                }
+                i += 1;
+                continue;
+            }
+            if let Some(val) = arg.strip_prefix("--wait=") {
+                match validate_capture_wait_secs(val) {
+                    Ok(secs) => parsed.capture_wait_secs = Some(secs),
+                    Err(msg) => return make_usage_error(msg, Command::Capture),
+                }
+                i += 1;
+                continue;
+            }
+            if arg == "--window" {
+                parsed.capture_window = true;
+                i += 1;
+                continue;
+            }
+            if arg == "--wayland" {
+                parsed.capture_wayland = true;
+                i += 1;
+                continue;
+            }
+            if arg == "--install" {
+                parsed.capture_install = true;
                 i += 1;
                 continue;
             }
@@ -452,6 +515,11 @@ pub fn parse_args(args: &[String]) -> ParsedArgs {
         || !parsed.from_template.is_empty()
         || parsed.keep_on_fail
         || !parsed.output_path.is_empty()
+        || !parsed.capture_out_path.is_empty()
+        || parsed.capture_window
+        || parsed.capture_wayland
+        || parsed.capture_install
+        || parsed.capture_wait_secs.is_some()
         || !parsed.theme_path.is_empty();
 
     if parsed.command == Command::Help {
@@ -508,6 +576,18 @@ pub fn parse_args(args: &[String]) -> ParsedArgs {
     }
     if !parsed.theme_path.is_empty() && parsed.command != Command::Theme {
         return make_usage_error("--theme-dir is only supported for 'theme'.", parsed.command);
+    }
+    if (!parsed.capture_out_path.is_empty()
+        || parsed.capture_window
+        || parsed.capture_wayland
+        || parsed.capture_install
+        || parsed.capture_wait_secs.is_some())
+        && parsed.command != Command::Capture
+    {
+        return make_usage_error(
+            "--out, --window, --wayland, --wait, and --install are only supported for 'capture'.",
+            parsed.command,
+        );
     }
     if parsed.timeout_secs.is_some() && parsed.command != Command::Exec {
         return make_usage_error("--timeout is only supported for 'exec'.", parsed.command);
@@ -583,6 +663,25 @@ pub fn parse_args(args: &[String]) -> ParsedArgs {
                 return make_usage_error("Missing command after '--'.", Command::Exec);
             }
             parsed.env_name = positionals[0].clone();
+        }
+        Command::Capture => {
+            if positionals.is_empty() || positionals.len() > 1 {
+                return make_usage_error(
+                    "capture requires <env> and '-- <app...>' (or --install alone).",
+                    Command::Capture,
+                );
+            }
+            parsed.env_name = positionals[0].clone();
+            if saw_double_dash {
+                if parsed.exec_command.is_empty() {
+                    return make_usage_error("Missing command after '--'.", Command::Capture);
+                }
+            } else if !parsed.capture_install {
+                return make_usage_error(
+                    "capture requires '--' before the app command: aibox capture <env> -- <app...>",
+                    Command::Capture,
+                );
+            }
         }
         Command::Run => {
             if !parsed.ephemeral || parsed.from_template.is_empty() {
@@ -800,6 +899,86 @@ mod tests {
         assert!(p2.valid);
         assert_eq!(p2.command, Command::Run);
         assert_eq!(p2.exec_command, svec(&["git", "gc", "--keep"]));
+    }
+
+    #[test]
+    fn capture_parses_flags_env_and_app_command() {
+        let parsed = parse_args(&svec(&[
+            "capture",
+            "--out",
+            "/home/workspace/download/a.png",
+            "--window",
+            "--wait",
+            "90",
+            "box",
+            "--",
+            "zenity",
+            "--info",
+        ]));
+        assert!(parsed.valid, "{}", parsed.error_message);
+        assert_eq!(parsed.command, Command::Capture);
+        assert_eq!(parsed.env_name, "box");
+        assert_eq!(parsed.capture_out_path, "/home/workspace/download/a.png");
+        assert!(parsed.capture_window);
+        assert!(!parsed.capture_wayland);
+        assert_eq!(parsed.capture_wait_secs, Some(90));
+        assert_eq!(parsed.exec_command, svec(&["zenity", "--info"]));
+
+        let wayland = parse_args(&svec(&[
+            "capture",
+            "--wayland",
+            "--wait=30",
+            "box",
+            "--",
+            "foot",
+        ]));
+        assert!(wayland.valid, "{}", wayland.error_message);
+        assert!(wayland.capture_wayland);
+        assert_eq!(wayland.capture_wait_secs, Some(30));
+        assert_eq!(wayland.capture_out_path, "");
+    }
+
+    #[test]
+    fn capture_install_alone_needs_no_app_command() {
+        let parsed = parse_args(&svec(&["capture", "--install", "box"]));
+        assert!(parsed.valid, "{}", parsed.error_message);
+        assert!(parsed.capture_install);
+        assert_eq!(parsed.env_name, "box");
+        assert!(parsed.exec_command.is_empty());
+    }
+
+    #[test]
+    fn capture_rejects_missing_env_double_dash_and_bad_values() {
+        for argv in [
+            vec!["capture"],
+            vec!["capture", "box"],
+            vec!["capture", "box", "--"],
+            vec!["capture", "a", "b", "--", "x"],
+            vec!["capture", "--out", "relative.png", "box", "--", "x"],
+            vec!["capture", "--wait", "0", "box", "--", "x"],
+            vec!["capture", "--wait", "601", "box", "--", "x"],
+        ] {
+            let parsed = parse_args(&svec(&argv));
+            assert!(!parsed.valid, "expected usage error for {argv:?}");
+            assert_eq!(parsed.exit_code, ExitCode::Usage.as_i32());
+        }
+    }
+
+    #[test]
+    fn capture_flags_are_rejected_for_other_commands() {
+        for argv in [
+            vec!["list", "--window"],
+            vec!["exec", "--wayland", "box", "--", "true"],
+            vec!["capture", "--install", "box"],
+        ] {
+            let parsed = parse_args(&svec(&argv));
+            if argv[0] == "capture" {
+                assert!(parsed.valid);
+                continue;
+            }
+            assert!(!parsed.valid, "expected usage error for {argv:?}");
+            assert_eq!(parsed.exit_code, ExitCode::Usage.as_i32());
+        }
     }
 
     #[test]

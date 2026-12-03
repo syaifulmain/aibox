@@ -21,6 +21,16 @@ pub fn help_text(cmd: Command) -> &'static str {
              \x20 --timeout <dur>   Terminate the command after <dur> (e.g. 30s, 15m, 1h30m; max 24h)\n\
              \x20 --summary         Print package, service, and port changes after the command\n"
         }
+        Command::Capture => {
+            "Usage: aibox [--project <dir>] capture [--out <path>] [--window] [--wayland] [--wait <secs>] [--install] <env> -- <app...>\n\n\
+             Run pre-steps, then screenshot <app...> on a private display inside <env>; the image lands in the shared download folder.\n\n\
+             Options:\n\
+             \x20 --out <path>     Absolute path inside the environment (default: /home/workspace/download/screenshot.png)\n\
+             \x20 --window         Crop the image to the app window instead of the full display\n\
+             \x20 --wayland        Use a headless sway display for Wayland-only apps\n\
+             \x20 --wait <secs>    Seconds to wait for the first window (default: 45, max: 600)\n\
+             \x20 --install        Provision the capture tooling first, then capture (omit '-- <app...>' to only install)\n"
+        }
         Command::Start => {
             "Usage: aibox [--project <dir>] start <env>\n\n\
              Start <env> with AIBox auto-snapshot and network allowlist refresh rules.\n"
@@ -91,6 +101,8 @@ pub fn help_text(cmd: Command) -> &'static str {
              \x20 check [--fix] [--json]                              Check/repair host setup\n\
              \x20 enter <env>                                         Open interactive shell in /home/workspace\n\
              \x20 exec [--timeout <dur>] [--summary] <env> -- <cmd...> Run command in /home/workspace\n\
+             \x20 capture [--out <path>] [--window] [--wayland] <env> -- <app...>\n\
+             \x20                                                     Screenshot a GUI app inside the environment\n\
              \x20 start <env>                                         Start environment\n\
              \x20 stop <env>                                          Stop environment\n\
              \x20 snapshot <env> [name]                               Create paired OS + /home/workspace snapshot\n\

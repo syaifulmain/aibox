@@ -1,4 +1,5 @@
 pub mod autostart;
+pub mod capture;
 pub mod clone;
 pub mod create;
 pub mod error;

@@ -299,6 +299,7 @@ pub fn execute_with(
         Command::List => env::run_list(&mut engine, io, runner),
         Command::Enter => env::run_enter(&mut engine, parsed, io, runner),
         Command::Exec => env::run_exec(&mut engine, parsed, io, runner),
+        Command::Capture => env::run_capture(&mut engine, parsed, io, runner),
         Command::Start => env::run_start(&mut engine, parsed, io, runner),
         Command::Stop => env::run_stop(&mut engine, parsed, io, runner),
         Command::Snapshot => snapshot::run_snapshot(&mut engine, parsed, io, runner),

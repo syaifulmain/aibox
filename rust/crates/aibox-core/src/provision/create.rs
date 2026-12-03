@@ -6,6 +6,7 @@ use crate::display::{
     set_dbus_mode_script, set_desktop_mode_script, set_extra_devices_script, AudioMode, DbusMode,
     DesktopMode, ExtraDeviceToggles, HostAudio, HostDbus, HostDevices, HostSession,
 };
+use crate::provision::capture::build_capture_setup_snippet;
 use crate::provision::templates::{
     build_rollback_trap_snippet, render_template, CREATE_SCRIPT_TEMPLATE,
 };
@@ -115,6 +116,13 @@ pub fn build_create_environment_script(spec: &CreateScriptSpec<'_>) -> String {
         DisplayBridgeSetup::LegacyX11Socket => (LEGACY_X11_BLOCK, ""),
     };
 
+    // Capture tooling follows the desktop bridge: GUI containers only, never VMs.
+    let capture_setup = if spec.has_x11 && !spec.is_vm {
+        build_capture_setup_snippet()
+    } else {
+        String::new()
+    };
+
     render_template(
         CREATE_SCRIPT_TEMPLATE,
         &[
@@ -133,6 +141,7 @@ pub fn build_create_environment_script(spec: &CreateScriptSpec<'_>) -> String {
             ("WORKSPACE_CREATE", &workspace_snippet),
             ("X11_BLOCK", x11_block),
             ("DESKTOP_SETUP", session_setup),
+            ("CAPTURE_SETUP", &capture_setup),
             ("USER_SETUP", spec.user_setup_snippet),
         ],
     )
@@ -415,6 +424,43 @@ mod tests {
             "unexpected log: {log}"
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn capture_spec(has_x11: bool, is_vm: bool) -> CreateScriptSpec<'static> {
+        CreateScriptSpec {
+            environment_name: "box",
+            local_alias: "aibox-ubuntu",
+            remote_image: "images:ubuntu/24.04",
+            host_workspace_path: "/tmp/ws",
+            cache_base_path: "/tmp/cache",
+            profile_flags: "-p default -p ai-gui",
+            quotas: ResourceQuotasSpec {
+                cpu_cores: 4,
+                ram_limit_spec: "6GiB",
+                disk_quota_spec: "35GiB",
+                process_limit: "",
+                io_limit: "",
+                swap_limit: "",
+            },
+            has_x11,
+            is_vm,
+            display_bridge: DisplayBridgeSetup::LegacyX11Socket,
+            user_setup_snippet: "",
+        }
+    }
+
+    #[test]
+    fn create_script_provisions_capture_tooling_only_for_gui_containers() {
+        let gui = build_create_environment_script(&capture_spec(true, false));
+        assert!(gui.contains("/usr/local/bin/aibox-capture"));
+        assert!(gui.contains("aibox capture --install"));
+        assert!(gui.contains("shot"));
+
+        let headless = build_create_environment_script(&capture_spec(false, false));
+        assert!(!headless.contains("aibox-capture"));
+
+        let vm = build_create_environment_script(&capture_spec(true, true));
+        assert!(!vm.contains("aibox-capture"), "VMs stay headless");
     }
 
     #[test]
