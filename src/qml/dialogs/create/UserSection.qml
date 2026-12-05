@@ -6,18 +6,12 @@ import "../../components"
 ColumnLayout {
     id: root
     property QtObject app: null
+    readonly property string summary: root.app.newEnvCreateUser
+                                       ? root.app.newEnvUserName
+                                       : qsTr("root only")
 
-    visible: !root.app.createFromTemplate
     Layout.fillWidth: true
     spacing: Style.gapSm
-
-    Text {
-        text: qsTr("Default User")
-        color: theme.textPrimary
-        font.family: Style.fontSans
-        font.pixelSize: Style.fontBody
-        font.weight: Font.Medium
-    }
 
     RowLayout {
         Layout.fillWidth: true

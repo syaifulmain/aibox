@@ -179,6 +179,7 @@ pub fn run_up(
         is_vm: launch.is_vm,
         display_bridge: DisplayBridgeSetup::LegacyX11Socket,
         user_setup_snippet: "",
+        tool_packs: &[],
     });
     let reconcile = reconcile_manifest_script(&manifest, &[]);
     let full_script = format!("{create_script}\n{reconcile}");

@@ -188,6 +188,23 @@ Window {
                 CheckRow { text: "Checked option"; checked: true }
                 CheckRow { text: "Danger confirmation"; checked: true; danger: true }
                 CheckRow { text: "Disabled option"; checked: false; disabled: true }
+                CheckRow {
+                    text: "Option with description"
+                    description: "Second line for a capability or a cost hint"
+                    checked: false
+                }
+                CollapsibleSection {
+                    title: "Collapsed section"
+                    summary: "current choice"
+                    Layout.columnSpan: 2
+
+                    Text {
+                        text: "Body content appears only while the section is open."
+                        color: theme.textMuted
+                        font.family: Style.fontSans
+                        font.pixelSize: Style.fontSmall
+                    }
+                }
                 MenuRow { label: "Normal action"; detail: "Secondary description" }
                 MenuRow { label: "Danger action"; detail: "Irreversible operation"; danger: true }
                 MenuRow { label: "Disabled action"; detail: "Currently unavailable"; disabled: true }

@@ -32,8 +32,10 @@ Rectangle {
     Accessible.description: root.accessibleDescription
     Accessible.checked: root.selected
 
-    height: chipHeight
-    width: label.implicitWidth + horizontalPadding
+    // Implicit sizes, not width/height: chips live in layouts, and binding width
+    // to the label made a chip shrink as soon as its text or weight changed.
+    implicitHeight: chipHeight
+    implicitWidth: label.implicitWidth + horizontalPadding
     radius: Math.min(chipRadius, theme.radius)
     opacity: root.disabled ? Style.opacityDisabled : 1.0
     color: selected ? selectedFill : (isHovered ? theme.surfaceRaised : fillColor)

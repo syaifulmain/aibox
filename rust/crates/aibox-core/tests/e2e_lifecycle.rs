@@ -61,6 +61,7 @@ fn build_create_script(fake: &FakeIncus, name: &str, workspace: &Path) -> String
         is_vm: false,
         display_bridge: DisplayBridgeSetup::SessionBridge(""),
         user_setup_snippet: "",
+        tool_packs: &[],
     })
 }
 

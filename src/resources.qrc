@@ -19,6 +19,7 @@
         <file alias="components/SelectCard.qml">qml/components/SelectCard.qml</file>
         <file alias="components/SegmentedTabs.qml">qml/components/SegmentedTabs.qml</file>
         <file alias="components/CheckRow.qml">qml/components/CheckRow.qml</file>
+        <file alias="components/CollapsibleSection.qml">qml/components/CollapsibleSection.qml</file>
         <file alias="components/MenuRow.qml">qml/components/MenuRow.qml</file>
         <file alias="components/ResourceMeterCard.qml">qml/components/ResourceMeterCard.qml</file>
         <file alias="components/ActionButton.qml">qml/components/ActionButton.qml</file>
@@ -37,6 +38,7 @@
         <file alias="dialogs/create/OsPickerSection.qml">qml/dialogs/create/OsPickerSection.qml</file>
         <file alias="dialogs/create/ResourceSection.qml">qml/dialogs/create/ResourceSection.qml</file>
         <file alias="dialogs/create/UserSection.qml">qml/dialogs/create/UserSection.qml</file>
+        <file alias="dialogs/create/ToolingSection.qml">qml/dialogs/create/ToolingSection.qml</file>
         <file alias="dialogs/EditQuotasDialog.qml">qml/dialogs/EditQuotasDialog.qml</file>
         <file alias="dialogs/EgressDialog.qml">qml/dialogs/EgressDialog.qml</file>
         <file alias="dialogs/EnvironmentActionsDialog.qml">qml/dialogs/EnvironmentActionsDialog.qml</file>

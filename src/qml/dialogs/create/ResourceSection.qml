@@ -5,6 +5,7 @@ import "../../components"
 // Disk, RAM, CPU, process, and I/O limits plus storage pool overcommit warning.
 ColumnLayout {
     id: root
+    objectName: "createResourceSection"
     property QtObject app: null
     readonly property bool isVmPreset: {
         const items = backend.presets || []
@@ -23,6 +24,11 @@ ColumnLayout {
             out.unshift(root.app.newEnvSwap)
         return out
     }
+
+    readonly property string summary: qsTr("%1 · %2 RAM · %3 cores")
+                                        .arg(root.app.newEnvDisk)
+                                        .arg(root.app.newEnvRam)
+                                        .arg(root.app.newEnvCpu)
 
     Layout.fillWidth: true
     spacing: Style.padCard

@@ -1,10 +1,12 @@
 //! Screenshot tooling for GUI environments.
 //!
 //! The helper runs a GUI app on a display created inside the environment itself,
-//! so a full-screen grab is the app and never the host desktop. GUI containers
-//! get the helper and its packages at create time; `aibox capture --install`
-//! provisions an environment that predates the feature.
+//! so a full-screen grab is the app and never the host desktop. Every GUI
+//! container gets the helper during create; the display packages are the
+//! `capture` tool pack, which the caller opts into or the helper installs on
+//! its first run.
 
+use crate::provision::tooling::{build_tool_pack_install_script, CAPTURE_TOOL_PACK_ID};
 use crate::util::shell::shell_quote;
 
 /// Absolute path of the helper inside the environment.
@@ -35,7 +37,12 @@ pub fn default_capture_path(container_workspace_path: &str) -> String {
 
 /// The helper script rendered with the environment's screenshot folder.
 pub fn capture_helper_script(container_workspace_path: &str) -> String {
-    CAPTURE_HELPER_SCRIPT.replace("{{SHOTS}}", &default_capture_dir(container_workspace_path))
+    CAPTURE_HELPER_SCRIPT
+        .replace("{{SHOTS}}", &default_capture_dir(container_workspace_path))
+        .replace(
+            "{{INSTALL_TOOLS}}",
+            &build_tool_pack_install_script(&[CAPTURE_TOOL_PACK_ID.to_string()]),
+        )
 }
 
 /// The helper installed into every GUI environment.
@@ -104,8 +111,19 @@ esac
 
 require_tool() {
     command -v "$1" >/dev/null 2>&1 && return 0
+    # The tool pack is optional at create time, so the first capture installs it.
+    if [ "${AIBOX_CAPTURE_TRIED_INSTALL:-0}" = "0" ] && [ "${AIBOX_CAPTURE_NO_INSTALL:-0}" != "1" ]; then
+        AIBOX_CAPTURE_TRIED_INSTALL=1
+        echo "aibox-capture: installing the missing display tooling (first run only)" >&2
+        install_tools
+        command -v "$1" >/dev/null 2>&1 && return 0
+    fi
     echo "aibox-capture: missing $1; provision it with: aibox capture --install <env>" >&2
     exit 3
+}
+
+install_tools() {
+{{INSTALL_TOOLS}}
 }
 
 RT=$(mktemp -d "${TMPDIR:-/tmp}/aibox-capture.XXXXXX")
@@ -285,34 +303,11 @@ capture
 printf '%s %s sd=%s mode=%s\n' "$(identify -format "%wx%h" "$OUT")" "$OUT" "$sd" "$MODE"
 "#;
 
-/// Guest-side installer: packages by detected manager, then the helper itself.
-///
-/// Every step tolerates failure so a create never fails on a missing mirror; the
-/// capture command then reports the missing tool and points at `--install`.
-pub fn build_capture_install_script(container_workspace_path: &str) -> String {
+/// Writes the helper and its screenshots folder. Cheap by design: no package
+/// manager, no network, so every GUI create can afford it.
+pub fn build_capture_helper_setup_script(container_workspace_path: &str) -> String {
     format!(
-        r#"set -u
-MISSING=0
-for tool in Xvfb openbox xdotool convert identify grim; do
-    command -v "$tool" >/dev/null 2>&1 || MISSING=1
-done
-if [ "$MISSING" = "1" ]; then
-    if command -v apt-get >/dev/null 2>&1; then
-        DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null 2>&1 || true
-        DEBIAN_FRONTEND=noninteractive apt-get install -y -qq xvfb openbox xdotool imagemagick sway grim dbus >/dev/null 2>&1 || echo "aibox-capture: package install failed; retry aibox capture --install when the network is reachable" >&2
-    elif command -v pacman >/dev/null 2>&1; then
-        pacman -Sy --noconfirm --needed xorg-server-xvfb openbox xdotool imagemagick sway grim dbus >/dev/null 2>&1 || echo "aibox-capture: package install failed; retry aibox capture --install when the network is reachable" >&2
-    elif command -v dnf >/dev/null 2>&1; then
-        dnf install -y xorg-x11-server-Xvfb openbox xdotool ImageMagick sway grim dbus-tools >/dev/null 2>&1 || echo "aibox-capture: package install failed; retry aibox capture --install when the network is reachable" >&2
-    elif command -v microdnf >/dev/null 2>&1; then
-        microdnf install -y xorg-x11-server-Xvfb openbox xdotool ImageMagick sway grim dbus-tools >/dev/null 2>&1 || echo "aibox-capture: package install failed; retry aibox capture --install when the network is reachable" >&2
-    elif command -v apk >/dev/null 2>&1; then
-        apk add --no-cache xvfb openbox xdotool imagemagick sway grim dbus >/dev/null 2>&1 || echo "aibox-capture: package install failed; retry aibox capture --install when the network is reachable" >&2
-    else
-        echo "aibox-capture: no supported package manager; install xvfb, openbox, xdotool, imagemagick, sway, and grim manually" >&2
-    fi
-fi
-mkdir -p {shots}
+        r#"mkdir -p {shots}
 chmod 0777 {shots} >/dev/null 2>&1 || true
 mkdir -p /usr/local/bin
 printf '%s' {helper} > {target}
@@ -325,15 +320,31 @@ echo "aibox-capture: helper installed at {target}"
     )
 }
 
-/// Create-script step that provisions the helper in a GUI container. A failure
-/// only warns, because an offline create must still finish.
-pub fn build_capture_setup_snippet(container_workspace_path: &str) -> String {
+/// Guest-side installer used by `aibox capture --install`: the capture tool
+/// pack's packages, then the helper itself.
+///
+/// Every step tolerates failure so a create never fails on a missing mirror; the
+/// capture command then reports the missing tool and points at `--install`.
+pub fn build_capture_install_script(container_workspace_path: &str) -> String {
     format!(
-        "echo \"@@STAGE:94:Installing screenshot tooling (Xvfb, openbox, sway)...\"\n\
-         if ! incus exec \"$NAME\" -- sh -c {} >/dev/null 2>&1; then\n    \
-         echo \"[warn] Screenshot tooling was not installed; run: aibox capture --install $NAME\" >&2\n\
+        "set -u\n{packages}\n{helper}",
+        packages = build_tool_pack_install_script(&[CAPTURE_TOOL_PACK_ID.to_string()]),
+        helper = build_capture_helper_setup_script(container_workspace_path),
+    )
+}
+
+/// Create-script step that writes the helper into a GUI container. A failure
+/// only warns, because an offline create must still finish.
+///
+/// The display packages are a separate optional step (`provision::tooling`), so
+/// this one stays a few file writes and never touches the network.
+pub fn build_capture_helper_setup_snippet(container_workspace_path: &str) -> String {
+    format!(
+        "echo \"@@STAGE:94:Installing screenshot helper (aibox-capture)...\"\n\
+         if ! incus exec \"$NAME\" -- sh -c {}; then\n    \
+         echo \"[warn] Screenshot helper was not installed; run: aibox capture --install $NAME\" >&2\n\
          fi\n",
-        shell_quote(&build_capture_install_script(container_workspace_path))
+        shell_quote(&build_capture_helper_setup_script(container_workspace_path))
     )
 }
 
@@ -476,6 +487,31 @@ mod tests {
     }
 
     #[test]
+    fn helper_embeds_its_own_tool_installer() {
+        let helper = capture_helper_script(WORKSPACE);
+        assert!(!helper.contains("{{"), "placeholder left unrendered");
+        assert!(helper.contains("install_tools() {"));
+        assert!(helper.contains("apt-get install -y -qq"));
+        assert!(helper.contains("AIBOX_CAPTURE_NO_INSTALL"));
+
+        let dir = std::env::temp_dir().join(format!("aibox-helper-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("aibox-capture");
+        fs::write(&path, &helper).expect("write helper");
+        let status = Command::new("/bin/sh")
+            .arg("-n")
+            .arg(&path)
+            .status()
+            .expect("sh -n");
+        let _ = fs::remove_dir_all(&dir);
+        assert!(
+            status.success(),
+            "the rendered helper must be valid POSIX sh"
+        );
+    }
+
+    #[test]
     fn helper_is_posix_sh_with_a_private_display_and_blank_frame_detection() {
         assert!(CAPTURE_HELPER_SCRIPT.starts_with("#!/bin/sh\n"));
         assert!(CAPTURE_HELPER_SCRIPT.contains("Xvfb"));
@@ -504,16 +540,21 @@ mod tests {
     }
 
     #[test]
-    fn setup_snippet_runs_the_installer_and_never_fails_the_create() {
-        let snippet = build_capture_setup_snippet(WORKSPACE);
+    fn helper_setup_snippet_writes_the_helper_and_never_fails_the_create() {
+        let snippet = build_capture_helper_setup_snippet(WORKSPACE);
         assert!(snippet.contains("incus exec \"$NAME\" -- sh -c "));
         assert!(snippet.contains("aibox capture --install"));
         assert!(snippet.contains("@@STAGE:94"));
-        assert!(snippet.contains("|| ") || snippet.contains("if ! incus exec"));
+        assert!(
+            !snippet.contains("@@STAGE:96"),
+            "packages are a separate step"
+        );
+        assert_eq!(snippet.matches("incus exec").count(), 1);
+        assert!(snippet.contains("if ! incus exec"));
     }
 
     #[test]
-    fn setup_snippet_hands_the_installer_to_sh_verbatim() {
+    fn helper_setup_snippet_hands_the_script_to_sh_verbatim() {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .expect("clock")
@@ -541,7 +582,7 @@ mod tests {
         );
         let status = Command::new("/bin/bash")
             .arg("-c")
-            .arg(build_capture_setup_snippet(WORKSPACE))
+            .arg(build_capture_helper_setup_snippet(WORKSPACE))
             .env("PATH", path_env)
             .env("NAME", "box")
             .env("AIBOX_ARGS_OUT", &args_path)
@@ -563,9 +604,9 @@ mod tests {
                 "--".to_string(),
                 "sh".to_string(),
                 "-c".to_string(),
-                build_capture_install_script(WORKSPACE),
+                build_capture_helper_setup_script(WORKSPACE),
             ],
-            "nested quoting must hand the installer to sh unchanged"
+            "nested quoting must hand the script to sh unchanged"
         );
         let _ = fs::remove_dir_all(&dir);
     }

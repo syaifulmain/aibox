@@ -8,6 +8,7 @@ Rectangle {
     property bool disabled: false
     property int rowHeight: Style.rowHeight
     property string text: ""
+    property string description: ""
     property bool danger: false
     property string accessibleDescription: ""
     signal toggled()
@@ -21,7 +22,7 @@ Rectangle {
     Accessible.checked: root.checked
 
     Layout.fillWidth: true
-    implicitHeight: Math.max(root.rowHeight, checkText.implicitHeight + Style.padCard)
+    implicitHeight: Math.max(root.rowHeight, checkCol.implicitHeight + Style.padCard)
     Layout.preferredHeight: implicitHeight
     radius: Math.min(Style.radiusMd, theme.radius)
     opacity: root.disabled ? Style.opacityDisabled : 1.0
@@ -59,14 +60,29 @@ Rectangle {
             }
         }
 
-        Text {
-            id: checkText
+        ColumnLayout {
+            id: checkCol
             Layout.fillWidth: true
-            wrapMode: Text.WordWrap
-            text: root.text
-            color: root.disabled ? theme.textDisabled : theme.textPrimary
-            font.family: Style.fontSans
-            font.pixelSize: Style.fontBody
+            spacing: Style.gapXs
+
+            Text {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: root.text
+                color: root.disabled ? theme.textDisabled : theme.textPrimary
+                font.family: Style.fontSans
+                font.pixelSize: Style.fontBody
+            }
+
+            Text {
+                visible: root.description.length > 0
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: root.description
+                color: theme.textMuted
+                font.family: Style.fontSans
+                font.pixelSize: Style.fontCaption
+            }
         }
     }
 

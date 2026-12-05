@@ -2,7 +2,7 @@ use std::path::Path;
 use std::pin::Pin;
 
 use cxx_qt::{CxxQtType, Threading};
-use cxx_qt_lib::QString;
+use cxx_qt_lib::{QString, QStringList};
 
 use aibox_core::display::host_uid;
 use aibox_core::incus::list::environment_by_name;
@@ -48,6 +48,7 @@ impl qobject::Backend {
         create_user: bool,
         login_user: &QString,
         user_sudo: bool,
+        tool_packs: &QStringList,
     ) {
         let existing_names = self.existing_environment_names();
         let new_user = if create_user {
@@ -68,6 +69,7 @@ impl qobject::Backend {
         let io_limit_text = io_limit.to_string();
         let swap_limit_text = swap_limit.to_string();
         let workspace_parent_text = workspace_parent.to_string();
+        let tool_pack_ids: Vec<String> = tool_packs.iter().map(|pack| pack.to_string()).collect();
 
         let plan = match prepare_create_environment(&CreateEnvironmentRequest {
             is_busy: *self.busy(),
@@ -90,6 +92,7 @@ impl qobject::Backend {
             workspace_base: &self.engine.config.workspace_base,
             os_storage_path: &self.engine.config.os_storage_path,
             new_user: new_user.as_ref(),
+            tool_packs: &tool_pack_ids,
         }) {
             Ok(plan) => plan,
             Err(err) => {

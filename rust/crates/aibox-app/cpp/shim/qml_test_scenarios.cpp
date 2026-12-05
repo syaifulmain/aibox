@@ -5,6 +5,7 @@
 
 #include <cstdio>
 #include <QFile>
+#include <QJSValue>
 #include <QMetaObject>
 #include <QQuickItem>
 #include <QQuickWindow>
@@ -20,6 +21,22 @@
 using namespace qmltest;
 
 namespace {
+
+/// Reads a `property var` string list from the window: QML arrays arrive as a
+/// QJSValue, not a QStringList.
+QStringList window_string_list(QQuickWindow *win, const char *name) {
+    const QVariant value = win->property(name);
+    if (value.canConvert<QStringList>() && value.metaType().id() == QMetaType::QStringList)
+        return value.toStringList();
+    QStringList out;
+    const QJSValue js = value.value<QJSValue>();
+    if (!js.isArray())
+        return out;
+    const int length = js.property(QStringLiteral("length")).toInt();
+    for (int i = 0; i < length; ++i)
+        out.append(js.property(i).toString());
+    return out;
+}
 
 bool expect(bool condition, const QString &message, QString &err) {
     if (condition)
@@ -202,6 +219,187 @@ int scenario_create_validation(QQuickWindow *win, Backend &backend, QString &err
             return 1;
         }
         backend.clearError();
+    }
+
+    win->setProperty("createVisible", false);
+    pump_events();
+    return 0;
+}
+
+// A template clone inherits the template's resources, so the quota pickers and
+// the optional tooling belong to the fresh-OS form only.
+int scenario_create_template_mode(QQuickWindow *win, Backend &backend, QString &err) {
+    win->setProperty("createVisible", true);
+    pump_events(80);
+
+    QQuickItem *scroll = wait_for_visible_item(win, QStringLiteral("createFormScroll"));
+    QQuickItem *flickable = scroll ? find_first_flickable(scroll) : nullptr;
+    if (!require_item(scroll, QStringLiteral("createFormScroll"), err)
+        || !require_item(flickable, QStringLiteral("createFormScroll flickable"), err))
+        return 1;
+
+    QQuickItem *fresh = wait_for_visible_item(win, QStringLiteral("createSourceMode_fresh"));
+    QQuickItem *from_template = wait_for_visible_item(win, QStringLiteral("createSourceMode_template"));
+    const char *group_names[] = {"createOsGroup", "createResourcesGroup", "createUserGroup",
+                                 "createToolingGroup"};
+    QQuickItem *groups[4] = {nullptr, nullptr, nullptr, nullptr};
+    for (int i = 0; i < 4; ++i) {
+        groups[i] = wait_for_visible_item(win, QString::fromLatin1(group_names[i]));
+        if (!require_item(groups[i], QString::fromLatin1(group_names[i]), err))
+            return 1;
+    }
+    if (!require_item(fresh, QStringLiteral("createSourceMode_fresh"), err)
+        || !require_item(from_template, QStringLiteral("createSourceMode_template"), err))
+        return 1;
+
+    auto visible_named = [win](const char *name) {
+        return find_visible_item(win->contentItem(), QString::fromLatin1(name)) != nullptr;
+    };
+
+    // Every option group starts collapsed, so the form stays short.
+    for (int i = 0; i < 4; ++i) {
+        if (groups[i]->property("expanded").toBool()) {
+            err = QStringLiteral("%1 must start collapsed").arg(QString::fromLatin1(group_names[i]));
+            return 1;
+        }
+    }
+    if (visible_named("createResourceSection")) {
+        err = QStringLiteral("A collapsed group still renders its body");
+        return 1;
+    }
+
+    // Expanding and collapsing flips the body without leaving the dialog.
+    if (!click_item(win, groups[1], QStringLiteral("createResourcesGroup"), err))
+        return 1;
+    pump_events(80);
+    if (!groups[1]->property("expanded").toBool() || !visible_named("createResourceSection")) {
+        err = QStringLiteral("Clicking the Resources header did not open its body");
+        return 1;
+    }
+    if (!click_item(win, groups[1], QStringLiteral("createResourcesGroup"), err))
+        return 1;
+    pump_events(80);
+    if (groups[1]->property("expanded").toBool() || visible_named("createResourceSection")) {
+        err = QStringLiteral("Clicking the Resources header again did not close its body");
+        return 1;
+    }
+
+    // The source chips share the row, so neither one shrinks when the selection
+    // moves away and back.
+    const qreal fresh_width = fresh->width();
+    const qreal template_width = from_template->width();
+    if (fresh_width < 120.0 || qAbs(fresh_width - template_width) > 1.0) {
+        err = QStringLiteral("Source chips must fill the row evenly (fresh=%1, template=%2)")
+                  .arg(fresh_width)
+                  .arg(template_width);
+        return 1;
+    }
+    if (!click_item(win, from_template, QStringLiteral("createSourceMode_template"), err))
+        return 1;
+    pump_events(80);
+    if (!win->property("createFromTemplate").toBool()) {
+        err = QStringLiteral("Clicking 'From Template' did not switch the create source");
+        return 1;
+    }
+    // A template carries its own resources and user, so those groups go away.
+    for (int i = 0; i < 4; ++i) {
+        if (visible_named(group_names[i])) {
+            err = QStringLiteral("%1 must be hidden when cloning from a template")
+                      .arg(QString::fromLatin1(group_names[i]));
+            return 1;
+        }
+    }
+    if (!click_item(win, fresh, QStringLiteral("createSourceMode_fresh"), err))
+        return 1;
+    pump_events(80);
+    if (qAbs(fresh->width() - fresh_width) > 1.0 || qAbs(from_template->width() - template_width) > 1.0) {
+        err = QStringLiteral("Source chip widths changed after switching back");
+        return 1;
+    }
+    if (!visible_named("createToolingGroup")) {
+        err = QStringLiteral("Option groups must return for a fresh-OS create");
+        return 1;
+    }
+
+    // Expand the tooling group and drive its pack rows.
+    const double bottom = flickable->property("contentHeight").toDouble() - flickable->height();
+    flickable->setProperty("contentY", bottom);
+    pump_events(80);
+    if (!click_item(win, groups[3], QStringLiteral("createToolingGroup"), err))
+        return 1;
+    pump_events(80);
+    flickable->setProperty("contentY",
+                           flickable->property("contentHeight").toDouble() - flickable->height());
+    pump_events(80);
+
+    QQuickItem *pack_row = wait_for_visible_item(win, QStringLiteral("toolPackRow_capture"));
+    if (!require_item(pack_row, QStringLiteral("toolPackRow_capture"), err))
+        return 1;
+    if (window_string_list(win, "newEnvToolPacks").contains(QStringLiteral("capture"))) {
+        err = QStringLiteral("Optional tool packs must start unchecked");
+        return 1;
+    }
+    if (!click_item(win, pack_row, QStringLiteral("toolPackRow_capture"), err))
+        return 1;
+    pump_events(60);
+    if (!window_string_list(win, "newEnvToolPacks").contains(QStringLiteral("capture"))) {
+        err = QStringLiteral("Clicking a tool pack did not select it");
+        return 1;
+    }
+    if (groups[3]->property("summary").toString() != QStringLiteral("Screenshot & GUI capture")) {
+        err = QStringLiteral("The tooling header summary does not follow the selection (got '%1')")
+                  .arg(groups[3]->property("summary").toString());
+        return 1;
+    }
+
+    // Submitting hands the pack list to the backend: an impossible CPU count
+    // must come back as a validation error instead of a binding error.
+    QQuickItem *name_field = wait_for_visible_item(win, QStringLiteral("createNameField"));
+    QQuickItem *submit = wait_for_visible_item(win, QStringLiteral("createSubmitButton"));
+    if (!require_item(name_field, QStringLiteral("createNameField"), err)
+        || !require_item(submit, QStringLiteral("createSubmitButton"), err))
+        return 1;
+    flickable->setProperty("contentY", 0.0);
+    pump_events(60);
+    if (!set_field_text(name_field, QStringLiteral("createNameField"),
+                        QStringLiteral("tooling-check"), err))
+        return 1;
+    win->setProperty("newEnvCpu", 0);
+    if (!click_item(win, submit, QStringLiteral("createSubmitButton"), err))
+        return 1;
+    pump_events(120);
+    if (backend.getErrorMessage().trimmed().isEmpty()) {
+        err = QStringLiteral("Submitting with a tool pack selected skipped backend validation");
+        return 1;
+    }
+    backend.clearError();
+    win->setProperty("newEnvCpu", 4);
+    if (!set_field_text(name_field, QStringLiteral("createNameField"), QString(), err))
+        return 1;
+
+    // The pack needs a desktop preset: a headless preset disables every row.
+    win->setProperty("newEnvPreset", QStringLiteral("standard"));
+    pump_events(60);
+    if (!control_disabled(pack_row)) {
+        err = QStringLiteral("Tool packs stay clickable without a desktop preset");
+        return 1;
+    }
+    win->setProperty("newEnvPreset", QStringLiteral("full"));
+    pump_events(60);
+    if (control_disabled(pack_row)) {
+        err = QStringLiteral("Tool packs stay disabled with the desktop preset");
+        return 1;
+    }
+
+    flickable->setProperty("contentY",
+                           flickable->property("contentHeight").toDouble() - flickable->height());
+    pump_events(60);
+    if (!click_item(win, pack_row, QStringLiteral("toolPackRow_capture"), err))
+        return 1;
+    pump_events(60);
+    if (!window_string_list(win, "newEnvToolPacks").isEmpty()) {
+        err = QStringLiteral("Clicking a selected tool pack did not clear it");
+        return 1;
     }
 
     win->setProperty("createVisible", false);
@@ -1212,6 +1410,8 @@ int run(const QString &name, QQuickWindow *win, Backend &backend, const QString 
         QString &err) {
     if (name == QStringLiteral("create_validation"))
         return checked(name, scenario_create_validation(win, backend, err), err);
+    if (name == QStringLiteral("create_template_mode"))
+        return checked(name, scenario_create_template_mode(win, backend, err), err);
     if (name == QStringLiteral("clone_validation"))
         return checked(name, scenario_clone_validation(win, backend, err), err);
     if (name == QStringLiteral("settings_toggle"))

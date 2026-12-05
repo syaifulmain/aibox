@@ -27,6 +27,7 @@ fn dispatch(fn_name: &str, _case: &str, args: &Value) -> Value {
                     is_vm: args["isVm"].as_bool().expect("isVm"),
                     display_bridge: provision::create::DisplayBridgeSetup::LegacyX11Socket,
                     user_setup_snippet: "",
+                    tool_packs: &[],
                 }
             ))
         }

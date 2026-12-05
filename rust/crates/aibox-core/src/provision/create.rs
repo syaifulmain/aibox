@@ -6,10 +6,11 @@ use crate::display::{
     set_dbus_mode_script, set_desktop_mode_script, set_extra_devices_script, AudioMode, DbusMode,
     DesktopMode, ExtraDeviceToggles, HostAudio, HostDbus, HostDevices, HostSession,
 };
-use crate::provision::capture::build_capture_setup_snippet;
+use crate::provision::capture::build_capture_helper_setup_snippet;
 use crate::provision::templates::{
     build_rollback_trap_snippet, render_template, CREATE_SCRIPT_TEMPLATE,
 };
+use crate::provision::tooling::build_tool_pack_install_script;
 use crate::provision::user::{build_create_user_snippet, validate_login_username, NewUserSpec};
 use crate::provision::{
     is_valid_size_spec, swap_config_value, validate_limits, validate_new_environment_name,
@@ -56,6 +57,8 @@ pub struct CreateScriptSpec<'a> {
     pub is_vm: bool,
     pub display_bridge: DisplayBridgeSetup<'a>,
     pub user_setup_snippet: &'a str,
+    /// Optional tool packs (`provision::tooling`) the caller wants pre-installed.
+    pub tool_packs: &'a [String],
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -73,6 +76,7 @@ pub struct CreateEnvironmentRequest<'a> {
     pub workspace_base: &'a str,
     pub os_storage_path: &'a str,
     pub new_user: Option<&'a NewUserSpec>,
+    pub tool_packs: &'a [String],
 }
 
 /// AIBox keeps every environment root disk on the default Incus storage pool,
@@ -127,9 +131,22 @@ pub fn build_create_environment_script(spec: &CreateScriptSpec<'_>) -> String {
         DisplayBridgeSetup::LegacyX11Socket => (LEGACY_X11_BLOCK, ""),
     };
 
-    // Capture tooling follows the desktop bridge: GUI containers only, never VMs.
+    // GUI tooling follows the desktop bridge: GUI containers only, never VMs.
+    // The helper is a few file writes; the selected tool packs are the slow part
+    // and only run when the caller opted into them.
     let capture_setup = if spec.has_x11 && !spec.is_vm {
-        build_capture_setup_snippet(spec.container_workspace_path)
+        let mut snippet = build_capture_helper_setup_snippet(spec.container_workspace_path);
+        let install_script = build_tool_pack_install_script(spec.tool_packs);
+        if !install_script.is_empty() {
+            snippet.push_str(&format!(
+                "echo \"@@STAGE:96:Installing optional tooling...\"\n\
+                 if ! incus exec \"$NAME\" -- sh -c {}; then\n    \
+                 echo \"[warn] Optional tooling was not installed; retry when the network is reachable\" >&2\n\
+                 fi\n",
+                shell_quote(&install_script)
+            ));
+        }
+        snippet
     } else {
         String::new()
     };
@@ -364,6 +381,7 @@ pub fn prepare_create_environment(
         is_vm,
         display_bridge: DisplayBridgeSetup::SessionBridge(&session_script),
         user_setup_snippet: &user_setup_snippet,
+        tool_packs: request.tool_packs,
     });
 
     Ok(CreateEnvironmentPlan {
@@ -385,6 +403,92 @@ mod tests {
         let mut perms = fs::metadata(path).unwrap().permissions();
         perms.set_mode(0o755);
         fs::set_permissions(path, perms).unwrap();
+    }
+
+    fn capture_tool_pack_script(selected: &[String]) -> String {
+        build_create_environment_script(&CreateScriptSpec {
+            environment_name: "tooling-box",
+            local_alias: "aibox-archlinux",
+            remote_image: "images:archlinux",
+            host_workspace_path: "/tmp/ws/tooling-box",
+            host_environment_root: "/tmp/ws/tooling-box",
+            container_workspace_path: "/home/workspace",
+            cache_base_path: "/tmp/cache/archlinux",
+            profile_flags: "-p default -p ai-gui",
+            quotas: ResourceQuotasSpec {
+                cpu_cores: 4,
+                ram_limit_spec: "6GiB",
+                disk_quota_spec: "60GiB",
+                process_limit: "",
+                io_limit: "",
+                swap_limit: "",
+            },
+            has_x11: true,
+            is_vm: false,
+            display_bridge: DisplayBridgeSetup::LegacyX11Socket,
+            user_setup_snippet: "",
+            tool_packs: selected,
+        })
+    }
+
+    #[test]
+    fn optional_tool_pack_is_installed_only_when_selected() {
+        let none = capture_tool_pack_script(&[]);
+        assert!(none.contains("Installing screenshot helper"));
+        assert!(!none.contains("Installing optional tooling"));
+
+        let capture = capture_tool_pack_script(&["capture".to_string()]);
+        assert!(capture.contains("Installing optional tooling"));
+        assert!(capture.contains("apt-get install -y -qq"));
+        assert!(
+            capture.find("Installing screenshot helper").unwrap()
+                < capture.find("Installing optional tooling").unwrap(),
+            "the helper is written before the slow package install"
+        );
+
+        for (label, script) in [("none", &none), ("capture", &capture)] {
+            let path = std::env::temp_dir().join(format!(
+                "aibox-create-tooling-{}-{label}.sh",
+                std::process::id()
+            ));
+            fs::write(&path, script).expect("write create script");
+            let status = Command::new("/bin/bash")
+                .arg("-n")
+                .arg(&path)
+                .status()
+                .expect("bash -n");
+            let _ = fs::remove_file(&path);
+            assert!(status.success(), "create script with {label} must parse");
+        }
+    }
+
+    #[test]
+    fn headless_scripts_never_mention_capture_tooling() {
+        // A VM preset must not embed the helper or its packages.
+        let vm_script = build_create_environment_script(&CreateScriptSpec {
+            environment_name: "tooling-vm",
+            local_alias: "aibox-archlinux",
+            remote_image: "images:archlinux",
+            host_workspace_path: "/tmp/ws/tooling-vm",
+            host_environment_root: "/tmp/ws/tooling-vm",
+            container_workspace_path: "/home/workspace",
+            cache_base_path: "/tmp/cache/archlinux",
+            profile_flags: "--vm -p default",
+            quotas: ResourceQuotasSpec {
+                cpu_cores: 4,
+                ram_limit_spec: "6GiB",
+                disk_quota_spec: "60GiB",
+                process_limit: "",
+                io_limit: "",
+                swap_limit: "",
+            },
+            has_x11: false,
+            is_vm: true,
+            display_bridge: DisplayBridgeSetup::SessionBridge(""),
+            user_setup_snippet: "",
+            tool_packs: &["capture".to_string()],
+        });
+        assert!(!vm_script.contains("aibox-capture"));
     }
 
     #[test]
@@ -434,6 +538,7 @@ mod tests {
             is_vm: false,
             display_bridge: DisplayBridgeSetup::LegacyX11Socket,
             user_setup_snippet: "",
+            tool_packs: &[],
         });
         fs::write(&script_path, script).unwrap();
 
@@ -483,6 +588,7 @@ mod tests {
             is_vm,
             display_bridge: DisplayBridgeSetup::LegacyX11Socket,
             user_setup_snippet: "",
+            tool_packs: &[],
         }
     }
 
@@ -523,6 +629,7 @@ mod tests {
             is_vm: false,
             display_bridge: DisplayBridgeSetup::LegacyX11Socket,
             user_setup_snippet: "",
+            tool_packs: &[],
         });
         assert!(ct_script.contains("limits.processes=512"));
         assert!(ct_script.contains("limits.read=200MB,limits.write=200MB"));
@@ -549,6 +656,7 @@ mod tests {
             is_vm: true,
             display_bridge: DisplayBridgeSetup::LegacyX11Socket,
             user_setup_snippet: "",
+            tool_packs: &[],
         });
         assert!(!vm_script.contains("limits.processes="));
         assert!(!vm_script.contains("limits.memory.swap="));
@@ -594,6 +702,7 @@ mod tests {
             workspace_base: "/tmp/ws",
             os_storage_path: "/tmp/os",
             new_user: None,
+            tool_packs: &[],
         };
 
         assert_eq!(
@@ -826,6 +935,7 @@ mod tests {
             is_vm: false,
             display_bridge: DisplayBridgeSetup::SessionBridge(desktop),
             user_setup_snippet: "",
+            tool_packs: &[],
         });
         assert!(script.contains("user.aibox.desktop='on'"));
         assert!(script.contains("'x11' 'proxy'"));
@@ -862,6 +972,7 @@ mod tests {
             is_vm: false,
             display_bridge: DisplayBridgeSetup::SessionBridge(session),
             user_setup_snippet: "",
+            tool_packs: &[],
         });
         assert!(script.contains("user.aibox.desktop='on'"));
         assert!(script.contains("user.aibox.audio='output'"));
@@ -938,6 +1049,7 @@ exit 0
                 is_vm: false,
                 display_bridge: DisplayBridgeSetup::LegacyX11Socket,
                 user_setup_snippet: "",
+                tool_packs: &[],
             });
             fs::write(&script_path, script).unwrap();
 
@@ -1004,6 +1116,7 @@ exit 0
             is_vm: false,
             display_bridge: DisplayBridgeSetup::LegacyX11Socket,
             user_setup_snippet: "",
+            tool_packs: &[],
         });
         fs::write(&script_path, script).unwrap();
         let output = Command::new("/bin/bash")
@@ -1062,6 +1175,7 @@ exit 0
             workspace_base: "/tmp/ws",
             os_storage_path: "/tmp/os",
             new_user: Some(&user),
+            tool_packs: &[],
         })
         .expect("plan");
         let user_at = plan.script.find("user.aibox.user=").expect("user config");
@@ -1105,6 +1219,7 @@ exit 0
             workspace_base: "/tmp/ws",
             os_storage_path: "/tmp/os",
             new_user: user,
+            tool_packs: &[],
         })
         .expect("plan")
     }

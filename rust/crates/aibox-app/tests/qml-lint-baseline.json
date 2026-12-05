@@ -1,7 +1,9 @@
 {
-  "qmllint_version": "qmllint 6.12.0",
+  "qmllint_version": "qmllint 6.12.1",
   "warnings": {
-    "missing-property": 304,
-    "unqualified": 2020
+    "Quick.layout-positioning": 4,
+    "incompatible-type": 2,
+    "missing-property": 323,
+    "unqualified": 2159
   }
 }

@@ -20,6 +20,7 @@ extern "C" {
 
 const SCENARIOS: &[&str] = &[
     "create_validation",
+    "create_template_mode",
     "clone_validation",
     "settings_toggle",
     "secrets_validation",
