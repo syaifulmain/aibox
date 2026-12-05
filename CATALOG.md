@@ -18,11 +18,11 @@ All host-level configurations are automated in [bin/setup-system](bin/setup-syst
 | **Network Bridge** | `incusbr0` (`10.143.44.1/24`, IPv4 NAT enabled, IPv6 disabled) | Managed private bridge providing automatic DHCP IPv4 addresses and internet access to all environments. |
 | **UFW Firewall Rules** | `ufw allow in on incusbr0` & `ufw route allow in/out on incusbr0` | Permits DHCP, DNS, and routed internet traffic from `incusbr0` through the active host UFW firewall. |
 | **GPU & KVM Profile** | Incus profile `ai-gui` (`security.nesting=true`, `gpu` & `kvm` devices) | Enables nested Docker, hardware-accelerated Desktop GUI apps, and full-speed Android Emulators inside containers. |
-| **Shared Workspaces** | `~/aibox/workspaces/<name>` (configurable) ⟷ `/home/workspace` | Two-way shared directory between Host and container using POSIX default ACLs (`setfacl`) and UID shifting (`shift=true`). Existing environments keep the workspace path they were created with, and their container mount is moved from `/workspace` to `/home/workspace` automatically on the next Start/Enter. |
+| **Shared Workspaces** | `~/aibox/workspaces/<name>/home` (configurable) ⟷ `/home/<user>` (or `/root`) | Two-way shared directory between Host and container using POSIX default ACLs (`setfacl`) and UID shifting (`shift=true`). New environments mount `<name>/home` as the login user's home; legacy environments keep the path they were created with and their mount is still moved from `/workspace` to `/home/workspace` on the next Start/Enter. Each environment folder also holds `root/`, the host mount point of the instance's `/`. |
 | **App Configuration** | `~/aibox/config.json` & `~/.config/aibox/location.json` | Persists the active system root location (`location.json`), workspace and OS image storage locations, the editable OS catalog, preset titles, disk/RAM/CPU choices, defaults, and first-run completion (`config.json`). |
 | **OS Image Storage** | `~/aibox/os-images` (configurable) | Offline OS image exports (`<id>` metadata + `<id>.root`) used as a fallback import source when the local Incus image is missing. |
 | **Background Task State** | `~/aibox/state/` (`task.pid`, `task.meta`, `task.log`, `task.sh`, `result.json`) | Tracks detached background operations (`setsid`) so tasks survive GUI window closure and automatically re-attach on startup. |
-| **Root File Access State** | `~/aibox/state/file-access/` (`<env>.json`, `<env>.log`) | PID/port of the per-environment localhost-only SFTP listener (`incus file mount --listen --no-auth`), so **Root Files** survives AIBox restarts and dead listeners are pruned on refresh. |
+| **Root File Access State** | `~/aibox/state/file-access/` (`<env>.json`, `<env>.log`) and `~/aibox/state/root-access.sh` | Legacy environments keep the PID/port of their localhost-only SFTP listener (`incus file mount --listen --no-auth`), so **Root Files** survives AIBox restarts and dead listeners are pruned on refresh. New environments use the generated `root-access.sh` that the `sudo` terminal prompt runs to bind-mount or unmount their `/`. |
 
 ---
 
@@ -89,6 +89,15 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 ---
 
 ## 3. Changelog
+
+### Environment Home Layout (`<env>/home` + `<env>/root`)
+
+- **New layout**: environments created from now on keep their shared folder at `<system>/workspaces/<name>/home` and mount it as the login user's home (`/home/<user>`; `/root` for root-only environments) instead of `/home/workspace`. Each environment folder also gets an empty `root/` folder that holds the instance's `/` while root access is on. Environments created before this change are untouched: they keep their `<name>` workspace and its `/home/workspace` mount.
+- **Paths follow the environment** (`util/paths.rs`, `provision/{create,clone,templates}.rs`): `container_home_path(login_user)`, `home_layout_workspace_path`, and `root_layout_workspace_path` replace the hardcoded `/home/workspace`, and new environments record `user.aibox.layout=home` so the mount migration in `snapshot/workspace.rs` never rewrites their device path. Clones inherit their source's layout, and the create/clone rollback removes the `root/` folder again.
+- **No more hardcoded side paths**: the download folder (`display/downloads.rs`), screenshot folder (`provision/capture.rs`), extra mounts (`workspace/mounts.rs`), paste folder, and `enter`/`exec` environment now derive `<shared>/download`, `<shared>/screenshots`, and `<shared>/<mount>` from the environment's own mount path, so they follow the home layout without a second constant.
+- **Root access without a network** (`workspace/root_mount.rs`, `qt_backend_workspace.rs`): **Root Files** bind-mounts `<storage-pools>/<pool>/containers/<name>/rootfs` onto `<env>/root` through a `sudo` terminal prompt and unmounts it again on disable. Mount state comes from `/proc/self/mountinfo`, so the card shows the kernel's truth and `fileAccessUrl` reports the host folder; legacy environments keep the localhost SFTP listener they had. The storage pool is root-only and containers use UID shifting, so browsing that folder needs root privileges.
+- **UI/data**: the inspector renders the environment's own mount path (`workspaceMountPath`), the Root Files copy label switches to **Root folder path** for the new layout, and `is_home_layout` is exposed through the environment JSON.
+- **Verification**: `./bin/check -p aibox-core --lib` (paths, create/clone/mounts/downloads/capture, `root_mount`, `file_access`), `--test golden` re-recorded for the new create/clone scripts, `--test workspace_security`, `--test privacy_lint`, and `./bin/check -p aibox-app --test backend_ops_edges --test backend_domains --test backend_qobject` (a new scenario enables root access on a `home`-layout fixture and asserts the `sudo` script, the rootfs source, and that no SFTP state is written).
 
 ### Instance Screenshots (`aibox capture`)
 

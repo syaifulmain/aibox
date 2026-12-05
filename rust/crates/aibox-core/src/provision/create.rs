@@ -14,9 +14,13 @@ use crate::provision::user::{build_create_user_snippet, validate_login_username,
 use crate::provision::{
     is_valid_size_spec, swap_config_value, validate_limits, validate_new_environment_name,
     validate_swap_limit, ProvisionError, ResourceQuotasSpec, MAX_CPU_CORES, MIN_CPU_CORES,
+    WORKSPACE_LAYOUT_HOME, WORKSPACE_LAYOUT_KEY,
 };
 use crate::snapshot::workspace::workspace_create_snippet;
-use crate::util::paths::{cache_base_path, resolve_workspace_path, CONTAINER_WORKSPACE_PATH};
+use crate::util::paths::{
+    cache_base_path, container_home_path, home_layout_workspace_path, resolve_workspace_path,
+    root_layout_workspace_path,
+};
 use crate::util::shell::{shell_array_words, shell_quote};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,7 +41,14 @@ pub struct CreateScriptSpec<'a> {
     pub environment_name: &'a str,
     pub local_alias: &'a str,
     pub remote_image: &'a str,
+    /// Host `home` folder mounted inside the environment.
     pub host_workspace_path: &'a str,
+    /// Host `<env>` folder that holds the `home` and `root` folders.
+    pub host_environment_root: &'a str,
+    /// Container-side mount path of the shared folder: the login user's home
+    /// (`/home/<user>`), `/root` for root-only environments, or the legacy
+    /// `/home/workspace`.
+    pub container_workspace_path: &'a str,
     pub cache_base_path: &'a str,
     pub profile_flags: &'a str,
     pub quotas: ResourceQuotasSpec<'a>,
@@ -109,7 +120,7 @@ pub fn build_create_environment_script(spec: &CreateScriptSpec<'_>) -> String {
         DisplayBridgeSetup::SessionBridge(session_script) => {
             combined_session = combine_scripts(&[
                 session_script.to_string(),
-                download_dir_script(spec.environment_name),
+                download_dir_script(spec.environment_name, spec.container_workspace_path),
             ]);
             ("", combined_session.as_str())
         }
@@ -118,10 +129,21 @@ pub fn build_create_environment_script(spec: &CreateScriptSpec<'_>) -> String {
 
     // Capture tooling follows the desktop bridge: GUI containers only, never VMs.
     let capture_setup = if spec.has_x11 && !spec.is_vm {
-        build_capture_setup_snippet()
+        build_capture_setup_snippet(spec.container_workspace_path)
     } else {
         String::new()
     };
+
+    // The `root` folder is the host mount point of the environment's `/`; it
+    // stays empty until root access is enabled.
+    let root_dir_setup = format!(
+        "ROOT_DIR={}\nmkdir -p \"$ROOT_DIR\"",
+        shell_quote(&root_layout_workspace_path(spec.host_environment_root))
+    );
+    let layout_setup = format!(
+        "incus config set \"$NAME\" {} {} >/dev/null",
+        WORKSPACE_LAYOUT_KEY, WORKSPACE_LAYOUT_HOME
+    );
 
     render_template(
         CREATE_SCRIPT_TEMPLATE,
@@ -131,7 +153,7 @@ pub fn build_create_environment_script(spec: &CreateScriptSpec<'_>) -> String {
             ("REMOTE_IMAGE", &shell_quote(spec.remote_image)),
             ("STORAGE_POOL", STORAGE_POOL),
             ("WORKSPACE", &shell_quote(spec.host_workspace_path)),
-            ("WS_PATH", &shell_quote(CONTAINER_WORKSPACE_PATH)),
+            ("WS_PATH", &shell_quote(spec.container_workspace_path)),
             ("CACHE", &shell_quote(spec.cache_base_path)),
             ("CACHE_ROOT", &shell_quote(&cache_root)),
             ("PROFILE_ARGS", &shell_array_words(spec.profile_flags)),
@@ -139,9 +161,11 @@ pub fn build_create_environment_script(spec: &CreateScriptSpec<'_>) -> String {
             ("X11", if spec.has_x11 { "1" } else { "0" }),
             ("ROLLBACK_TRAP", &rollback_trap),
             ("WORKSPACE_CREATE", &workspace_snippet),
+            ("ROOT_DIR_SETUP", &root_dir_setup),
             ("X11_BLOCK", x11_block),
             ("DESKTOP_SETUP", session_setup),
             ("CAPTURE_SETUP", &capture_setup),
+            ("LAYOUT_SETUP", &layout_setup),
             ("USER_SETUP", spec.user_setup_snippet),
         ],
     )
@@ -280,13 +304,16 @@ pub fn prepare_create_environment(
         validate_limits(request.quotas.process_limit, request.quotas.io_limit)?;
     validate_swap_limit(request.quotas.swap_limit)?;
 
+    let mut login_user_name: Option<String> = None;
     let user_setup_snippet = if let Some(spec) = request.new_user {
         let valid_name = validate_login_username(&spec.name)?;
-        build_create_user_snippet(&NewUserSpec {
-            name: valid_name,
+        let snippet = build_create_user_snippet(&NewUserSpec {
+            name: valid_name.clone(),
             has_sudo: spec.has_sudo,
             preferred_uid: spec.preferred_uid,
-        })
+        });
+        login_user_name = Some(valid_name);
+        snippet
     } else {
         String::new()
     };
@@ -298,12 +325,16 @@ pub fn prepare_create_environment(
         request.presets,
     )?;
 
-    let host_workspace_path = resolve_workspace_path(
+    let environment_root = resolve_workspace_path(
         request.workspace_parent,
         &environment_name,
         request.workspace_base,
     )
     .map_err(ProvisionError::InvalidWorkspacePath)?;
+    // New environments keep the shared folder in `<env>/home` and mount it as
+    // the login user's home, so files, dotfiles, and downloads stay together.
+    let host_workspace_path = home_layout_workspace_path(&environment_root);
+    let container_workspace_path = container_home_path(login_user_name.as_deref());
     let local_alias = format!("aibox-{}", os_entry.id);
     let cache_base = cache_base_path(request.os_storage_path, &os_entry.id);
     let is_vm = preset.flags.contains("--vm");
@@ -317,6 +348,8 @@ pub fn prepare_create_environment(
         local_alias: &local_alias,
         remote_image: &format!("images:{}", os_entry.alias),
         host_workspace_path: &host_workspace_path,
+        host_environment_root: &environment_root,
+        container_workspace_path: &container_workspace_path,
         cache_base_path: &cache_base,
         profile_flags: &preset.flags,
         quotas: ResourceQuotasSpec {
@@ -385,6 +418,8 @@ mod tests {
             local_alias: "aibox-archlinux",
             remote_image: "images:archlinux",
             host_workspace_path: &host_workspace,
+            host_environment_root: &host_workspace,
+            container_workspace_path: "/home/workspace",
             cache_base_path: &cache_base,
             profile_flags: "-p default -p ai-gui",
             quotas: ResourceQuotasSpec {
@@ -432,6 +467,8 @@ mod tests {
             local_alias: "aibox-ubuntu",
             remote_image: "images:ubuntu/24.04",
             host_workspace_path: "/tmp/ws",
+            host_environment_root: "/tmp/ws",
+            container_workspace_path: "/home/workspace",
             cache_base_path: "/tmp/cache",
             profile_flags: "-p default -p ai-gui",
             quotas: ResourceQuotasSpec {
@@ -470,6 +507,8 @@ mod tests {
             local_alias: "aibox-ubuntu",
             remote_image: "images:ubuntu/24.04",
             host_workspace_path: "/tmp/ws",
+            host_environment_root: "/tmp/ws",
+            container_workspace_path: "/home/workspace",
             cache_base_path: "/tmp/cache",
             profile_flags: "",
             quotas: ResourceQuotasSpec {
@@ -494,6 +533,8 @@ mod tests {
             local_alias: "aibox-ubuntu",
             remote_image: "images:ubuntu/24.04",
             host_workspace_path: "/tmp/ws",
+            host_environment_root: "/tmp/ws",
+            container_workspace_path: "/home/workspace",
             cache_base_path: "/tmp/cache",
             profile_flags: "--vm",
             quotas: ResourceQuotasSpec {
@@ -769,6 +810,8 @@ mod tests {
             local_alias: "aibox-archlinux",
             remote_image: "images:archlinux",
             host_workspace_path: "/tmp/ws",
+            host_environment_root: "/tmp/ws",
+            container_workspace_path: "/home/workspace",
             cache_base_path: "/tmp/cache",
             profile_flags: "-p default",
             quotas: ResourceQuotasSpec {
@@ -803,6 +846,8 @@ mod tests {
             local_alias: "aibox-archlinux",
             remote_image: "images:archlinux",
             host_workspace_path: "/tmp/ws",
+            host_environment_root: "/tmp/ws",
+            container_workspace_path: "/home/workspace",
             cache_base_path: "/tmp/cache",
             profile_flags: "-p default",
             quotas: ResourceQuotasSpec {
@@ -877,6 +922,8 @@ exit 0
                 local_alias: "aibox-archlinux",
                 remote_image: "images:archlinux",
                 host_workspace_path: &ws_str,
+                host_environment_root: &ws_str,
+                container_workspace_path: "/home/workspace",
                 cache_base_path: &cache_str,
                 profile_flags: "-p default",
                 quotas: ResourceQuotasSpec {
@@ -941,6 +988,8 @@ exit 0
             local_alias: "aibox-archlinux",
             remote_image: "images:archlinux",
             host_workspace_path: &preexisting_str,
+            host_environment_root: &preexisting_str,
+            container_workspace_path: "/home/workspace",
             cache_base_path: &cache_str,
             profile_flags: "-p default",
             quotas: ResourceQuotasSpec {
@@ -1018,5 +1067,71 @@ exit 0
         let user_at = plan.script.find("user.aibox.user=").expect("user config");
         let done_at = plan.script.find("AIBOX_DONE=1").expect("done marker");
         assert!(user_at < done_at);
+    }
+
+    fn home_layout_plan(user: Option<&NewUserSpec>) -> CreateEnvironmentPlan {
+        let os = vec![OsEntry {
+            id: "arch".into(),
+            alias: "archlinux".into(),
+            name: "Arch".into(),
+            badge: "Rolling".into(),
+            description: "Arch Linux".into(),
+        }];
+        let presets = vec![Preset {
+            id: "headless".into(),
+            title: "Headless".into(),
+            sub: "CLI".into(),
+            flags: "-p default".into(),
+            x11: false,
+        }];
+        prepare_create_environment(&CreateEnvironmentRequest {
+            is_busy: false,
+            raw_name: "home-box",
+            existing_names: &[],
+            os_id: "arch",
+            os_catalog: &os,
+            preset_id: "headless",
+            default_preset_id: "headless",
+            presets: &presets,
+            quotas: ResourceQuotasSpec {
+                cpu_cores: 2,
+                ram_limit_spec: "4GiB",
+                disk_quota_spec: "20GiB",
+                process_limit: "",
+                io_limit: "",
+                swap_limit: "",
+            },
+            workspace_parent: "",
+            workspace_base: "/tmp/ws",
+            os_storage_path: "/tmp/os",
+            new_user: user,
+        })
+        .expect("plan")
+    }
+
+    #[test]
+    fn create_script_mounts_the_home_folder_at_the_login_user_home() {
+        let user = NewUserSpec {
+            name: "dev".into(),
+            has_sudo: true,
+            preferred_uid: 1000,
+        };
+        let plan = home_layout_plan(Some(&user));
+        assert!(
+            plan.script.contains("WS_PATH='/home/dev'"),
+            "{}",
+            plan.script
+        );
+        assert!(plan.script.contains("WORKSPACE='/tmp/ws/home-box/home'"));
+        assert!(plan.script.contains("user.aibox.layout home"));
+        assert!(plan.script.contains("ROOT_DIR='/tmp/ws/home-box/root'"));
+        assert!(plan.script.contains("'/home/dev/download'"));
+    }
+
+    #[test]
+    fn root_only_environments_mount_the_shared_folder_at_root_home() {
+        let plan = home_layout_plan(None);
+        assert!(plan.script.contains("WS_PATH='/root'"), "{}", plan.script);
+        assert!(plan.script.contains("'/root/download'"));
     }
 }

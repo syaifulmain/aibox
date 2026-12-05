@@ -110,6 +110,10 @@ pub struct Environment {
     pub net_tx_total_text: String,
     pub workspace_path: String,
     pub workspace_mount_path: String,
+    /// True for environments created with the `<env>/home` + `<env>/root`
+    /// layout: the shared folder is the login user's home and root access is a
+    /// host bind mount instead of an SFTP listener.
+    pub is_home_layout: bool,
     pub workspace_on_btrfs: bool,
     pub workspace_is_subvolume: bool,
     pub workspace_snapshot_override: String,

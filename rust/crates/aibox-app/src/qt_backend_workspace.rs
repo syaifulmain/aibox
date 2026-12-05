@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -35,8 +35,11 @@ use aibox_core::workspace::mounts::{
 use aibox_core::workspace::paste::{
     pasted_image_container_path, prepare_pasted_image_path, prune_stale_pasted_images,
 };
+use aibox_core::workspace::root_mount::{
+    prepare_disable_root_access, prepare_enable_root_access, root_mount_target,
+};
 
-use crate::qt_backend::{find_executable, qobject, spawn_detached};
+use crate::qt_backend::{find_executable, launch_command_in_terminal, qobject, spawn_detached};
 use crate::qt_convert::{
     json_array_to_qvariant_list, serialize_to_qvariant_list, serialize_to_qvariant_map,
 };
@@ -76,6 +79,16 @@ impl qobject::Backend {
             self.as_mut()
                 .set_status_message(&format!("[Demo] Root file access enabled for '{name_s}'."));
             return QString::default();
+        }
+
+        // `home`-layout environments bind-mount their `/` instead of starting a
+        // localhost SFTP listener.
+        let home_workspace = target
+            .as_ref()
+            .filter(|target| target.is_home_layout())
+            .map(|target| target.workspace_path().to_string());
+        if let Some(workspace_path) = home_workspace {
+            return self.enable_root_access(&name_s, &workspace_path);
         }
 
         let state_dir = self.engine.paths.state_dir.clone();
@@ -179,6 +192,14 @@ impl qobject::Backend {
         if name_s.is_empty() {
             return;
         }
+        let home_workspace = self
+            .lifecycle_target(&name_s)
+            .filter(|target| target.is_home_layout())
+            .map(|target| target.workspace_path().to_string());
+        if let Some(workspace_path) = home_workspace {
+            self.as_mut().disable_root_access(&name_s, &workspace_path);
+            return;
+        }
         let state_dir = self.engine.paths.state_dir.clone();
         stop_file_access_process(&state_dir, &name_s);
         self.as_mut().sync_environments_from_engine();
@@ -193,6 +214,12 @@ impl qobject::Backend {
         if name_s.is_empty() {
             return;
         }
+        // `home`-layout environments expose their `/` as a host folder.
+        let root_dir = self.root_access_target(&name_s);
+        if let Some(root_dir) = root_dir {
+            let _ = spawn_detached("xdg-open", &[&root_dir], None);
+            return;
+        }
         let url = load_file_access_state(&self.engine.paths.state_dir, &name_s)
             .filter(|s| file_access_process_alive(s.pid, &name_s) && s.port > 0)
             .map(|s| file_access_url(s.port))
@@ -203,30 +230,8 @@ impl qobject::Backend {
 
         let qt_thread = self.qt_thread();
         std::thread::spawn(move || {
-            let has_handler = Command::new("gio")
-                .args(["mime", "x-scheme-handler/sftp"])
-                .env("LC_ALL", "C")
-                .output()
-                .is_ok_and(|out| {
-                    out.status.success()
-                        && !String::from_utf8_lossy(&out.stdout).contains("No default applications")
-                });
-            if has_handler && spawn_detached("xdg-open", &[&url], None).is_ok() {
+            if open_sftp_url(&url) {
                 return;
-            }
-
-            for fm in ["nautilus", "dolphin", "thunar", "nemo", "pcmanfm", "caja"] {
-                if find_executable(fm).is_none() {
-                    continue;
-                }
-                let res = if fm == "nautilus" {
-                    spawn_detached(fm, &["-w", &url], None)
-                } else {
-                    spawn_detached(fm, &[&url], None)
-                };
-                if res.is_ok() {
-                    return;
-                }
             }
 
             let _ = qt_thread.queue(move |mut backend| {
@@ -337,6 +342,11 @@ impl qobject::Backend {
         let environment_name = name.to_string();
         let host_path_text = host_path.to_string();
         let mount_name_text = mount_name.to_string();
+        let container_workspace_path = env
+            .as_ref()
+            .map(|item| item.workspace_mount_path.clone())
+            .filter(|path| !path.is_empty())
+            .unwrap_or_else(|| aibox_core::util::paths::CONTAINER_WORKSPACE_PATH.to_string());
         let prepared = match prepare_add_extra_mount(&AddExtraMountRequest {
             environment_name: &environment_name,
             is_busy: *self.busy(),
@@ -347,6 +357,7 @@ impl qobject::Backend {
             forbidden_config_paths: &forbidden,
             has_existing_environment: env.is_some(),
             existing_mounts: &existing_mounts,
+            container_workspace_path: &container_workspace_path,
         }) {
             Ok(prepared) => prepared,
             Err(err) => return QString::from(err.as_str()),
@@ -869,5 +880,199 @@ impl qobject::Backend {
         self.as_mut().rust_mut().diff_cache.invalidate_env(&name_s);
         self.as_mut().load_workspace_diff(name, snapshot_name);
         QString::default()
+    }
+}
+
+impl qobject::Backend {
+    /// Host folder that holds the instance's `/`, for `home`-layout
+    /// environments only. `None` keeps the legacy SFTP listener path.
+    fn root_access_target(&self, name: &str) -> Option<String> {
+        let target = self.lifecycle_target(name)?;
+        if !target.is_home_layout() {
+            return None;
+        }
+        root_mount_target(target.workspace_path()).filter(|path| !path.is_empty())
+    }
+
+    fn enable_root_access(mut self: Pin<&mut Self>, name: &str, target: &str) -> QString {
+        let Some(root_dir) = root_mount_target(target) else {
+            let msg = "This environment has no 'root' folder for root access.".to_string();
+            self.as_mut().set_error_message(&msg);
+            return QString::from(msg.as_str());
+        };
+        let pool = self
+            .lifecycle_target(name)
+            .map(|target| target.root_pool().to_string())
+            .unwrap_or_default();
+        let has_sudo = find_executable("sudo").is_some();
+        match prepare_enable_root_access(
+            &self.engine.paths.state_dir,
+            name,
+            &pool,
+            &root_dir,
+            has_sudo,
+        ) {
+            Ok(plan) => {
+                launch_command_in_terminal(&plan.command);
+                self.as_mut().set_status_message(&format!(
+                    "Confirm the sudo prompt in the terminal to enable root access for '{name}'."
+                ));
+                self.as_mut()
+                    .schedule_status_clear(Duration::from_millis(8000));
+                QString::default()
+            }
+            Err(err) => {
+                self.as_mut().set_error_message(&err);
+                QString::from(err.as_str())
+            }
+        }
+    }
+
+    fn disable_root_access(mut self: Pin<&mut Self>, name: &str, target: &str) -> QString {
+        let Some(root_dir) = root_mount_target(target) else {
+            let msg = "This environment has no 'root' folder for root access.".to_string();
+            self.as_mut().set_error_message(&msg);
+            return QString::from(msg.as_str());
+        };
+        let has_sudo = find_executable("sudo").is_some();
+        match prepare_disable_root_access(&self.engine.paths.state_dir, name, &root_dir, has_sudo) {
+            Ok(plan) => {
+                launch_command_in_terminal(&plan.command);
+                self.as_mut().set_status_message(&format!(
+                    "Confirm the sudo prompt in the terminal to disable root access for '{name}'."
+                ));
+                self.as_mut()
+                    .schedule_status_clear(Duration::from_millis(8000));
+                QString::default()
+            }
+            Err(err) => {
+                self.as_mut().set_error_message(&err);
+                QString::from(err.as_str())
+            }
+        }
+    }
+}
+
+/// Opens the SFTP URL with the desktop's own handlers.
+///
+/// A file manager that registers `x-scheme-handler/sftp` (Dolphin, Nautilus)
+/// receives the URL through `xdg-open`. Omarchy 4.6 ships Folio, which only
+/// registers `inode/directory`, so the desktop's directory handler is asked to
+/// open the URL. Naming file managers here would break the next time the
+/// desktop swaps its file manager.
+fn open_sftp_url(url: &str) -> bool {
+    if default_desktop_application("x-scheme-handler/sftp").is_some()
+        && spawn_detached("xdg-open", &[url], None).is_ok()
+    {
+        return true;
+    }
+
+    let Some(app_id) = default_desktop_application("inode/directory") else {
+        return false;
+    };
+    let Some(app_path) = desktop_application_path(&app_id) else {
+        return false;
+    };
+    // `gio launch` starts the app and returns, so its status is a real answer.
+    Command::new("gio")
+        .args(["launch", &app_path, url])
+        .env("LC_ALL", "C")
+        .output()
+        .is_ok_and(|out| out.status.success())
+}
+
+/// Desktop file id of the default handler for `mime_type`, e.g. `folio.desktop`.
+fn default_desktop_application(mime_type: &str) -> Option<String> {
+    let output = Command::new("gio")
+        .args(["mime", mime_type])
+        .env("LC_ALL", "C")
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_default_application(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// `gio mime` answers `Default application for “inode/directory”: folio.desktop`
+/// or `No default applications for “…”`.
+fn parse_default_application(stdout: &str) -> Option<String> {
+    let app_id = stdout.lines().next()?.rsplit(": ").next()?.trim();
+    app_id.ends_with(".desktop").then(|| app_id.to_string())
+}
+
+/// Absolute desktop file path for `app_id`, as `gio launch` expects it.
+fn desktop_application_path(app_id: &str) -> Option<String> {
+    let data_home = std::env::var_os("XDG_DATA_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home_dir().join(".local/share"));
+    let data_dirs =
+        std::env::var_os("XDG_DATA_DIRS").unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    let roots: Vec<PathBuf> = std::iter::once(data_home)
+        .chain(std::env::split_paths(&data_dirs))
+        .collect();
+    desktop_application_path_in(&roots, app_id)
+}
+
+fn desktop_application_path_in(data_roots: &[PathBuf], app_id: &str) -> Option<String> {
+    if app_id.is_empty() || app_id.contains('/') {
+        return None;
+    }
+    data_roots
+        .iter()
+        .map(|root| root.join("applications").join(app_id))
+        .find(|path| path.is_file())
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+mod open_sftp_url_tests {
+    use super::*;
+
+    #[test]
+    fn parse_default_application_reads_the_default_line() {
+        let registered = "Default application for “inode/directory”: folio.desktop\nRegistered applications:\n\tdisktree.desktop\n";
+        assert_eq!(
+            parse_default_application(registered).as_deref(),
+            Some("folio.desktop")
+        );
+        assert_eq!(
+            parse_default_application("No default applications for “x-scheme-handler/sftp”\n"),
+            None
+        );
+        assert_eq!(parse_default_application(""), None);
+    }
+
+    #[test]
+    fn desktop_application_path_in_searches_every_data_root() {
+        let unique = format!(
+            "aibox-desktop-app-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_nanos())
+                .unwrap_or_default()
+        );
+        let data_home = std::env::temp_dir().join(&unique);
+        let app_path = data_home.join("applications/folio.desktop");
+        std::fs::create_dir_all(data_home.join("applications")).expect("create data home");
+        std::fs::write(&app_path, "[Desktop Entry]\nExec=folio %U\n").expect("write desktop file");
+
+        let roots = vec![
+            std::env::temp_dir().join(format!("{unique}-missing")),
+            data_home.clone(),
+        ];
+        assert_eq!(
+            desktop_application_path_in(&roots, "folio.desktop").as_deref(),
+            Some(app_path.to_string_lossy().as_ref())
+        );
+        assert_eq!(desktop_application_path_in(&roots, "ghost.desktop"), None);
+        assert_eq!(
+            desktop_application_path_in(&roots, "../folio.desktop"),
+            None
+        );
+
+        std::fs::remove_dir_all(&data_home).expect("remove data home");
     }
 }

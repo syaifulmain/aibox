@@ -525,5 +525,6 @@
   "e.g. ubuntu-24.04": "e.g. ubuntu-24.04",
   "e.g. ubuntu/24.04": "e.g. ubuntu/24.04",
   "fix command": "fix command",
-  "✓ Cached": "✓ Cached"
+  "✓ Cached": "✓ Cached",
+  "Root folder path": "Root folder path"
 }

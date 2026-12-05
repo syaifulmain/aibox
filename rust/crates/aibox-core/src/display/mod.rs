@@ -39,9 +39,7 @@ pub use devices::{
     set_extra_devices_script, ExtraDeviceToggles, ExtraDevicesPlan, HostDevices, CAMERA_PREFIX,
     CUPS_SOCKET, INPUT_PREFIX, PRINTER_DEVICE,
 };
-pub use downloads::{
-    download_dir_script, download_env, upsert_download_dir, CONTAINER_DOWNLOAD_DIR,
-};
+pub use downloads::{download_dir_for, download_dir_script, download_env, upsert_download_dir};
 pub use gpu::{
     detect_gpu, detect_gpu_at, detect_gpu_with, gpu_env, gpu_env_with, gpu_test_script, GpuInfo,
 };

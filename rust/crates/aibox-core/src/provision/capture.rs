@@ -5,7 +5,6 @@
 //! get the helper and its packages at create time; `aibox capture --install`
 //! provisions an environment that predates the feature.
 
-use crate::util::paths::CONTAINER_WORKSPACE_PATH;
 use crate::util::shell::shell_quote;
 
 /// Absolute path of the helper inside the environment.
@@ -17,31 +16,42 @@ pub const DEFAULT_CAPTURE_WAIT_SECS: u64 = 45;
 /// Upper bound keeps a capture from hanging the CLI for longer than a task would.
 pub const MAX_CAPTURE_WAIT_SECS: u64 = 600;
 
-/// Screenshots keep their own folder inside the shared workspace, so they never
+/// Screenshots keep their own folder inside the shared folder, so they never
 /// mix with app downloads and the host reads them without `incus file pull`.
-pub fn default_capture_dir() -> String {
-    format!("{CONTAINER_WORKSPACE_PATH}/screenshots")
+pub fn default_capture_dir(container_workspace_path: &str) -> String {
+    format!(
+        "{}/screenshots",
+        container_workspace_path.trim_end_matches('/')
+    )
 }
 
 /// Default file for a capture that does not pass `--out`.
-pub fn default_capture_path() -> String {
-    format!("{}/screenshot.png", default_capture_dir())
+pub fn default_capture_path(container_workspace_path: &str) -> String {
+    format!(
+        "{}/screenshot.png",
+        default_capture_dir(container_workspace_path)
+    )
+}
+
+/// The helper script rendered with the environment's screenshot folder.
+pub fn capture_helper_script(container_workspace_path: &str) -> String {
+    CAPTURE_HELPER_SCRIPT.replace("{{SHOTS}}", &default_capture_dir(container_workspace_path))
 }
 
 /// The helper installed into every GUI environment.
 pub const CAPTURE_HELPER_SCRIPT: &str = r#"#!/bin/sh
 # aibox-capture — screenshot a GUI app on a private display inside this environment.
 #
-#   aibox-capture --out /home/workspace/screenshots/screenshot.png -- firefox about:blank
-#   aibox-capture --window --out /home/workspace/screenshots/window.png -- zenity --info --text=Hi
-#   aibox-capture --wayland --out /home/workspace/screenshots/app.png -- foot
+#   aibox-capture --out {{SHOTS}}/screenshot.png -- firefox about:blank
+#   aibox-capture --window --out {{SHOTS}}/window.png -- zenity --info --text=Hi
+#   aibox-capture --wayland --out {{SHOTS}}/app.png -- foot
 #
 # The display is private, so a full-screen grab is the app itself and no window
 # matching is needed. Exit 4 means the frame is blank, which is the failure mode
 # that otherwise looks like success.
 set -eu
 
-OUT=/home/workspace/screenshots/screenshot.png
+OUT={{SHOTS}}/screenshot.png
 MODE=x11
 RESOLUTION=1440x900
 WAIT_SECS=45
@@ -279,7 +289,7 @@ printf '%s %s sd=%s mode=%s\n' "$(identify -format "%wx%h" "$OUT")" "$OUT" "$sd"
 ///
 /// Every step tolerates failure so a create never fails on a missing mirror; the
 /// capture command then reports the missing tool and points at `--install`.
-pub fn build_capture_install_script() -> String {
+pub fn build_capture_install_script(container_workspace_path: &str) -> String {
     format!(
         r#"set -u
 MISSING=0
@@ -309,21 +319,21 @@ printf '%s' {helper} > {target}
 chmod 0755 {target}
 echo "aibox-capture: helper installed at {target}"
 "#,
-        shots = default_capture_dir(),
-        helper = shell_quote(CAPTURE_HELPER_SCRIPT),
+        shots = default_capture_dir(container_workspace_path),
+        helper = shell_quote(&capture_helper_script(container_workspace_path)),
         target = CAPTURE_HELPER_PATH,
     )
 }
 
 /// Create-script step that provisions the helper in a GUI container. A failure
 /// only warns, because an offline create must still finish.
-pub fn build_capture_setup_snippet() -> String {
+pub fn build_capture_setup_snippet(container_workspace_path: &str) -> String {
     format!(
         "echo \"@@STAGE:94:Installing screenshot tooling (Xvfb, openbox, sway)...\"\n\
          if ! incus exec \"$NAME\" -- sh -c {} >/dev/null 2>&1; then\n    \
          echo \"[warn] Screenshot tooling was not installed; run: aibox capture --install $NAME\" >&2\n\
          fi\n",
-        shell_quote(&build_capture_install_script())
+        shell_quote(&build_capture_install_script(container_workspace_path))
     )
 }
 
@@ -391,11 +401,15 @@ pub fn validate_capture_out_path(raw: &str) -> Result<String, String> {
 /// Maps a path inside the environment to the host workspace path so the caller
 /// can read the screenshot without `incus file pull`. Returns `None` for paths
 /// outside the shared mount.
-pub fn map_capture_path_to_host(host_workspace_path: &str, container_path: &str) -> Option<String> {
+pub fn map_capture_path_to_host(
+    host_workspace_path: &str,
+    container_workspace_path: &str,
+    container_path: &str,
+) -> Option<String> {
     if host_workspace_path.is_empty() {
         return None;
     }
-    let suffix = container_path.strip_prefix(CONTAINER_WORKSPACE_PATH)?;
+    let suffix = container_path.strip_prefix(container_workspace_path.trim_end_matches('/'))?;
     if !(suffix.is_empty() || suffix.starts_with('/')) {
         return None;
     }
@@ -409,6 +423,9 @@ pub fn map_capture_path_to_host(host_workspace_path: &str, container_path: &str)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Legacy mount, still the reference path for older environments.
+    const WORKSPACE: &str = "/home/workspace";
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::process::Command;
@@ -425,13 +442,13 @@ mod tests {
 
     #[test]
     fn install_script_survives_shell_quoting_byte_for_byte() {
-        let installer = build_capture_install_script();
+        let installer = build_capture_install_script(WORKSPACE);
         assert_eq!(bash_print_quoted(&installer), installer);
     }
 
     #[test]
     fn install_script_targets_the_helper_path_and_known_package_managers() {
-        let installer = build_capture_install_script();
+        let installer = build_capture_install_script(WORKSPACE);
         assert!(installer.contains("> /usr/local/bin/aibox-capture"));
         assert!(installer.contains("chmod 0755 /usr/local/bin/aibox-capture"));
         for manager in ["apt-get", "pacman", "dnf", "microdnf", "apk"] {
@@ -440,19 +457,22 @@ mod tests {
         // The helper is single-quote escaped, so compare a marker rather than the raw text.
         assert!(installer.contains("#!/bin/sh"), "helper must be embedded");
         assert!(
-            installer.contains(&format!("mkdir -p {}", default_capture_dir())),
+            installer.contains(&format!("mkdir -p {}", default_capture_dir(WORKSPACE))),
             "the screenshots directory must exist after provisioning"
         );
     }
 
     #[test]
     fn default_output_lives_in_its_own_screenshots_folder() {
-        assert_eq!(default_capture_dir(), "/home/workspace/screenshots");
         assert_eq!(
-            default_capture_path(),
+            default_capture_dir(WORKSPACE),
+            "/home/workspace/screenshots"
+        );
+        assert_eq!(
+            default_capture_path(WORKSPACE),
             "/home/workspace/screenshots/screenshot.png"
         );
-        assert!(!default_capture_path().contains("/download/"));
+        assert!(!default_capture_path(WORKSPACE).contains("/download/"));
     }
 
     #[test]
@@ -470,8 +490,11 @@ mod tests {
 
     #[test]
     fn helper_default_output_matches_the_shared_screenshots_directory() {
-        assert!(CAPTURE_HELPER_SCRIPT.contains(&default_capture_path()));
-        assert!(default_capture_path().starts_with(CONTAINER_WORKSPACE_PATH));
+        let helper = capture_helper_script(WORKSPACE);
+        assert!(helper.contains(&default_capture_path(WORKSPACE)));
+        assert!(!helper.contains("{{SHOTS}}"), "placeholder left unrendered");
+        assert!(default_capture_path(WORKSPACE).starts_with(WORKSPACE));
+        assert!(capture_helper_script("/root").contains(&default_capture_path("/root")));
     }
 
     #[test]
@@ -482,7 +505,7 @@ mod tests {
 
     #[test]
     fn setup_snippet_runs_the_installer_and_never_fails_the_create() {
-        let snippet = build_capture_setup_snippet();
+        let snippet = build_capture_setup_snippet(WORKSPACE);
         assert!(snippet.contains("incus exec \"$NAME\" -- sh -c "));
         assert!(snippet.contains("aibox capture --install"));
         assert!(snippet.contains("@@STAGE:94"));
@@ -518,7 +541,7 @@ mod tests {
         );
         let status = Command::new("/bin/bash")
             .arg("-c")
-            .arg(build_capture_setup_snippet())
+            .arg(build_capture_setup_snippet(WORKSPACE))
             .env("PATH", path_env)
             .env("NAME", "box")
             .env("AIBOX_ARGS_OUT", &args_path)
@@ -540,7 +563,7 @@ mod tests {
                 "--".to_string(),
                 "sh".to_string(),
                 "-c".to_string(),
-                build_capture_install_script(),
+                build_capture_install_script(WORKSPACE),
             ],
             "nested quoting must hand the installer to sh unchanged"
         );
@@ -613,22 +636,34 @@ mod tests {
         assert_eq!(
             map_capture_path_to_host(
                 "/home/user/aibox/workspaces/box",
+                WORKSPACE,
                 "/home/workspace/screenshots/a.png"
             ),
             Some("/home/user/aibox/workspaces/box/screenshots/a.png".to_string())
         );
         assert_eq!(
-            map_capture_path_to_host("/home/user/ws/", "/home/workspace"),
+            map_capture_path_to_host("/home/user/ws/", WORKSPACE, "/home/workspace"),
             Some("/home/user/ws".to_string())
         );
-        assert_eq!(map_capture_path_to_host("", "/home/workspace/a.png"), None);
         assert_eq!(
-            map_capture_path_to_host("/home/user/ws", "/tmp/a.png"),
+            map_capture_path_to_host("", WORKSPACE, "/home/workspace/a.png"),
+            None
+        );
+        assert_eq!(
+            map_capture_path_to_host("/home/user/ws", WORKSPACE, "/tmp/a.png"),
             None
         );
         // A sibling directory that merely shares the prefix is not the mount.
-        let colliding = format!("{CONTAINER_WORKSPACE_PATH}-other/a.png");
-        assert_eq!(map_capture_path_to_host("/home/user/ws", &colliding), None);
+        let colliding = format!("{WORKSPACE}-other/a.png");
+        assert_eq!(
+            map_capture_path_to_host("/home/user/ws", WORKSPACE, &colliding),
+            None
+        );
+        // A `home`-layout mount maps through its own prefix.
+        assert_eq!(
+            map_capture_path_to_host("/home/user/ws/box", "/home/dev", "/home/dev/shots/a.png"),
+            Some("/home/user/ws/box/shots/a.png".to_string())
+        );
     }
 
     #[test]

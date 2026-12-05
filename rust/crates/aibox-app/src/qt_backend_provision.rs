@@ -156,6 +156,13 @@ impl qobject::Backend {
             .as_ref()
             .map(|target| target.workspace_path().to_string())
             .unwrap_or_default();
+        let source_container_workspace_path = source_target
+            .as_ref()
+            .map(|target| target.workspace_mount_path().to_string())
+            .unwrap_or_else(|| CONTAINER_WORKSPACE_PATH.to_string());
+        let source_is_home_layout = source_target
+            .as_ref()
+            .is_some_and(|target| target.is_home_layout());
         let existing_names = self.existing_environment_names();
         let raw_new_name = new_name.to_string();
         let disk_quota_spec = disk_gib.to_string();
@@ -181,6 +188,8 @@ impl qobject::Backend {
                     source_network_allowlist: &source_network_allowlist,
                     source_environment_type: &source_environment_type,
                     source_workspace_path: &source_workspace_path,
+                    source_container_workspace_path: &source_container_workspace_path,
+                    source_is_home_layout,
                     raw_new_name: &raw_new_name,
                     existing_names: &existing_names,
                     quotas: ResourceQuotasSpec {
@@ -241,6 +250,8 @@ impl qobject::Backend {
                     source_network_allowlist: &source_network_allowlist,
                     source_environment_type: &source_environment_type,
                     source_workspace_path: &source_workspace_path,
+                    source_container_workspace_path: &source_container_workspace_path,
+                    source_is_home_layout,
                     raw_new_name: &raw_new_name,
                     existing_names: &existing_names,
                     quotas: ResourceQuotasSpec {

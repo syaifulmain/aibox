@@ -82,6 +82,35 @@ impl LifecycleTarget {
             LifecycleTarget::Live(environment) => &environment.workspace_path,
         }
     }
+
+    /// Container-side mount path of the shared folder.
+    pub(crate) fn workspace_mount_path(&self) -> &str {
+        match self {
+            LifecycleTarget::Demo(_) => aibox_core::util::paths::CONTAINER_WORKSPACE_PATH,
+            LifecycleTarget::Live(environment) => &environment.workspace_mount_path,
+        }
+    }
+
+    /// True for environments with the `<env>/home` + `<env>/root` layout.
+    pub(crate) fn is_home_layout(&self) -> bool {
+        match self {
+            LifecycleTarget::Demo(_) => false,
+            LifecycleTarget::Live(environment) => environment.is_home_layout,
+        }
+    }
+
+    /// Storage pool of the instance root disk, used to locate its rootfs.
+    /// AIBox keeps every root disk on the `default` pool, which also covers
+    /// instances that report no explicit pool.
+    pub(crate) fn root_pool(&self) -> &str {
+        match self {
+            LifecycleTarget::Demo(_) => "default",
+            LifecycleTarget::Live(environment) if environment.root_pool.trim().is_empty() => {
+                "default"
+            }
+            LifecycleTarget::Live(environment) => &environment.root_pool,
+        }
+    }
 }
 
 impl cxx_qt::Initialize for qobject::Backend {

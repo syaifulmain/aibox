@@ -525,6 +525,9 @@ pub fn parse_with_now_checked(
         let is_template = map_str(config, "user.aibox.template")
             .trim()
             .eq_ignore_ascii_case("true");
+        let is_home_layout = map_str(config, crate::provision::WORKSPACE_LAYOUT_KEY)
+            .trim()
+            .eq_ignore_ascii_case(crate::provision::WORKSPACE_LAYOUT_HOME);
         let egress_recording = map_str(config, "user.aibox.egresslog")
             .trim()
             .eq_ignore_ascii_case("true");
@@ -758,6 +761,7 @@ pub fn parse_with_now_checked(
             last_used_epoch,
             disk_alert_level: 0,
             is_template,
+            is_home_layout,
             network_mode: net_mode,
             network_allowlist: net_allowlist,
             network_blocked,

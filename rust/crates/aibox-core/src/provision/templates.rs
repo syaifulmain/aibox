@@ -37,6 +37,10 @@ aibox_rollback() {
         fi
         echo "[rollback] Removed workspace '$WORKSPACE'." >&2
     fi
+    if [ -n "${ROOT_DIR:-}" ]; then
+        rmdir "$ROOT_DIR" >/dev/null 2>&1 || true
+        rmdir "$(dirname "$ROOT_DIR")" >/dev/null 2>&1 || true
+    fi
     exit "$rc"
 }
 trap 'rc=$?; if [ "$rc" -ne 0 ] && [ "${AIBOX_DONE:-0}" != "1" ]; then aibox_rollback "$rc"; fi' EXIT"#,
@@ -66,6 +70,7 @@ else
     WS_EXISTED=1
 fi
 {{WORKSPACE_CREATE}}
+{{ROOT_DIR_SETUP}}
 if [ "$WS_EXISTED" = "0" ] && [ -e "$WORKSPACE" ]; then
     ROLLBACK_WS=1
 fi
@@ -111,6 +116,7 @@ sleep 1
 if ! incus config device add "$NAME" workspace disk source="$WORKSPACE" path="$WS_PATH" shift=true >/dev/null 2>&1; then
     incus config device add "$NAME" workspace disk source="$WORKSPACE" path="$WS_PATH" >/dev/null
 fi
+{{LAYOUT_SETUP}}
 
 {{X11_BLOCK}}
 {{DESKTOP_SETUP}}
@@ -162,6 +168,7 @@ fi
 if [ "$WS_EXISTED" = "0" ] && [ -e "$WORKSPACE" ]; then
     ROLLBACK_WS=1
 fi
+{{ROOT_DIR_SETUP}}
 if command -v setfacl >/dev/null 2>&1; then
     ACL_USER="${SUDO_USER:-${USER:-$(id -un)}}"
     setfacl -R -m "u:${ACL_USER}:rwx" -m "m::rwx" -d -m "u:${ACL_USER}:rwx" -d -m "m::rwx" "$WORKSPACE" 2>/dev/null || true

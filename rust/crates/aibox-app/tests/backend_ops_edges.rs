@@ -1003,6 +1003,172 @@ fn test_workspace_file_access_guards_and_demo() {
     });
 }
 
+/// A live listener behind an `lab` state file, so `openFileAccess` reaches the
+/// desktop opener instead of the stale-state no-op.
+/// `home`-layout environments bind-mount their `/` instead of starting a
+/// localhost SFTP listener, so the same card needs no network at all.
+fn test_file_access_binds_the_root_folder_for_home_layout() {
+    let fixture = Fixture::new("ops-file-access-home-layout");
+    let workspace = fixture.workspaces.join("lab");
+    let home = workspace.join("home");
+    fs::create_dir_all(&home).expect("create home folder");
+    let home_text = home.to_string_lossy().to_string();
+    mutate_fixture_list(&fixture, |list| {
+        let lab = fixture_environment_mut(list, "lab");
+        lab["config"]["user.aibox.layout"] = json!("home");
+        lab["expanded_devices"]["workspace"]["source"] = json!(home_text);
+        lab["expanded_devices"]["workspace"]["path"] = json!("/home/user");
+    });
+    let backend = BackendHandle::new();
+    backend.configure(&fixture.project, true);
+    backend.wait_for_environments(2);
+
+    let url = backend
+        .environments_json()
+        .as_array()
+        .and_then(|envs| envs.iter().find(|env| env["name"] == "lab").cloned())
+        .and_then(|env| env["fileAccessUrl"].as_str().map(str::to_string))
+        .unwrap_or_default();
+    assert_eq!(url, format!("{}/root", workspace.to_string_lossy()));
+    assert!(stub_calls(&fixture, "xdg-terminal-exec").is_empty());
+
+    backend.invoke("enableFileAccess", json!(["lab"]));
+    backend.wait_for("sudo prompt for root access", || {
+        !stub_calls(&fixture, "xdg-terminal-exec").is_empty() || !error_message(&backend).is_empty()
+    });
+    assert!(
+        error_message(&backend).is_empty(),
+        "unexpected error: {}",
+        error_message(&backend)
+    );
+    assert!(stub_calls(&fixture, "xdg-terminal-exec").contains("sudo -- sh"));
+    let terminal = stub_calls(&fixture, "xdg-terminal-exec");
+    assert!(terminal.contains("root-access.sh"), "terminal: {terminal}");
+    let script = fs::read_to_string(fixture.state.join("root-access.sh")).expect("script");
+    assert!(script.contains("mount --bind"));
+    assert!(script.contains("containers/lab/rootfs"));
+    assert!(
+        !fixture.state.join("file-access").exists(),
+        "home layout must not write SFTP listener state"
+    );
+
+    backend.invoke("disableFileAccess", json!(["lab"]));
+    backend.wait_for("sudo prompt to unmount root access", || {
+        stub_calls(&fixture, "xdg-terminal-exec")
+            .matches("sudo -- sh")
+            .count()
+            >= 2
+    });
+    let script = fs::read_to_string(fixture.state.join("root-access.sh")).expect("script");
+    assert!(script.contains("umount"));
+}
+
+fn write_live_file_access_state(fixture: &Fixture, name: &str, port: i32) -> std::process::Child {
+    let listener = spawn_listener_stub(name);
+    wait_for_listener_stub(listener.id(), name);
+    let state_dir = fixture.state.to_string_lossy().to_string();
+    write_file(
+        &PathBuf::from(file_access_state_path(&state_dir, name)),
+        &json!({
+            "name": name,
+            "pid": listener.id(),
+            "port": port,
+            "startedAt": "2026-11-29T00:00:00Z"
+        })
+        .to_string(),
+    );
+    listener
+}
+
+/// Folio registers `inode/directory` only, never `x-scheme-handler/sftp`.
+fn stub_gio_folio(fixture: &Fixture, launch_exit: u8) {
+    let log = fixture.temp.path().join("gio.log");
+    write_stub(
+        fixture,
+        "gio",
+        &format!(
+            "#!/bin/sh\n\
+             printf '%s\\n' \"$*\" >> \"{log}\"\n\
+             if [ \"$1\" = mime ]; then\n\
+             case \"$2\" in\n\
+             x-scheme-handler/sftp) echo 'No default applications for sftp' ;;\n\
+             inode/directory) echo 'Default application: folio.desktop' ;;\n\
+             esac\n\
+             exit 0\n\
+             fi\n\
+             if [ \"$1\" = launch ]; then exit {launch_exit}; fi\n\
+             exit 0\n",
+            log = log.display()
+        ),
+    );
+}
+
+fn write_folio_desktop_file(fixture: &Fixture) -> PathBuf {
+    let data_home = fixture.temp.path().join("xdg-data");
+    write_file(
+        &data_home.join("applications/folio.desktop"),
+        "[Desktop Entry]\nExec=folio %U\n",
+    );
+    data_home
+}
+
+fn test_file_access_open_hands_the_url_to_the_file_manager() {
+    let fixture = Fixture::new("ops-file-access-open");
+    let mut listener = write_live_file_access_state(&fixture, "lab", 2233);
+    let backend = BackendHandle::new();
+    backend.configure(&fixture.project, true);
+    backend.wait_for_environments(2);
+
+    let data_home = write_folio_desktop_file(&fixture);
+    stub_gio_folio(&fixture, 0);
+
+    let _data_home = ScopedEnv::set("XDG_DATA_HOME", data_home.to_string_lossy().as_ref());
+    backend.invoke("openFileAccess", json!(["lab"]));
+    backend.wait_for("desktop file manager launched", || {
+        stub_calls(&fixture, "gio").contains("launch")
+    });
+    let calls = stub_calls(&fixture, "gio");
+
+    assert!(
+        calls.contains(&format!(
+            "launch {}/applications/folio.desktop sftp://root@127.0.0.1:2233/",
+            data_home.display()
+        )),
+        "unexpected gio calls: {calls}"
+    );
+    assert!(error_message(&backend).is_empty());
+    assert!(!stub_calls(&fixture, "xdg-open").contains("sftp"));
+
+    let _ = listener.kill();
+    let _ = listener.wait();
+}
+
+fn test_file_access_open_reports_a_refused_url() {
+    let fixture = Fixture::new("ops-file-access-open-refused");
+    let mut listener = write_live_file_access_state(&fixture, "lab", 2233);
+    let backend = BackendHandle::new();
+    backend.configure(&fixture.project, true);
+    backend.wait_for_environments(2);
+
+    let data_home = write_folio_desktop_file(&fixture);
+    stub_gio_folio(&fixture, 1);
+
+    let _data_home = ScopedEnv::set("XDG_DATA_HOME", data_home.to_string_lossy().as_ref());
+    backend.invoke("openFileAccess", json!(["lab"]));
+    backend.wait_for("file manager refused the URL", || {
+        !error_message(&backend).is_empty()
+    });
+
+    assert!(error_message(&backend).contains("No file manager accepted the SFTP URL"));
+    assert_eq!(
+        backend.string_property("statusMessage"),
+        "Copied SFTP URL to clipboard."
+    );
+
+    let _ = listener.kill();
+    let _ = listener.wait();
+}
+
 fn add_duplicate_mount_fixture(fixture: &Fixture) {
     mutate_fixture_list(fixture, |list| {
         let dev = fixture_environment_mut(list, "dev");
@@ -1248,6 +1414,18 @@ fn main() -> std::process::ExitCode {
         (
             "workspace_file_access_guards_and_demo",
             test_workspace_file_access_guards_and_demo,
+        ),
+        (
+            "workspace_file_access_open_uses_the_file_manager",
+            test_file_access_open_hands_the_url_to_the_file_manager,
+        ),
+        (
+            "workspace_file_access_open_reports_a_refused_url",
+            test_file_access_open_reports_a_refused_url,
+        ),
+        (
+            "workspace_file_access_binds_the_root_folder",
+            test_file_access_binds_the_root_folder_for_home_layout,
         ),
         (
             "workspace_paste_and_mount_edges",

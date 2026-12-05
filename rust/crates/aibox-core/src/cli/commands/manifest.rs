@@ -12,7 +12,9 @@ use crate::provision::create::{
     build_create_environment_script, CreateScriptSpec, DisplayBridgeSetup,
 };
 use crate::provision::ResourceQuotasSpec;
-use crate::util::paths::{cache_base_path, workspace_path_for};
+use crate::util::paths::{
+    cache_base_path, container_home_path, home_layout_workspace_path, workspace_path_for,
+};
 
 struct ManifestLaunchParams {
     local_alias: String,
@@ -153,11 +155,16 @@ pub fn run_up(
 
     let launch = resolve_manifest_launch_params(engine, &manifest);
 
+    let host_environment_root = launch.host_workspace_path.clone();
+    let host_workspace_path = home_layout_workspace_path(&host_environment_root);
+    let container_workspace_path = container_home_path(None);
     let create_script = build_create_environment_script(&CreateScriptSpec {
         environment_name: &manifest.name,
         local_alias: &launch.local_alias,
         remote_image: &launch.remote_image,
-        host_workspace_path: &launch.host_workspace_path,
+        host_workspace_path: &host_workspace_path,
+        host_environment_root: &host_environment_root,
+        container_workspace_path: &container_workspace_path,
         cache_base_path: &launch.cache_base_path,
         profile_flags: launch.profile_flags,
         quotas: ResourceQuotasSpec {

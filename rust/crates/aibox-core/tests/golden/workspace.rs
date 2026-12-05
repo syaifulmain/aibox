@@ -114,6 +114,7 @@ fn dispatch(fn_name: &str, _case: &str, args: &Value) -> Value {
                     forbidden_config_paths: &[],
                     has_existing_environment: false,
                     existing_mounts: &[],
+                    container_workspace_path: "/home/workspace",
                 },
             )
             .err()

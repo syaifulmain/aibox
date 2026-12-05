@@ -20,7 +20,8 @@ use aibox_core::snapshot::{
     compute_workspace_snapshot_sizes, fetch_incus_snapshot_sizes, SnapshotSizeCache,
 };
 use aibox_core::workspace::file_access::{
-    apply_file_access_state, attach_file_access_fields, ApplyFileAccessResult, FileAccessEnvInput,
+    apply_file_access_state, attach_file_access_fields, file_access_output_for,
+    ApplyFileAccessResult, FileAccessEnvInput,
 };
 
 use crate::qt_backend::{qobject, BackendRust};
@@ -111,8 +112,17 @@ pub(crate) fn build_environment_json_values(
         .iter()
         .map(|e| serde_json::to_value(e).unwrap_or(serde_json::Value::Null))
         .collect();
+    // `home`-layout environments report the bind-mounted `root` folder instead
+    // of an SFTP listener, so the same card needs the host mount table.
+    let mountinfo = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
     for (idx, val) in env_values.iter_mut().enumerate() {
-        attach_file_access_fields(val, fa.envs.get(idx));
+        let output = file_access_output_for(
+            envs[idx].is_home_layout,
+            &envs[idx].workspace_path,
+            fa.envs.get(idx),
+            &mountinfo,
+        );
+        attach_file_access_fields(val, Some(&output));
     }
     env_values
 }
@@ -259,13 +269,17 @@ impl BackendRust {
                 }
             } else if let Some(env) = self.engine.environments.get(self.selected_index as usize) {
                 let mut val = serde_json::to_value(env).unwrap_or(serde_json::Value::Null);
-                attach_file_access_fields(
-                    &mut val,
+                let mountinfo = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+                let output = file_access_output_for(
+                    env.is_home_layout,
+                    &env.workspace_path,
                     self.engine
                         .file_access
                         .envs
                         .get(self.selected_index as usize),
+                    &mountinfo,
                 );
+                attach_file_access_fields(&mut val, Some(&output));
                 self.selected_environment_cache = value_to_qvariant_map(&val);
                 return;
             }

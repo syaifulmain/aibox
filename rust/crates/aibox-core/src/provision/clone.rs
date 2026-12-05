@@ -9,7 +9,9 @@ use crate::provision::{
     ResourceQuotasSpec, MAX_CPU_CORES,
 };
 use crate::snapshot::workspace::workspace_create_snippet;
-use crate::util::paths::{resolve_workspace_path, CONTAINER_WORKSPACE_PATH};
+use crate::util::paths::{
+    home_layout_workspace_path, resolve_workspace_path, root_layout_workspace_path,
+};
 use crate::util::shell::shell_quote;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,6 +26,9 @@ pub struct CloneScriptSpec<'a> {
     pub source_name: &'a str,
     pub new_name: &'a str,
     pub host_workspace_path: &'a str,
+    /// Host `<env>` folder that holds `home` and `root`; empty for legacy clones.
+    pub host_environment_root: &'a str,
+    pub container_workspace_path: &'a str,
     pub source_workspace_path: &'a str,
     pub quotas: ResourceQuotasSpec<'a>,
     pub should_start_after: bool,
@@ -42,6 +47,8 @@ pub struct CloneEnvironmentRequest<'a> {
     pub source_network_allowlist: &'a str,
     pub source_environment_type: &'a str,
     pub source_workspace_path: &'a str,
+    pub source_container_workspace_path: &'a str,
+    pub source_is_home_layout: bool,
     pub raw_new_name: &'a str,
     pub existing_names: &'a [String],
     pub quotas: ResourceQuotasSpec<'a>,
@@ -150,6 +157,14 @@ pub fn build_clone_environment_script(spec: &CloneScriptSpec<'_>) -> String {
 
     let rollback_trap = build_rollback_trap_snippet("DST");
     let workspace_snippet = workspace_create_snippet(spec.host_workspace_path);
+    let root_dir_setup = if spec.host_environment_root.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "ROOT_DIR={}\nmkdir -p \"$ROOT_DIR\"",
+            shell_quote(&root_layout_workspace_path(spec.host_environment_root))
+        )
+    };
 
     render_template(
         CLONE_SCRIPT_TEMPLATE,
@@ -158,7 +173,8 @@ pub fn build_clone_environment_script(spec: &CloneScriptSpec<'_>) -> String {
             ("DST", &quoted_new_name),
             ("WORKSPACE", &shell_quote(spec.host_workspace_path)),
             ("SRC_WORKSPACE", &shell_quote(spec.source_workspace_path)),
-            ("WS_PATH", &shell_quote(CONTAINER_WORKSPACE_PATH)),
+            ("WS_PATH", &shell_quote(spec.container_workspace_path)),
+            ("ROOT_DIR_SETUP", &root_dir_setup),
             ("ROLLBACK_TRAP", &rollback_trap),
             ("WORKSPACE_CREATE", &workspace_snippet),
             ("QUOTA_LINES", quota_lines.trim()),
@@ -208,13 +224,27 @@ pub fn prepare_clone_environment<R: HostResolver>(
     };
 
     let is_vm = is_vm_environment_type(request.source_environment_type);
-    let host_workspace_path =
+    let environment_root =
         resolve_workspace_path(request.workspace_parent, &new_name, request.workspace_base)
             .map_err(ProvisionError::InvalidWorkspacePath)?;
+    // A clone of a `home`-layout environment keeps that layout for its own
+    // `<env>/home` folder; legacy sources stay on `/home/workspace`.
+    let host_workspace_path = if request.source_is_home_layout {
+        home_layout_workspace_path(&environment_root)
+    } else {
+        environment_root.clone()
+    };
+    let host_environment_root = if request.source_is_home_layout {
+        environment_root.as_str()
+    } else {
+        ""
+    };
     let script = build_clone_environment_script(&CloneScriptSpec {
         source_name: request.source_name,
         new_name: &new_name,
         host_workspace_path: &host_workspace_path,
+        host_environment_root,
+        container_workspace_path: request.source_container_workspace_path,
         source_workspace_path: request.source_workspace_path,
         quotas: ResourceQuotasSpec {
             cpu_cores: request.quotas.cpu_cores,
@@ -279,6 +309,8 @@ mod tests {
             source_name: "node-tpl",
             new_name: "cloned-box",
             host_workspace_path: &workspace_str,
+            host_environment_root: "",
+            container_workspace_path: "/home/workspace",
             source_workspace_path: "",
             quotas: ResourceQuotasSpec {
                 cpu_cores: 4,
@@ -328,6 +360,8 @@ mod tests {
             source_name: "src",
             new_name: "dst",
             host_workspace_path: "/tmp/ws",
+            host_environment_root: "",
+            container_workspace_path: "/home/workspace",
             source_workspace_path: "",
             quotas: ResourceQuotasSpec {
                 cpu_cores: 4,
@@ -367,6 +401,8 @@ mod tests {
             source_network_allowlist: "",
             source_environment_type: "CT",
             source_workspace_path: "/tmp/ws/src",
+            source_container_workspace_path: "/home/workspace",
+            source_is_home_layout: false,
             raw_new_name: "dst",
             existing_names: &existing,
             quotas: ResourceQuotasSpec {
@@ -567,6 +603,8 @@ mod tests {
             source_name: "src-box",
             new_name: "dst-box",
             host_workspace_path: &dst_ws_str,
+            host_environment_root: "",
+            container_workspace_path: "/home/workspace",
             source_workspace_path: &src_ws_str,
             quotas: ResourceQuotasSpec {
                 cpu_cores: 4,
@@ -649,6 +687,8 @@ exit 0
                 source_name: "src-tpl",
                 new_name: "dst-rb",
                 host_workspace_path: &ws_str,
+                host_environment_root: "",
+                container_workspace_path: "/home/workspace",
                 source_workspace_path: "",
                 quotas: ResourceQuotasSpec {
                     cpu_cores: 4,
@@ -711,6 +751,8 @@ exit 0
                 source_network_allowlist: "",
                 source_environment_type: "VIRTUAL-MACHINE",
                 source_workspace_path: "/tmp/ws/vm-src",
+                source_container_workspace_path: "/home/workspace",
+                source_is_home_layout: false,
                 raw_new_name: "vm-copy",
                 existing_names: &existing,
                 quotas: ResourceQuotasSpec {

@@ -147,16 +147,24 @@ pub fn workspace_create_snippet(workspace_path: &str) -> String {
 }
 
 /// Shell snippet that migrates a legacy workspace device mount to `/home/workspace`.
+///
+/// Environments created with the `home`/`root` layout mount their shared folder
+/// at the login user's home instead, so they are skipped.
 pub fn workspace_mount_migration_script(env_name: &str) -> String {
     let q_name = shell_quote(env_name);
     let q_path = shell_quote(CONTAINER_WORKSPACE_PATH);
     format!(
-        "WS_MOUNT=$(incus config device get {q_name} workspace path 2>/dev/null || true)\n\
-        if [ -n \"$WS_MOUNT\" ] && [ \"$WS_MOUNT\" != {q_path} ]; then\n    \
-            if incus config device set {q_name} workspace path={q_path} >/dev/null 2>&1; then\n        \
-                echo \"Workspace mount moved: $WS_MOUNT -> {q_path}\"\n    \
+        "WS_LAYOUT=$(incus config get {q_name} {layout_key} 2>/dev/null || true)\n\
+        if [ \"$WS_LAYOUT\" != \"{layout_value}\" ]; then\n    \
+            WS_MOUNT=$(incus config device get {q_name} workspace path 2>/dev/null || true)\n    \
+            if [ -n \"$WS_MOUNT\" ] && [ \"$WS_MOUNT\" != {q_path} ]; then\n        \
+                if incus config device set {q_name} workspace path={q_path} >/dev/null 2>&1; then\n            \
+                    echo \"Workspace mount moved: $WS_MOUNT -> {q_path}\"\n        \
+                fi\n    \
             fi\n\
-        fi"
+        fi",
+        layout_key = crate::provision::WORKSPACE_LAYOUT_KEY,
+        layout_value = crate::provision::WORKSPACE_LAYOUT_HOME,
     )
 }
 

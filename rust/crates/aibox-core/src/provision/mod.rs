@@ -21,6 +21,12 @@ use crate::util::names::sanitize_name;
 pub const MIN_CPU_CORES: i32 = 1;
 pub const MAX_CPU_CORES: i32 = 1024;
 
+/// Incus config key marking the `<env>/home` + `<env>/root` workspace layout.
+pub const WORKSPACE_LAYOUT_KEY: &str = "user.aibox.layout";
+
+/// Layout value for environments created with the `home`/`root` folders.
+pub const WORKSPACE_LAYOUT_HOME: &str = "home";
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ResourceQuotasSpec<'a> {
     pub cpu_cores: i32,

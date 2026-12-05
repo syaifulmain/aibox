@@ -443,6 +443,7 @@ pub fn run_capture(
         return pre_rc;
     }
 
+    let c_ws_path = container_workspace_path_for(&parsed.env_name, false);
     if parsed.capture_install {
         let args = vec![
             "exec".to_string(),
@@ -450,7 +451,7 @@ pub fn run_capture(
             "--".to_string(),
             "sh".to_string(),
             "-c".to_string(),
-            build_capture_install_script(),
+            build_capture_install_script(&c_ws_path),
         ];
         let rc = io.run_forwarded("incus", &args);
         if rc != 0 || parsed.exec_command.is_empty() {
@@ -458,7 +459,7 @@ pub fn run_capture(
         }
     }
 
-    let default_out = default_capture_path();
+    let default_out = default_capture_path(&c_ws_path);
     let out_path = if parsed.capture_out_path.is_empty() {
         default_out.as_str()
     } else {
@@ -488,7 +489,8 @@ pub fn run_capture(
     });
     let rc = io.run_forwarded("incus", &args);
     if rc == 0 {
-        if let Some(host_path) = map_capture_path_to_host(&env.workspace_path, out_path) {
+        if let Some(host_path) = map_capture_path_to_host(&env.workspace_path, &c_ws_path, out_path)
+        {
             io.write_stdout(format!("Saved: {host_path}\n").as_bytes());
         }
         return ExitCode::Ok.as_i32();
@@ -646,6 +648,7 @@ mod tests {
     fn session_environment_adds_appearance_env_after_the_other_bridges() {
         let plans = SessionBridgePlans {
             environment_name: "box".to_string(),
+            container_workspace_path: "/home/workspace".to_string(),
             desktop: desktop_plan(),
             audio: AudioPlan {
                 mode: AudioMode::Off,
@@ -685,6 +688,7 @@ mod tests {
     fn enter_and_exec_args_carry_appearance_environment_when_desktop_is_on() {
         let env = SessionBridgePlans {
             environment_name: "box".to_string(),
+            container_workspace_path: "/home/workspace".to_string(),
             desktop: desktop_plan(),
             audio: empty_audio_plan(),
             appearance: appearance_plan(),
@@ -734,6 +738,7 @@ mod tests {
             &appearance_plan(),
             &empty_dbus_plan(),
             &empty_extra_plan(),
+            "/home/workspace",
         );
         assert!(script.contains("incus config device add 'box' 'fonts-system' 'disk'"));
         assert!(script.contains("readonly='true'"));
@@ -758,6 +763,7 @@ mod tests {
             &appearance_plan(),
             &empty_dbus_plan(),
             &extra,
+            "/home/workspace",
         );
         assert!(script.contains("incus config device add 'box' 'camera-video0' 'unix-char'"));
         assert!(script.contains("incus config device add 'box' 'printer' 'proxy'"));
@@ -765,6 +771,7 @@ mod tests {
 
         let env = SessionBridgePlans {
             environment_name: "box".to_string(),
+            container_workspace_path: "/home/workspace".to_string(),
             desktop: desktop_plan(),
             audio: empty_audio_plan(),
             appearance: appearance_plan(),

@@ -11,8 +11,50 @@ use serde_json::{json, Value};
 use crate::util::error::IoError;
 use crate::util::json::to_json_indented;
 
-/// Container-side mount path for the shared workspace directory.
+/// Legacy container-side mount path for the shared workspace directory.
 pub const CONTAINER_WORKSPACE_PATH: &str = "/home/workspace";
+
+/// Container-side home directory of an environment without a non-root user.
+pub const CONTAINER_ROOT_HOME: &str = "/root";
+
+/// Container-side home directory for `login_user`.
+///
+/// Environments created with the `home`/`root` layout mount their shared folder
+/// here instead of `CONTAINER_WORKSPACE_PATH`, so the user's files, dotfiles,
+/// and downloads live in one shared directory.
+pub fn container_home_path(login_user: Option<&str>) -> String {
+    match login_user.map(str::trim).filter(|user| !user.is_empty()) {
+        Some(user) => format!("/home/{user}"),
+        None => CONTAINER_ROOT_HOME.to_string(),
+    }
+}
+
+/// Container-side mount path a session should use for its shared sub-folders
+/// (downloads, screenshots, extra mounts, environment variables).
+///
+/// Legacy environments keep the canonical `/home/workspace`: their device may
+/// still say `/workspace` until the start/enter migration moves it, and every
+/// generated snippet targets the migrated path.
+pub fn session_container_workspace_path(is_home_layout: bool, workspace_mount_path: &str) -> &str {
+    if is_home_layout && !workspace_mount_path.trim().is_empty() {
+        workspace_mount_path
+    } else {
+        CONTAINER_WORKSPACE_PATH
+    }
+}
+
+/// Host `home` folder of an environment using the `home`/`root` layout.
+pub fn home_layout_workspace_path(environment_root: &str) -> String {
+    clean_path(&format!("{environment_root}/home"))
+}
+
+/// Host `root` folder of an environment using the `home`/`root` layout.
+///
+/// The environment's root filesystem is bind-mounted here while root access is
+/// enabled, so the folder is empty while the mount is off.
+pub fn root_layout_workspace_path(environment_root: &str) -> String {
+    clean_path(&format!("{environment_root}/root"))
+}
 const MAX_TEMP_FILE_ATTEMPTS: usize = 16;
 
 /// Reimplements `QDir::cleanPath` on POSIX paths without resolving symlinks.
@@ -469,6 +511,21 @@ mod tests {
         assert_eq!(clean_path("/../../a//b/./c/.."), "/a/b");
         assert_eq!(clean_path("a/b/../c/"), "a/c");
         assert_eq!(clean_path("../a/../../b"), "../../b");
+    }
+
+    #[test]
+    fn home_layout_paths_sit_beside_the_legacy_workspace() {
+        assert_eq!(home_layout_workspace_path("/ws/box"), "/ws/box/home");
+        assert_eq!(root_layout_workspace_path("/ws/box"), "/ws/box/root");
+        assert_eq!(home_layout_workspace_path("/ws/box/"), "/ws/box/home");
+    }
+
+    #[test]
+    fn container_home_path_follows_the_login_user() {
+        assert_eq!(container_home_path(Some("dev")), "/home/dev");
+        assert_eq!(container_home_path(Some(" dev ")), "/home/dev");
+        assert_eq!(container_home_path(None), "/root");
+        assert_eq!(container_home_path(Some("  ")), "/root");
     }
 
     #[test]

@@ -606,6 +606,7 @@ fn extra_mount_preparation_reuses_the_checked_path_and_unique_device_names() {
             forbidden_config_paths: &[],
             has_existing_environment: true,
             existing_mounts: existing,
+            container_workspace_path: "/home/workspace",
         }
     }
 
