@@ -178,6 +178,18 @@ echo "@@STAGE:35:Step 2/3 — Cloning environment with Btrfs copy-on-write..."
 script -q -e -c "incus copy \"$SRC\" \"$DST\" --instance-only --stateless" /dev/null
 ROLLBACK_INSTANCE=1
 
+# A template's non-root login user is part of the contract. `incus copy`
+# normally carries user.aibox.*, but set them explicitly so a clone always
+# matches the template even if the copy source was still settling.
+SRC_USER=$(incus config get "$SRC" user.aibox.user 2>/dev/null || true)
+if [ -n "$SRC_USER" ]; then
+    SRC_UID=$(incus config get "$SRC" user.aibox.uid 2>/dev/null || true)
+    SRC_GID=$(incus config get "$SRC" user.aibox.gid 2>/dev/null || true)
+    if [ -n "$SRC_UID" ]; then
+        incus config set "$DST" "user.aibox.user=$SRC_USER" "user.aibox.uid=$SRC_UID" "user.aibox.gid=${SRC_GID:-$SRC_UID}" >/dev/null
+    fi
+fi
+
 echo "@@STAGE:70:Step 3/3 — Configuring isolated workspace & limits..."
 incus config unset "$DST" user.aibox.template >/dev/null 2>&1 || true
 incus config device remove "$DST" workspace >/dev/null 2>&1 || true

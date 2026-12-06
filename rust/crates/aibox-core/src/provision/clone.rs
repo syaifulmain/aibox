@@ -306,7 +306,14 @@ mod tests {
 
         write_executable(
             &stub_dir.join("incus"),
-            "#!/bin/sh\necho \"$@\" >> \"$AIBOX_STUB_LOG\"\nexit 0\n",
+            "#!/bin/sh\necho \"$@\" >> \"$AIBOX_STUB_LOG\"\n\
+if [ \"$1\" = \"config\" ] && [ \"$2\" = \"get\" ]; then\n\
+    case \"$4\" in\n\
+        user.aibox.user) echo demo ;;\n\
+        user.aibox.uid) echo 1000 ;;\n\
+        user.aibox.gid) echo 1001 ;;\n\
+    esac\n\
+fi\nexit 0\n",
         );
         write_executable(&stub_dir.join("script"), "#!/bin/sh\nexec bash -c \"$4\"\n");
         write_executable(&stub_dir.join("sleep"), "#!/bin/sh\nexit 0\n");
@@ -352,6 +359,10 @@ mod tests {
 
         let log = fs::read_to_string(&log_path).unwrap();
         assert!(log.contains("copy node-tpl cloned-box --instance-only --stateless"));
+        assert!(log.contains("config get node-tpl user.aibox.user"));
+        assert!(log.contains(
+            "config set cloned-box user.aibox.user=demo user.aibox.uid=1000 user.aibox.gid=1001"
+        ));
         assert!(log.contains("config unset cloned-box user.aibox.template"));
         assert!(log.contains("config device remove cloned-box workspace"));
         assert!(log.contains(&format!(

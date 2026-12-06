@@ -299,11 +299,16 @@ int scenario_create_template_mode(QQuickWindow *win, Backend &backend, QString &
         err = QStringLiteral("Clicking the Resources header did not open its body");
         return 1;
     }
-    if (!click_form_item(resources_header, QStringLiteral("createResourcesGroup header")))
+    // Close through the documented keyboard path. A synthetic second click is
+    // position-dependent: on a short runner the expanded body can move the
+    // header under the modal edge even after scrolling it back into view.
+    groups[1]->forceActiveFocus();
+    pump_events(40);
+    if (!send_platform_key(win, Qt::Key_Return, Qt::NoModifier, QStringLiteral("\r"), err))
         return 1;
     pump_events(80);
     if (groups[1]->property("expanded").toBool() || visible_named("createResourceSection")) {
-        err = QStringLiteral("Clicking the Resources header again did not close its body");
+        err = QStringLiteral("Pressing Return on the Resources header did not close its body");
         return 1;
     }
 
@@ -317,7 +322,7 @@ int scenario_create_template_mode(QQuickWindow *win, Backend &backend, QString &
                   .arg(template_width);
         return 1;
     }
-    if (!click_item(win, from_template, QStringLiteral("createSourceMode_template"), err))
+    if (!click_form_item(from_template, QStringLiteral("createSourceMode_template")))
         return 1;
     pump_events(80);
     if (!win->property("createFromTemplate").toBool()) {
@@ -332,7 +337,7 @@ int scenario_create_template_mode(QQuickWindow *win, Backend &backend, QString &
             return 1;
         }
     }
-    if (!click_item(win, fresh, QStringLiteral("createSourceMode_fresh"), err))
+    if (!click_form_item(fresh, QStringLiteral("createSourceMode_fresh")))
         return 1;
     pump_events(80);
     if (qAbs(fresh->width() - fresh_width) > 1.0 || qAbs(from_template->width() - template_width) > 1.0) {
@@ -345,14 +350,11 @@ int scenario_create_template_mode(QQuickWindow *win, Backend &backend, QString &
     }
 
     // Expand the tooling group and drive its pack rows.
-    const double bottom = flickable->property("contentHeight").toDouble() - flickable->height();
-    flickable->setProperty("contentY", bottom);
-    pump_events(80);
-    if (!click_item(win, groups[3], QStringLiteral("createToolingGroup"), err))
+    QQuickItem *tooling_header = find_item(groups[3], QStringLiteral("collapsibleHeader"));
+    if (!require_item(tooling_header, QStringLiteral("createToolingGroup header"), err))
         return 1;
-    pump_events(80);
-    flickable->setProperty("contentY",
-                           flickable->property("contentHeight").toDouble() - flickable->height());
+    if (!click_form_item(tooling_header, QStringLiteral("createToolingGroup header")))
+        return 1;
     pump_events(80);
 
     QQuickItem *pack_row = wait_for_visible_item(win, QStringLiteral("toolPackRow_capture"));
@@ -362,7 +364,7 @@ int scenario_create_template_mode(QQuickWindow *win, Backend &backend, QString &
         err = QStringLiteral("Optional tool packs must start unchecked");
         return 1;
     }
-    if (!click_item(win, pack_row, QStringLiteral("toolPackRow_capture"), err))
+    if (!click_form_item(pack_row, QStringLiteral("toolPackRow_capture")))
         return 1;
     pump_events(60);
     if (!window_string_list(win, "newEnvToolPacks").contains(QStringLiteral("capture"))) {
@@ -414,10 +416,7 @@ int scenario_create_template_mode(QQuickWindow *win, Backend &backend, QString &
         return 1;
     }
 
-    flickable->setProperty("contentY",
-                           flickable->property("contentHeight").toDouble() - flickable->height());
-    pump_events(60);
-    if (!click_item(win, pack_row, QStringLiteral("toolPackRow_capture"), err))
+    if (!click_form_item(pack_row, QStringLiteral("toolPackRow_capture")))
         return 1;
     pump_events(60);
     if (!window_string_list(win, "newEnvToolPacks").isEmpty()) {

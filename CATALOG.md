@@ -93,9 +93,15 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ### Create Dialog Header Click Test (CI flake) (`src/qml/components/CollapsibleSection.qml`, `cpp/shim/qml_test_scenarios.cpp`)
 
-- **The flake**: `qml_interactions::create_template_mode` clicked the centre of the whole `CollapsibleSection`. Once the Resources body expanded, its centre moved into the body, so on the CI runner the second click no longer reached the toggle and the scenario reported "Clicking the Resources header again did not close its body".
-- **Fix**: the header `MouseArea` exposes `objectName: "collapsibleHeader"`, and the scenario now clicks that header for both the open and close steps.
-- **Verification**: `./bin/check -p aibox-app --test qml_interactions` passed five consecutive local runs; the next PR CI run validates the runner.
+- **The flake**: `qml_interactions::create_template_mode` clicked the centre of the whole `CollapsibleSection`. Once the Resources body expanded, its centre moved into the body, and on a short CI runner the expanded body could also push the header under the modal edge, so the second click no longer reached the toggle.
+- **Fix**: the header `MouseArea` exposes `objectName: "collapsibleHeader"`; the scenario scrolls a target into the form viewport before clicking, opens Resources through the header, closes it through the documented `Return` keyboard path, and uses the same scroll-aware click for the source chips and tool-pack row.
+- **Verification**: `./bin/check -p aibox-app --test qml_interactions --test qml_smoke` passes at 800x600, 960x560, 1024x600, and 1280x720 window sizes; the full suite was not run.
+
+### Template Clone Copies Login User (`provision/templates.rs`)
+
+- **Why**: a template's non-root login user is part of its contract. Cloning, including the Create dialog's **From Template** path that auto-starts, must always reproduce that user instead of falling back to root.
+- **Fix**: after `incus copy`, the clone script reads `user.aibox.user/uid/gid` from the source template and sets them on the new instance explicitly, so a copy that omits or races those keys cannot change the login user.
+- **Verification**: `./bin/check -p aibox-core --lib provision::clone`, `--test script_syntax`, and `--test golden` (clone fixtures re-recorded). The full suite was not run.
 
 ### Workspace Subvolume Keeps Host Ownership (`provision/user.rs`)
 
