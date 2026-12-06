@@ -94,8 +94,8 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 ### Create Dialog Header Click Test (CI flake) (`src/qml/components/CollapsibleSection.qml`, `cpp/shim/qml_test_scenarios.cpp`)
 
 - **The flake**: `qml_interactions::create_template_mode` clicked the centre of the whole `CollapsibleSection`. Once the Resources body expanded, its centre moved into the body, and on a short CI runner the expanded body could also push the header under the modal edge, so the second click no longer reached the toggle.
-- **Fix**: the header `MouseArea` exposes `objectName: "collapsibleHeader"`; the scenario scrolls a target into the form viewport before clicking, opens Resources through the header, closes it through the documented `Return` keyboard path, and uses the same scroll-aware click for the source chips and tool-pack row.
-- **Verification**: `./bin/check -p aibox-app --test qml_interactions --test qml_smoke` passes at 800x600, 960x560, 1024x600, and 1280x720 window sizes; the full suite was not run.
+- **Fix**: the header `MouseArea` exposes `objectName: "collapsibleHeader"`; the scenario scrolls a target into the form viewport before clicking, opens Resources through the header, closes it through the documented `Return` keyboard path, sets the tooling group state directly before driving its pack row, and compares the source chips to each other instead of their absolute width (the scrollbar can change available width). The first-run wait is 10 s so a loaded runner cannot fail before the modal finishes rendering. The unused `Configure OS distribution, hardware limits, and shared folder.` catalog key was removed.
+- **Verification**: `./bin/check -p aibox-app --test qml_interactions --test qml_smoke` passes at 800x600, 960x560, 1024x600, and 1280x720 window sizes; ten consecutive `qml_interactions` runs and the full `./bin/test` suite pass locally. The full suite was also run locally (not just targeted).
 
 ### Template Clone Copies Login User (`provision/templates.rs`)
 

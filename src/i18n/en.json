@@ -107,7 +107,6 @@
   "Close dialog": "Close dialog",
   "Close inline editor, active dialog, or clear error": "Close inline editor, active dialog, or clear error",
   "Comma-separated excludes (e.g. .git/, node_modules/, build/)": "Comma-separated excludes (e.g. .git/, node_modules/, build/)",
-  "Configure OS distribution, hardware limits, and shared folder.": "Configure OS distribution, hardware limits, and shared folder.",
   "Configure OS distribution, hardware limits, shared folder, and optional tooling.": "Configure OS distribution, hardware limits, shared folder, and optional tooling.",
   "Configure automatic Btrfs snapshots before entering or starting an environment.": "Configure automatic Btrfs snapshots before entering or starting an environment.",
   "Confirm Wipe": "Confirm Wipe",
