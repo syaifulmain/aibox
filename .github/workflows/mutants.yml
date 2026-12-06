@@ -31,6 +31,8 @@ jobs:
     env:
       QT_QPA_PLATFORM: offscreen
       CARGO_TERM_COLOR: always
+      # Container /dev/shm is commonly mounted noexec; tests exec fake stubs.
+      TMPDIR: /tmp
     steps:
       - name: Install Arch build and test dependencies
         run: |
