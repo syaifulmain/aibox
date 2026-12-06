@@ -1,3 +1,4 @@
+use crate::display::strip_ephemeral_proxy_devices_script;
 use crate::network::acl::acl_apply_shell_snippet;
 use crate::network::allowlist::{parse_allowlist_entries, resolve_allowlist_cidrs, HostResolver};
 use crate::provision::templates::{
@@ -150,9 +151,17 @@ pub fn build_clone_environment_script(spec: &CloneScriptSpec<'_>) -> String {
     );
 
     let start_snippet = if spec.should_start_after {
-        "\necho \"@@STAGE:85:Starting cloned environment...\"\nincus start \"$DST\"\nfor _ in 1 2 3 4 5; do\n    if incus list \"$DST\" -f csv -c 4 | grep -q \"[0-9]\"; then\n        break\n    fi\n    sleep 1\ndone\n"
+        // A clone inherits the template's container-bound proxy devices. The
+        // template was stopped when the host session sockets went away (or its
+        // `/run/user` path changed), so `incus start` would fail while binding
+        // them. Drop the ephemeral proxies first; Start/Enter re-adds the ones
+        // that match the current host session.
+        let strip_proxies = strip_ephemeral_proxy_devices_script(spec.new_name);
+        format!(
+            "\necho \"@@STAGE:85:Starting cloned environment...\"\n{strip_proxies}\nincus start \"$DST\"\nfor _ in 1 2 3 4 5; do\n    if incus list \"$DST\" -f csv -c 4 | grep -q \"[0-9]\"; then\n        break\n    fi\n    sleep 1\ndone\n"
+        )
     } else {
-        ""
+        String::new()
     };
 
     let rollback_trap = build_rollback_trap_snippet("DST");
@@ -179,7 +188,7 @@ pub fn build_clone_environment_script(spec: &CloneScriptSpec<'_>) -> String {
             ("WORKSPACE_CREATE", &workspace_snippet),
             ("QUOTA_LINES", quota_lines.trim()),
             ("NET_SNIPPET", &net_snippet),
-            ("START_SNIPPET", start_snippet),
+            ("START_SNIPPET", &start_snippet),
         ],
     )
 }
@@ -351,6 +360,96 @@ mod tests {
         assert!(log.contains("config set cloned-box limits.cpu=4"));
         assert!(log.contains("config set cloned-box limits.memory=8GiB"));
         assert!(workspace.is_dir());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clone_start_drops_stale_session_proxies_before_start() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("aibox-prov-clone-proxies-{nanos}"));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let stub_dir = dir.join("stubs");
+        fs::create_dir_all(&stub_dir).unwrap();
+        let log_path = dir.join("incus.log");
+
+        // The template still carries the container-bound proxies from its last
+        // session; their host sockets may be gone by the time the clone starts.
+        write_executable(
+            &stub_dir.join("incus"),
+            r#"#!/bin/sh
+echo "$@" >> "$AIBOX_STUB_LOG"
+if [ "$1" = config ] && [ "$2" = device ] && [ "$3" = show ]; then
+    printf 'pulse:\n  type: proxy\nx11:\n  type: proxy\nworkspace:\n  type: disk\n'
+fi
+if [ "$1" = list ]; then echo "10.0.0.5"; fi
+exit 0
+"#,
+        );
+        write_executable(&stub_dir.join("script"), "#!/bin/sh\nexec bash -c \"$4\"\n");
+        write_executable(&stub_dir.join("sleep"), "#!/bin/sh\nexit 0\n");
+
+        let workspace = dir.join("ws/cloned-box");
+        let workspace_str = workspace.to_string_lossy().to_string();
+        let script_path = dir.join("clone.sh");
+        let script = build_clone_environment_script(&CloneScriptSpec {
+            source_name: "node-tpl",
+            new_name: "cloned-box",
+            host_workspace_path: &workspace_str,
+            host_environment_root: "",
+            container_workspace_path: "/home/workspace",
+            source_workspace_path: "",
+            quotas: ResourceQuotasSpec {
+                cpu_cores: 0,
+                ram_limit_spec: "",
+                disk_quota_spec: "",
+                process_limit: "",
+                io_limit: "",
+                swap_limit: "",
+            },
+            should_start_after: true,
+            network_mode: "online",
+            network_allowlist: "",
+            resolved_cidrs: &[],
+            is_vm: false,
+        });
+        fs::write(&script_path, script).unwrap();
+
+        let path_env = format!(
+            "{}:{}",
+            stub_dir.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let output = Command::new("/bin/bash")
+            .arg(&script_path)
+            .env("PATH", path_env)
+            .env("AIBOX_STUB_LOG", &log_path)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+
+        let log = fs::read_to_string(&log_path).unwrap();
+        let start_at = log.find("start cloned-box").expect("clone must start");
+        for stale in ["pulse", "x11"] {
+            let remove = format!("config device remove cloned-box {stale}");
+            let remove_at = log
+                .find(&remove)
+                .unwrap_or_else(|| panic!("expected {remove:?} in log: {log}"));
+            assert!(
+                remove_at < start_at,
+                "stale proxy {stale} must be removed before starting: {log}"
+            );
+        }
+        assert!(
+            !log.split("config device show cloned-box")
+                .nth(1)
+                .unwrap_or_default()
+                .contains("config device remove cloned-box workspace"),
+            "the cloned workspace mount must survive the proxy cleanup: {log}"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

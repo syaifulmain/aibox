@@ -91,6 +91,13 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### Create From Template Starts After Dropping Stale Proxies (`provision/clone.rs`)
+
+- **The failure**: creating an environment from a template (`From Template` in the Create dialog) copied the instance, configured the workspace and limits, then failed on `incus start` with `Failed to listen on /run/user/<uid>/pulse/native: bind: no such file or directory`. A plain Clone appeared to work because it does not start the copy.
+- **Root cause**: the clone inherits the template's container-bound session proxies (`wayland`, `x11`, `pulse`, `pipewire`, `dbus`, `printer`). When the template was stopped, those paths no longer exist on the host, so starting the clone re-binds them and Incus rejects the start.
+- **Fix**: the clone start step now runs `strip_ephemeral_proxy_devices_script` before `incus start`, matching the existing Start/Enter path. The next Start/Enter re-adds only the bridges that match the current host session.
+- **Verification**: `./bin/check -p aibox-core --lib provision::clone` (new `clone_start_drops_stale_session_proxies_before_start` covers the removal order and keeps the workspace mount), plus `--test e2e_lifecycle --test script_syntax`. The full suite was not run.
+
 ### Release 0.3.1 — Mutation CI Temp Dir and Version Bump (`.github/workflows/mutants.yml`, `rust/Cargo.toml`, `rust/Cargo.lock`, `rust/fuzz/Cargo.lock`, `pkgbuild/PKGBUILD`)
 
 - **The failure**: the scheduled mutation job failed in every shard before judging a single mutant. Its baseline test run reached `cli_e2e`, where the fake `incus` stubs live under the container's default `/dev/shm`; GitHub mounts that tmpfs `noexec`, so every stub exited with `Permission denied`.
