@@ -164,5 +164,6 @@ pub fn default_diff_excludes() -> Vec<String> {
         "build/".to_string(),
         ".aibox-paste/".to_string(),
         "download/".to_string(),
+        "screenshots/".to_string(),
     ]
 }

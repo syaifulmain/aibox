@@ -16,6 +16,7 @@ use aibox_core::engine::Engine;
 use aibox_core::health::idle::IdleCpuSample;
 use aibox_core::health::swap::host_swap_info;
 use aibox_core::incus::list::Environment;
+use aibox_core::provision::tooling::tool_pack_views;
 use aibox_core::snapshot::SnapshotSizeCache;
 use aibox_core::util::paths::{
     default_os_storage_path, default_system_path, default_workspace_path, CONTAINER_WORKSPACE_PATH,
@@ -108,6 +109,7 @@ pub mod qobject {
         #[qproperty(QString, config_file_path, cxx_name = "configFilePath", READ, NOTIFY = config_file_path_changed)]
         #[qproperty(bool, first_run, cxx_name = "firstRun", READ, NOTIFY = first_run_changed)]
         #[qproperty(QList_QVariant, presets, READ, NOTIFY = create_options_changed)]
+        #[qproperty(QList_QVariant, optional_tool_packs, cxx_name = "optionalToolPacks", READ, NOTIFY = create_options_changed)]
         #[qproperty(QStringList, disk_options, cxx_name = "diskOptions", READ, NOTIFY = create_options_changed)]
         #[qproperty(QStringList, ram_options, cxx_name = "ramOptions", READ, NOTIFY = create_options_changed)]
         #[qproperty(QList_QVariant, cpu_options, cxx_name = "cpuOptions", READ, NOTIFY = create_options_changed)]
@@ -353,6 +355,7 @@ pub mod qobject {
             create_user: bool,
             login_user: &QString,
             user_sudo: bool,
+            tool_packs: &QStringList,
         );
 
         #[qinvokable]
@@ -991,6 +994,7 @@ pub struct BackendRust {
     pub(crate) config_file_path: QString,
     pub(crate) first_run: bool,
     pub(crate) presets: QListQVariant,
+    pub(crate) optional_tool_packs: QListQVariant,
     pub(crate) disk_options: QStringList,
     pub(crate) ram_options: QStringList,
     pub(crate) cpu_options: QListQVariant,
@@ -1136,6 +1140,7 @@ impl Default for BackendRust {
             config_file_path: QString::from(engine.paths.config_file_path.as_str()),
             first_run: !engine.config.first_run_completed,
             presets: serialize_to_qvariant_list(&default_presets()),
+            optional_tool_packs: serialize_to_qvariant_list(&tool_pack_views()),
             disk_options: strings_to_qstringlist(&default_disk_options()),
             ram_options: strings_to_qstringlist(&default_ram_options()),
             cpu_options: i32s_to_qvariant_list(&default_cpu_options()),

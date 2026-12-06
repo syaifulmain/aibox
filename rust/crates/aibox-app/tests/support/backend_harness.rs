@@ -223,6 +223,7 @@ exit 0
         // terminal, or notification daemon.
         for (name, extra) in [
             ("xdg-open", ""),
+            ("gio", ""),
             ("xdg-terminal-exec", ""),
             ("notify-send", ""),
             ("sudo", "exit 0\n"),
@@ -509,7 +510,8 @@ pub fn create_args(name: &str) -> Value {
         "",
         false,
         "",
-        false
+        false,
+        []
     ])
 }
 

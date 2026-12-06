@@ -52,6 +52,8 @@ fn build_create_script(fake: &FakeIncus, name: &str, workspace: &Path) -> String
         local_alias: "aibox-archlinux",
         remote_image: "images:archlinux",
         host_workspace_path: &workspace_text,
+        host_environment_root: &workspace_text,
+        container_workspace_path: "/home/workspace",
         cache_base_path: &cache_text,
         profile_flags: "-p default -p ai-gui",
         quotas: default_quotas(),
@@ -59,6 +61,7 @@ fn build_create_script(fake: &FakeIncus, name: &str, workspace: &Path) -> String
         is_vm: false,
         display_bridge: DisplayBridgeSetup::SessionBridge(""),
         user_setup_snippet: "",
+        tool_packs: &[],
     })
 }
 
@@ -83,6 +86,8 @@ fn build_clone_script(
         source_name: source,
         new_name: destination,
         host_workspace_path: &host_workspace_text,
+        host_environment_root: &host_workspace_text,
+        container_workspace_path: "/home/workspace",
         source_workspace_path: &source_workspace_text,
         quotas: ResourceQuotasSpec {
             cpu_cores: 4,

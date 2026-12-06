@@ -111,6 +111,8 @@ ApplicationWindow {
     property bool newEnvCreateUser: true
     property string newEnvUserName: backend.suggestedLoginUser
     property bool newEnvUserSudo: true
+    // Optional tool pack ids (`backend.optionalToolPacks`); empty means none.
+    property var newEnvToolPacks: []
     property bool historyVisible: false
     property string selectedHistoryId: ""
     property string selectedHistoryLog: ""
@@ -213,6 +215,21 @@ ApplicationWindow {
         backend.reloadSecrets()
         backend.reloadEnvironmentSecrets(name)
         win.secretsVisible = true
+    }
+
+    function toggleToolPack(packId) {
+        const next = []
+        const current = win.newEnvToolPacks || []
+        let removed = false
+        for (let i = 0; i < current.length; ++i) {
+            if (current[i] === packId)
+                removed = true
+            else
+                next.push(current[i])
+        }
+        if (!removed)
+            next.push(packId)
+        win.newEnvToolPacks = next
     }
 
     function toggleEnvSecret(secretName) {
@@ -338,6 +355,7 @@ ApplicationWindow {
         win.newEnvCreateUser = true
         win.newEnvUserName = backend.suggestedLoginUser
         win.newEnvUserSudo = true
+        win.newEnvToolPacks = []
         if (templateName && templateName.length > 0) {
             win.createFromTemplate = true
             win.newEnvTemplateName = templateName

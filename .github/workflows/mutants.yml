@@ -31,19 +31,34 @@ jobs:
     env:
       QT_QPA_PLATFORM: offscreen
       CARGO_TERM_COLOR: always
+      # Container /dev/shm is commonly mounted noexec; tests exec fake stubs.
+      TMPDIR: /tmp
+      # Match the PR and release jobs: a rolling Arch update must not change
+      # which mutants are viable or timed out.
+      ARCHIVE_SNAPSHOT: "2026/11/22"
     steps:
-      - name: Install Arch build and test dependencies
+      - name: Pin the Arch Linux Archive snapshot
         run: |
-          pacman -Syu --noconfirm --needed \
-            base-devel \
-            clang \
-            git \
-            llvm \
-            lld \
-            qt6-base \
-            qt6-declarative \
-            rsync \
-            rust
+          cat > /etc/pacman.d/mirrorlist <<EOF
+          Server=https://archive.archlinux.org/repos/${ARCHIVE_SNAPSHOT}/\$repo/os/\$arch
+          EOF
+          for attempt in 1 2 3; do
+            pacman -Syyuu --noconfirm --needed \
+              base-devel \
+              clang \
+              git \
+              llvm \
+              lld \
+              qt6-base \
+              qt6-declarative \
+              rsync \
+              rust && break
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            echo "pacman attempt $attempt failed; retrying..."
+            sleep 10
+          done
 
       - name: Checkout repository
         uses: actions/checkout@v4

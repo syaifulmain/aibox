@@ -11,6 +11,8 @@ fn dispatch(fn_name: &str, _case: &str, args: &Value) -> Value {
                     local_alias: args["localAlias"].as_str().expect("localAlias"),
                     remote_image: args["remoteImage"].as_str().expect("remoteImage"),
                     host_workspace_path: args["workspace"].as_str().expect("workspace"),
+                    host_environment_root: args["workspace"].as_str().expect("workspace"),
+                    container_workspace_path: "/home/workspace",
                     cache_base_path: args["cacheBase"].as_str().expect("cacheBase"),
                     profile_flags: args["profileFlags"].as_str().expect("profileFlags"),
                     quotas: provision::ResourceQuotasSpec {
@@ -25,6 +27,7 @@ fn dispatch(fn_name: &str, _case: &str, args: &Value) -> Value {
                     is_vm: args["isVm"].as_bool().expect("isVm"),
                     display_bridge: provision::create::DisplayBridgeSetup::LegacyX11Socket,
                     user_setup_snippet: "",
+                    tool_packs: &[],
                 }
             ))
         }
@@ -41,6 +44,8 @@ fn dispatch(fn_name: &str, _case: &str, args: &Value) -> Value {
                     new_name: args["newName"].as_str().expect("newName"),
                     host_workspace_path: args["workspace"].as_str().expect("workspace"),
                     source_workspace_path: "",
+                    host_environment_root: "",
+                    container_workspace_path: "/home/workspace",
                     quotas: provision::ResourceQuotasSpec {
                         cpu_cores: args["cpuCores"].as_i64().expect("cpuCores") as i32,
                         ram_limit_spec: args["ramGiB"].as_str().expect("ramGiB"),

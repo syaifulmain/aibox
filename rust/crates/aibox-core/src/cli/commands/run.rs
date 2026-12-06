@@ -12,7 +12,7 @@ use crate::provision::lifecycle::{build_exec_incus_command_args, ExecCommandSpec
 use crate::provision::ResourceQuotasSpec;
 use crate::snapshot::workspace::container_workspace_path_for;
 use crate::util::names::sanitize_name;
-use crate::util::paths::workspace_path_for;
+use crate::util::paths::{home_layout_workspace_path, workspace_path_for};
 use crate::util::shell::shell_quote;
 
 static EPHEMERAL_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -83,10 +83,22 @@ pub fn run_ephemeral(
         Vec::new()
     };
 
+    let host_workspace_path = if src.is_home_layout {
+        home_layout_workspace_path(&ws_path)
+    } else {
+        ws_path.clone()
+    };
+    let host_environment_root = if src.is_home_layout {
+        ws_path.as_str()
+    } else {
+        ""
+    };
     let clone_script = build_clone_environment_script(&CloneScriptSpec {
         source_name: &src.name,
         new_name: &eph_name,
-        host_workspace_path: &ws_path,
+        host_workspace_path: &host_workspace_path,
+        host_environment_root,
+        container_workspace_path: &src.workspace_mount_path,
         source_workspace_path: &src.workspace_path,
         quotas: ResourceQuotasSpec::default(),
         should_start_after: true,

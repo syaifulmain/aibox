@@ -8,6 +8,7 @@
   "%1 is already in the list.": "%1 is already in the list.",
   "%1 is required and cannot be removed.": "%1 is required and cannot be removed.",
   "%1 min": "%1 min",
+  "%1 · %2 RAM · %3 cores": "%1 · %2 RAM · %3 cores",
   "%1 · %2 · directory-backed (follows host free space)": "%1 · %2 · directory-backed (follows host free space)",
   "%1 · %2 · loop file size %3": "%1 · %2 · loop file size %3",
   "%n Environments": {
@@ -106,7 +107,7 @@
   "Close dialog": "Close dialog",
   "Close inline editor, active dialog, or clear error": "Close inline editor, active dialog, or clear error",
   "Comma-separated excludes (e.g. .git/, node_modules/, build/)": "Comma-separated excludes (e.g. .git/, node_modules/, build/)",
-  "Configure OS distribution, hardware limits, and shared folder.": "Configure OS distribution, hardware limits, and shared folder.",
+  "Configure OS distribution, hardware limits, shared folder, and optional tooling.": "Configure OS distribution, hardware limits, shared folder, and optional tooling.",
   "Configure automatic Btrfs snapshots before entering or starting an environment.": "Configure automatic Btrfs snapshots before entering or starting an environment.",
   "Confirm Wipe": "Confirm Wipe",
   "Confirm growth": "Confirm growth",
@@ -324,7 +325,9 @@
   "Open folder": "Open folder",
   "Open shared workspace folder on Host": "Open shared workspace folder on Host",
   "Open the configuration menu": "Open the configuration menu",
+  "Operating System": "Operating System",
   "Operation logs and recorded terminal sessions": "Operation logs and recorded terminal sessions",
+  "Optional Tooling": "Optional Tooling",
   "Orphaned Folders, Snapshots & Backups (%1)": "Orphaned Folders, Snapshots & Backups (%1)",
   "Output": "Output",
   "Output + Mic": "Output + Mic",
@@ -375,6 +378,7 @@
   "Removing an entry only removes it from the catalog. Cached image files are kept until you remove them in OS Images.": "Removing an entry only removes it from the catalog. Cached image files are kept until you remove them in OS Images.",
   "Replay": "Replay",
   "Rescan": "Rescan",
+  "Resources": "Resources",
   "Restore": "Restore",
   "Restore %1 from Btrfs snapshot; leave OS packages untouched.": "Restore %1 from Btrfs snapshot; leave OS packages untouched.",
   "Restore Create Defaults": "Restore Create Defaults",
@@ -525,5 +529,9 @@
   "e.g. ubuntu-24.04": "e.g. ubuntu-24.04",
   "e.g. ubuntu/24.04": "e.g. ubuntu/24.04",
   "fix command": "fix command",
-  "✓ Cached": "✓ Cached"
+  "needs a desktop preset": "needs a desktop preset",
+  "none": "none",
+  "root only": "root only",
+  "✓ Cached": "✓ Cached",
+  "Root folder path": "Root folder path"
 }

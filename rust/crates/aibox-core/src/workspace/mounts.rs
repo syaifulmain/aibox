@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 
 use crate::util::names::sanitize_name;
-use crate::util::paths::{clean_path, expand_tilde, home_dir, CONTAINER_WORKSPACE_PATH};
+use crate::util::paths::{clean_path, expand_tilde, home_dir};
 use crate::util::shell::shell_quote;
 
 const EXACT_BLOCKED: &[&str] = &[
@@ -145,6 +145,9 @@ pub struct AddExtraMountRequest<'a> {
     pub forbidden_config_paths: &'a [String],
     pub has_existing_environment: bool,
     pub existing_mounts: &'a [(String, String)],
+    /// Container-side mount path of the shared folder (`/home/<user>`, `/root`,
+    /// or the legacy `/home/workspace`).
+    pub container_workspace_path: &'a str,
 }
 
 pub fn prepare_add_extra_mount(
@@ -186,7 +189,10 @@ pub fn prepare_add_extra_mount(
         .map(|p| p.to_string_lossy().into_owned())
         .map_err(|_| format!("Host path '{expanded}' does not exist or is not accessible."))?;
     let device_name = extra_mount_device_name(&clean_mount);
-    let container_path = format!("{CONTAINER_WORKSPACE_PATH}/{clean_mount}");
+    let container_path = format!(
+        "{}/{clean_mount}",
+        request.container_workspace_path.trim_end_matches('/')
+    );
 
     if !request.has_existing_environment {
         return Err(format!(
@@ -273,6 +279,7 @@ mod tests {
             forbidden_config_paths: &[],
             has_existing_environment: false,
             existing_mounts: &[],
+            container_workspace_path: "/home/workspace",
         });
         assert!(rw_err.is_err());
 

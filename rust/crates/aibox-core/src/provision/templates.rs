@@ -37,6 +37,10 @@ aibox_rollback() {
         fi
         echo "[rollback] Removed workspace '$WORKSPACE'." >&2
     fi
+    if [ -n "${ROOT_DIR:-}" ]; then
+        rmdir "$ROOT_DIR" >/dev/null 2>&1 || true
+        rmdir "$(dirname "$ROOT_DIR")" >/dev/null 2>&1 || true
+    fi
     exit "$rc"
 }
 trap 'rc=$?; if [ "$rc" -ne 0 ] && [ "${AIBOX_DONE:-0}" != "1" ]; then aibox_rollback "$rc"; fi' EXIT"#,
@@ -66,6 +70,7 @@ else
     WS_EXISTED=1
 fi
 {{WORKSPACE_CREATE}}
+{{ROOT_DIR_SETUP}}
 if [ "$WS_EXISTED" = "0" ] && [ -e "$WORKSPACE" ]; then
     ROLLBACK_WS=1
 fi
@@ -111,6 +116,7 @@ sleep 1
 if ! incus config device add "$NAME" workspace disk source="$WORKSPACE" path="$WS_PATH" shift=true >/dev/null 2>&1; then
     incus config device add "$NAME" workspace disk source="$WORKSPACE" path="$WS_PATH" >/dev/null
 fi
+{{LAYOUT_SETUP}}
 
 {{X11_BLOCK}}
 {{DESKTOP_SETUP}}
@@ -129,7 +135,7 @@ for _ in 1 2 3 4 5; do
     sleep 1
 done
 
-{{USER_SETUP}}AIBOX_DONE=1
+{{CAPTURE_SETUP}}{{USER_SETUP}}{{ROOT_HOME_BOOTSTRAP}}AIBOX_DONE=1
 echo "@@STAGE:100:Environment ready!"
 "#;
 
@@ -162,6 +168,7 @@ fi
 if [ "$WS_EXISTED" = "0" ] && [ -e "$WORKSPACE" ]; then
     ROLLBACK_WS=1
 fi
+{{ROOT_DIR_SETUP}}
 if command -v setfacl >/dev/null 2>&1; then
     ACL_USER="${SUDO_USER:-${USER:-$(id -un)}}"
     setfacl -R -m "u:${ACL_USER}:rwx" -m "m::rwx" -d -m "u:${ACL_USER}:rwx" -d -m "m::rwx" "$WORKSPACE" 2>/dev/null || true
@@ -170,6 +177,18 @@ fi
 echo "@@STAGE:35:Step 2/3 — Cloning environment with Btrfs copy-on-write..."
 script -q -e -c "incus copy \"$SRC\" \"$DST\" --instance-only --stateless" /dev/null
 ROLLBACK_INSTANCE=1
+
+# A template's non-root login user is part of the contract. `incus copy`
+# normally carries user.aibox.*, but set them explicitly so a clone always
+# matches the template even if the copy source was still settling.
+SRC_USER=$(incus config get "$SRC" user.aibox.user 2>/dev/null || true)
+if [ -n "$SRC_USER" ]; then
+    SRC_UID=$(incus config get "$SRC" user.aibox.uid 2>/dev/null || true)
+    SRC_GID=$(incus config get "$SRC" user.aibox.gid 2>/dev/null || true)
+    if [ -n "$SRC_UID" ]; then
+        incus config set "$DST" "user.aibox.user=$SRC_USER" "user.aibox.uid=$SRC_UID" "user.aibox.gid=${SRC_GID:-$SRC_UID}" >/dev/null
+    fi
+fi
 
 echo "@@STAGE:70:Step 3/3 — Configuring isolated workspace & limits..."
 incus config unset "$DST" user.aibox.template >/dev/null 2>&1 || true

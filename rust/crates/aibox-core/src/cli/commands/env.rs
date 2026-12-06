@@ -15,6 +15,11 @@ use crate::incus::list::Environment;
 use crate::network::acl::build_allowlist_refresh_if_needed;
 use crate::network::allowlist::SystemResolver;
 use crate::process::CommandRunner;
+use crate::provision::capture::{
+    build_capture_argv, build_capture_install_script, default_capture_path,
+    map_capture_path_to_host, CaptureCommandSpec, DEFAULT_CAPTURE_WAIT_SECS,
+};
+use crate::provision::is_vm_environment_type;
 use crate::provision::lifecycle::{
     build_enter_incus_exec_args, build_exec_incus_command_args, build_prepare_enter_script,
     build_start_environment_script, build_stop_environment_script, DesktopRefreshMode,
@@ -406,6 +411,103 @@ pub fn run_exec(
     rc
 }
 
+/// Screenshots a GUI app on a display created inside the container, so the image
+/// never depends on the host session and never captures other windows.
+pub fn run_capture(
+    engine: &mut Engine,
+    parsed: &ParsedArgs,
+    io: &mut dyn CliIo,
+    runner: &dyn CommandRunner,
+) -> i32 {
+    let env = match require_environment(engine, io, runner, &parsed.env_name, true) {
+        Ok(e) => e,
+        Err(rc) => return rc,
+    };
+    if is_vm_environment_type(&env.env_type) {
+        io.write_stderr(
+            b"Error: 'capture' needs a container; GUI apps are not bridged into VMs.\n",
+        );
+        return ExitCode::Failed.as_i32();
+    }
+
+    let plans = SessionBridgePlans::for_environment(&env);
+    let pre_rc = run_pre_steps_for_exec_with_plans(
+        engine,
+        io,
+        runner,
+        &env,
+        &plans,
+        &format!("Capturing screen in '{}' (CLI)", parsed.env_name),
+    );
+    if pre_rc != 0 {
+        return pre_rc;
+    }
+
+    let c_ws_path = container_workspace_path_for(&parsed.env_name, false);
+    if parsed.capture_install {
+        let args = vec![
+            "exec".to_string(),
+            parsed.env_name.clone(),
+            "--".to_string(),
+            "sh".to_string(),
+            "-c".to_string(),
+            build_capture_install_script(&c_ws_path),
+        ];
+        let rc = io.run_forwarded("incus", &args);
+        if rc != 0 || parsed.exec_command.is_empty() {
+            return rc;
+        }
+    }
+
+    let default_out = default_capture_path(&c_ws_path);
+    let out_path = if parsed.capture_out_path.is_empty() {
+        default_out.as_str()
+    } else {
+        parsed.capture_out_path.as_str()
+    };
+    let helper_argv = build_capture_argv(&CaptureCommandSpec {
+        out_path,
+        capture_window: parsed.capture_window,
+        wayland: parsed.capture_wayland,
+        wait_secs: parsed
+            .capture_wait_secs
+            .unwrap_or(DEFAULT_CAPTURE_WAIT_SECS),
+        app_command: &parsed.exec_command,
+    });
+
+    let c_ws_path = container_workspace_path_for(&parsed.env_name, false);
+    let session_env = plans.session_env();
+    let args = build_exec_incus_command_args(&ExecCommandSpec {
+        environment_name: &parsed.env_name,
+        command: &helper_argv,
+        remote_env_path: "",
+        container_workspace_path: &c_ws_path,
+        extra_env: &session_env,
+        // Capture is tooling: run as root so the private display never depends
+        // on a login user's runtime directory.
+        login_user: None,
+    });
+    let rc = io.run_forwarded("incus", &args);
+    if rc == 0 {
+        if let Some(host_path) = map_capture_path_to_host(&env.workspace_path, &c_ws_path, out_path)
+        {
+            io.write_stdout(format!("Saved: {host_path}\n").as_bytes());
+        }
+        return ExitCode::Ok.as_i32();
+    }
+    // The helper uses 2/3/4 for usage, missing tool, and blank frame. Collapse
+    // them into 1 so they cannot be mistaken for AIBox's own exit codes.
+    io.write_stderr(
+        match rc {
+            3 => "Error: Capture tooling is missing; run 'aibox capture --install <env>'.\n",
+            4 => "Error: The captured frame was blank; the app never rendered.\n",
+            _ => "Error: Screenshot capture failed.\n",
+        }
+        .as_bytes(),
+    );
+    ExitCode::Failed.as_i32()
+}
+
 pub fn run_start(
     engine: &mut Engine,
     parsed: &ParsedArgs,
@@ -546,6 +648,7 @@ mod tests {
     fn session_environment_adds_appearance_env_after_the_other_bridges() {
         let plans = SessionBridgePlans {
             environment_name: "box".to_string(),
+            container_workspace_path: "/home/workspace".to_string(),
             desktop: desktop_plan(),
             audio: AudioPlan {
                 mode: AudioMode::Off,
@@ -585,6 +688,7 @@ mod tests {
     fn enter_and_exec_args_carry_appearance_environment_when_desktop_is_on() {
         let env = SessionBridgePlans {
             environment_name: "box".to_string(),
+            container_workspace_path: "/home/workspace".to_string(),
             desktop: desktop_plan(),
             audio: empty_audio_plan(),
             appearance: appearance_plan(),
@@ -634,6 +738,7 @@ mod tests {
             &appearance_plan(),
             &empty_dbus_plan(),
             &empty_extra_plan(),
+            "/home/workspace",
         );
         assert!(script.contains("incus config device add 'box' 'fonts-system' 'disk'"));
         assert!(script.contains("readonly='true'"));
@@ -658,6 +763,7 @@ mod tests {
             &appearance_plan(),
             &empty_dbus_plan(),
             &extra,
+            "/home/workspace",
         );
         assert!(script.contains("incus config device add 'box' 'camera-video0' 'unix-char'"));
         assert!(script.contains("incus config device add 'box' 'printer' 'proxy'"));
@@ -665,6 +771,7 @@ mod tests {
 
         let env = SessionBridgePlans {
             environment_name: "box".to_string(),
+            container_workspace_path: "/home/workspace".to_string(),
             desktop: desktop_plan(),
             audio: empty_audio_plan(),
             appearance: appearance_plan(),

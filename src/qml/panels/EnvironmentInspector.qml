@@ -287,7 +287,8 @@ Item {
 
                     KeyValue {
                         label: qsTr("Host ↔ Guest")
-                        value: (root.env.workspacePath || "") + "  ⟷  " + backend.containerWorkspacePath
+                        value: (root.env.workspacePath || "") + "  ⟷  "
+                               + (root.env.workspaceMountPath || backend.containerWorkspacePath)
                         bodyValue: true
                     }
                 }
@@ -353,7 +354,9 @@ Item {
                             enabled: root.env.fileAccessActive || false
                             onTapped: backend.copyText(
                                 root.env.fileAccessUrl || "",
-                                qsTr("SFTP URL"))
+                                (root.env.isHomeLayout || false)
+                                    ? qsTr("Root folder path")
+                                    : qsTr("SFTP URL"))
                         }
                     }
                 }

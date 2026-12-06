@@ -1,3 +1,4 @@
+use crate::display::strip_ephemeral_proxy_devices_script;
 use crate::network::acl::acl_apply_shell_snippet;
 use crate::network::allowlist::{parse_allowlist_entries, resolve_allowlist_cidrs, HostResolver};
 use crate::provision::templates::{
@@ -9,7 +10,9 @@ use crate::provision::{
     ResourceQuotasSpec, MAX_CPU_CORES,
 };
 use crate::snapshot::workspace::workspace_create_snippet;
-use crate::util::paths::{resolve_workspace_path, CONTAINER_WORKSPACE_PATH};
+use crate::util::paths::{
+    home_layout_workspace_path, resolve_workspace_path, root_layout_workspace_path,
+};
 use crate::util::shell::shell_quote;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,6 +27,9 @@ pub struct CloneScriptSpec<'a> {
     pub source_name: &'a str,
     pub new_name: &'a str,
     pub host_workspace_path: &'a str,
+    /// Host `<env>` folder that holds `home` and `root`; empty for legacy clones.
+    pub host_environment_root: &'a str,
+    pub container_workspace_path: &'a str,
     pub source_workspace_path: &'a str,
     pub quotas: ResourceQuotasSpec<'a>,
     pub should_start_after: bool,
@@ -42,6 +48,8 @@ pub struct CloneEnvironmentRequest<'a> {
     pub source_network_allowlist: &'a str,
     pub source_environment_type: &'a str,
     pub source_workspace_path: &'a str,
+    pub source_container_workspace_path: &'a str,
+    pub source_is_home_layout: bool,
     pub raw_new_name: &'a str,
     pub existing_names: &'a [String],
     pub quotas: ResourceQuotasSpec<'a>,
@@ -143,13 +151,29 @@ pub fn build_clone_environment_script(spec: &CloneScriptSpec<'_>) -> String {
     );
 
     let start_snippet = if spec.should_start_after {
-        "\necho \"@@STAGE:85:Starting cloned environment...\"\nincus start \"$DST\"\nfor _ in 1 2 3 4 5; do\n    if incus list \"$DST\" -f csv -c 4 | grep -q \"[0-9]\"; then\n        break\n    fi\n    sleep 1\ndone\n"
+        // A clone inherits the template's container-bound proxy devices. The
+        // template was stopped when the host session sockets went away (or its
+        // `/run/user` path changed), so `incus start` would fail while binding
+        // them. Drop the ephemeral proxies first; Start/Enter re-adds the ones
+        // that match the current host session.
+        let strip_proxies = strip_ephemeral_proxy_devices_script(spec.new_name);
+        format!(
+            "\necho \"@@STAGE:85:Starting cloned environment...\"\n{strip_proxies}\nincus start \"$DST\"\nfor _ in 1 2 3 4 5; do\n    if incus list \"$DST\" -f csv -c 4 | grep -q \"[0-9]\"; then\n        break\n    fi\n    sleep 1\ndone\n"
+        )
     } else {
-        ""
+        String::new()
     };
 
     let rollback_trap = build_rollback_trap_snippet("DST");
     let workspace_snippet = workspace_create_snippet(spec.host_workspace_path);
+    let root_dir_setup = if spec.host_environment_root.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "ROOT_DIR={}\nmkdir -p \"$ROOT_DIR\"",
+            shell_quote(&root_layout_workspace_path(spec.host_environment_root))
+        )
+    };
 
     render_template(
         CLONE_SCRIPT_TEMPLATE,
@@ -158,12 +182,13 @@ pub fn build_clone_environment_script(spec: &CloneScriptSpec<'_>) -> String {
             ("DST", &quoted_new_name),
             ("WORKSPACE", &shell_quote(spec.host_workspace_path)),
             ("SRC_WORKSPACE", &shell_quote(spec.source_workspace_path)),
-            ("WS_PATH", &shell_quote(CONTAINER_WORKSPACE_PATH)),
+            ("WS_PATH", &shell_quote(spec.container_workspace_path)),
+            ("ROOT_DIR_SETUP", &root_dir_setup),
             ("ROLLBACK_TRAP", &rollback_trap),
             ("WORKSPACE_CREATE", &workspace_snippet),
             ("QUOTA_LINES", quota_lines.trim()),
             ("NET_SNIPPET", &net_snippet),
-            ("START_SNIPPET", start_snippet),
+            ("START_SNIPPET", &start_snippet),
         ],
     )
 }
@@ -208,13 +233,27 @@ pub fn prepare_clone_environment<R: HostResolver>(
     };
 
     let is_vm = is_vm_environment_type(request.source_environment_type);
-    let host_workspace_path =
+    let environment_root =
         resolve_workspace_path(request.workspace_parent, &new_name, request.workspace_base)
             .map_err(ProvisionError::InvalidWorkspacePath)?;
+    // A clone of a `home`-layout environment keeps that layout for its own
+    // `<env>/home` folder; legacy sources stay on `/home/workspace`.
+    let host_workspace_path = if request.source_is_home_layout {
+        home_layout_workspace_path(&environment_root)
+    } else {
+        environment_root.clone()
+    };
+    let host_environment_root = if request.source_is_home_layout {
+        environment_root.as_str()
+    } else {
+        ""
+    };
     let script = build_clone_environment_script(&CloneScriptSpec {
         source_name: request.source_name,
         new_name: &new_name,
         host_workspace_path: &host_workspace_path,
+        host_environment_root,
+        container_workspace_path: request.source_container_workspace_path,
         source_workspace_path: request.source_workspace_path,
         quotas: ResourceQuotasSpec {
             cpu_cores: request.quotas.cpu_cores,
@@ -267,7 +306,14 @@ mod tests {
 
         write_executable(
             &stub_dir.join("incus"),
-            "#!/bin/sh\necho \"$@\" >> \"$AIBOX_STUB_LOG\"\nexit 0\n",
+            "#!/bin/sh\necho \"$@\" >> \"$AIBOX_STUB_LOG\"\n\
+if [ \"$1\" = \"config\" ] && [ \"$2\" = \"get\" ]; then\n\
+    case \"$4\" in\n\
+        user.aibox.user) echo demo ;;\n\
+        user.aibox.uid) echo 1000 ;;\n\
+        user.aibox.gid) echo 1001 ;;\n\
+    esac\n\
+fi\nexit 0\n",
         );
         write_executable(&stub_dir.join("script"), "#!/bin/sh\nexec bash -c \"$4\"\n");
         write_executable(&stub_dir.join("sleep"), "#!/bin/sh\nexit 0\n");
@@ -279,6 +325,8 @@ mod tests {
             source_name: "node-tpl",
             new_name: "cloned-box",
             host_workspace_path: &workspace_str,
+            host_environment_root: "",
+            container_workspace_path: "/home/workspace",
             source_workspace_path: "",
             quotas: ResourceQuotasSpec {
                 cpu_cores: 4,
@@ -311,6 +359,10 @@ mod tests {
 
         let log = fs::read_to_string(&log_path).unwrap();
         assert!(log.contains("copy node-tpl cloned-box --instance-only --stateless"));
+        assert!(log.contains("config get node-tpl user.aibox.user"));
+        assert!(log.contains(
+            "config set cloned-box user.aibox.user=demo user.aibox.uid=1000 user.aibox.gid=1001"
+        ));
         assert!(log.contains("config unset cloned-box user.aibox.template"));
         assert!(log.contains("config device remove cloned-box workspace"));
         assert!(log.contains(&format!(
@@ -323,11 +375,103 @@ mod tests {
     }
 
     #[test]
+    fn clone_start_drops_stale_session_proxies_before_start() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("aibox-prov-clone-proxies-{nanos}"));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let stub_dir = dir.join("stubs");
+        fs::create_dir_all(&stub_dir).unwrap();
+        let log_path = dir.join("incus.log");
+
+        // The template still carries the container-bound proxies from its last
+        // session; their host sockets may be gone by the time the clone starts.
+        write_executable(
+            &stub_dir.join("incus"),
+            r#"#!/bin/sh
+echo "$@" >> "$AIBOX_STUB_LOG"
+if [ "$1" = config ] && [ "$2" = device ] && [ "$3" = show ]; then
+    printf 'pulse:\n  type: proxy\nx11:\n  type: proxy\nworkspace:\n  type: disk\n'
+fi
+if [ "$1" = list ]; then echo "10.0.0.5"; fi
+exit 0
+"#,
+        );
+        write_executable(&stub_dir.join("script"), "#!/bin/sh\nexec bash -c \"$4\"\n");
+        write_executable(&stub_dir.join("sleep"), "#!/bin/sh\nexit 0\n");
+
+        let workspace = dir.join("ws/cloned-box");
+        let workspace_str = workspace.to_string_lossy().to_string();
+        let script_path = dir.join("clone.sh");
+        let script = build_clone_environment_script(&CloneScriptSpec {
+            source_name: "node-tpl",
+            new_name: "cloned-box",
+            host_workspace_path: &workspace_str,
+            host_environment_root: "",
+            container_workspace_path: "/home/workspace",
+            source_workspace_path: "",
+            quotas: ResourceQuotasSpec {
+                cpu_cores: 0,
+                ram_limit_spec: "",
+                disk_quota_spec: "",
+                process_limit: "",
+                io_limit: "",
+                swap_limit: "",
+            },
+            should_start_after: true,
+            network_mode: "online",
+            network_allowlist: "",
+            resolved_cidrs: &[],
+            is_vm: false,
+        });
+        fs::write(&script_path, script).unwrap();
+
+        let path_env = format!(
+            "{}:{}",
+            stub_dir.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let output = Command::new("/bin/bash")
+            .arg(&script_path)
+            .env("PATH", path_env)
+            .env("AIBOX_STUB_LOG", &log_path)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+
+        let log = fs::read_to_string(&log_path).unwrap();
+        let start_at = log.find("start cloned-box").expect("clone must start");
+        for stale in ["pulse", "x11"] {
+            let remove = format!("config device remove cloned-box {stale}");
+            let remove_at = log
+                .find(&remove)
+                .unwrap_or_else(|| panic!("expected {remove:?} in log: {log}"));
+            assert!(
+                remove_at < start_at,
+                "stale proxy {stale} must be removed before starting: {log}"
+            );
+        }
+        assert!(
+            !log.split("config device show cloned-box")
+                .nth(1)
+                .unwrap_or_default()
+                .contains("config device remove cloned-box workspace"),
+            "the cloned workspace mount must survive the proxy cleanup: {log}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn runaway_limits_clone_script() {
         let clone_script = build_clone_environment_script(&CloneScriptSpec {
             source_name: "src",
             new_name: "dst",
             host_workspace_path: "/tmp/ws",
+            host_environment_root: "",
+            container_workspace_path: "/home/workspace",
             source_workspace_path: "",
             quotas: ResourceQuotasSpec {
                 cpu_cores: 4,
@@ -367,6 +511,8 @@ mod tests {
             source_network_allowlist: "",
             source_environment_type: "CT",
             source_workspace_path: "/tmp/ws/src",
+            source_container_workspace_path: "/home/workspace",
+            source_is_home_layout: false,
             raw_new_name: "dst",
             existing_names: &existing,
             quotas: ResourceQuotasSpec {
@@ -567,6 +713,8 @@ mod tests {
             source_name: "src-box",
             new_name: "dst-box",
             host_workspace_path: &dst_ws_str,
+            host_environment_root: "",
+            container_workspace_path: "/home/workspace",
             source_workspace_path: &src_ws_str,
             quotas: ResourceQuotasSpec {
                 cpu_cores: 4,
@@ -649,6 +797,8 @@ exit 0
                 source_name: "src-tpl",
                 new_name: "dst-rb",
                 host_workspace_path: &ws_str,
+                host_environment_root: "",
+                container_workspace_path: "/home/workspace",
                 source_workspace_path: "",
                 quotas: ResourceQuotasSpec {
                     cpu_cores: 4,
@@ -711,6 +861,8 @@ exit 0
                 source_network_allowlist: "",
                 source_environment_type: "VIRTUAL-MACHINE",
                 source_workspace_path: "/tmp/ws/vm-src",
+                source_container_workspace_path: "/home/workspace",
+                source_is_home_layout: false,
                 raw_new_name: "vm-copy",
                 existing_names: &existing,
                 quotas: ResourceQuotasSpec {

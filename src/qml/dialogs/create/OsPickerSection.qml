@@ -6,8 +6,15 @@ import "../../components"
 ColumnLayout {
     id: root
     property QtObject app: null
+    readonly property string summary: {
+        const presets = backend.presets || []
+        for (let i = 0; i < presets.length; ++i) {
+            if (presets[i].id === root.app.newEnvPreset)
+                return presets[i].title + " · " + root.app.newEnvOsId
+        }
+        return root.app.newEnvOsId
+    }
 
-    visible: !root.app.createFromTemplate
     Layout.fillWidth: true
     spacing: Style.padCard
 

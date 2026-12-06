@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "aibox-app"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "aibox-core",
  "cxx",
@@ -35,7 +35,7 @@ dependencies = [
 
 [[package]]
 name = "aibox-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "chrono",
  "libc",

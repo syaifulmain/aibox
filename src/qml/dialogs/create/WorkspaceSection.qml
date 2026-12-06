@@ -111,6 +111,7 @@ ColumnLayout {
             ]
             delegate: SelectChip {
                 required property var modelData
+                objectName: "createSourceMode_" + (modelData.fromTpl ? "template" : "fresh")
                 Layout.fillWidth: true
                 Layout.preferredWidth: 0
                 text: modelData.label
@@ -120,6 +121,9 @@ ColumnLayout {
                 mediumWhenSelected: true
                 selectedTextColor: theme.textPrimary
                 chipHeight: Style.controlHeight
+                // Both halves share one width and centre their label, so the
+                // pair never shifts when the selection moves.
+                stretchText: true
                 onClicked: {
                     root.app.createFromTemplate = modelData.fromTpl
                     if (modelData.fromTpl && root.app.newEnvTemplateName.length === 0 && root.templateCount > 0)

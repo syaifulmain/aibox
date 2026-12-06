@@ -292,6 +292,7 @@ pub fn apply_devices_script(name: &str, plan: &DisplayPlan) -> String {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SessionBridgeSpec {
     pub environment_name: String,
+    pub container_workspace_path: String,
     pub is_vm: bool,
     pub is_desktop_enabled: bool,
     pub audio_mode: String,
@@ -305,6 +306,11 @@ impl SessionBridgeSpec {
     pub fn from_environment(environment: &Environment) -> Self {
         Self {
             environment_name: environment.name.clone(),
+            container_workspace_path: crate::util::paths::session_container_workspace_path(
+                environment.is_home_layout,
+                &environment.workspace_mount_path,
+            )
+            .to_string(),
             is_vm: is_vm_environment_type(&environment.env_type),
             is_desktop_enabled: environment.desktop_enabled,
             audio_mode: environment.audio_mode.clone(),
@@ -320,6 +326,7 @@ impl SessionBridgeSpec {
 #[derive(Debug, Clone)]
 pub struct SessionBridgePlans {
     pub environment_name: String,
+    pub container_workspace_path: String,
     pub desktop: DisplayPlan,
     pub audio: AudioPlan,
     pub appearance: AppearancePlan,
@@ -385,6 +392,7 @@ impl SessionBridgePlans {
 
         Self {
             environment_name: spec.environment_name.clone(),
+            container_workspace_path: spec.container_workspace_path.clone(),
             desktop,
             audio,
             appearance,
@@ -401,11 +409,12 @@ impl SessionBridgePlans {
             &self.appearance,
             &self.dbus,
             &self.extra_devices,
+            &self.container_workspace_path,
         )
     }
 
     pub fn session_env(&self) -> Vec<(String, String)> {
-        let downloads = download_env();
+        let downloads = download_env(&self.container_workspace_path);
         let gpu = gpu_env();
         merge_env_pairs(&[
             &self.desktop.env,
@@ -435,6 +444,7 @@ pub fn session_bridge_script(
     appearance: &crate::display::AppearancePlan,
     dbus: &crate::display::DbusPlan,
     extra: &crate::display::ExtraDevicesPlan,
+    container_workspace_path: &str,
 ) -> String {
     let q_name = shell_quote(name);
     let mut mkdir_dirs: Vec<String> = Vec::new();
@@ -562,7 +572,7 @@ pub fn session_bridge_script(
     if !dbus_script.is_empty() {
         lines.push(dbus_script);
     }
-    let dl_script = crate::display::download_dir_script(name);
+    let dl_script = crate::display::download_dir_script(name, container_workspace_path);
     if !dl_script.is_empty() {
         lines.push(dl_script);
     }
@@ -982,7 +992,15 @@ mod tests {
             },
         );
 
-        let script = session_bridge_script("box", &desktop, &audio, &appearance, &dbus, &extra);
+        let script = session_bridge_script(
+            "box",
+            &desktop,
+            &audio,
+            &appearance,
+            &dbus,
+            &extra,
+            "/home/workspace",
+        );
         // Directory lists are nested inside a single-quoted `sh -c` payload,
         // so strip quoting/escapes before checking the batched commands.
         let unquoted = script.replace(['\'', '\\'], "");
@@ -1057,6 +1075,7 @@ mod tests {
 
         let all_vm = SessionBridgeSpec {
             environment_name: "vm-box".to_string(),
+            container_workspace_path: "/home/workspace".to_string(),
             is_vm: true,
             is_desktop_enabled: true,
             audio_mode: "full".to_string(),

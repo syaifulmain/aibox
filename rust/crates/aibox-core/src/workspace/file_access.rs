@@ -282,6 +282,34 @@ pub fn attach_file_access_fields(value: &mut Value, output: Option<&FileAccessEn
     );
 }
 
+/// File access view for one environment.
+///
+/// Legacy environments report their localhost SFTP listener. Environments with
+/// the `home`/`root` layout report the host folder where their `/` is
+/// bind-mounted, so the same card shows whether root access is on without a
+/// listener or a URL.
+pub fn file_access_output_for(
+    is_home_layout: bool,
+    workspace_path: &str,
+    listener: Option<&FileAccessEnvOutput>,
+    mountinfo: &str,
+) -> FileAccessEnvOutput {
+    if !is_home_layout {
+        return listener.cloned().unwrap_or(FileAccessEnvOutput {
+            active: false,
+            port: 0,
+            url: String::new(),
+        });
+    }
+    let target =
+        crate::workspace::root_mount::root_mount_target(workspace_path).unwrap_or_default();
+    FileAccessEnvOutput {
+        active: !target.is_empty() && crate::workspace::root_mount::is_mounted(mountinfo, &target),
+        port: 0,
+        url: target,
+    }
+}
+
 pub fn file_access_url(port: i32) -> String {
     if !(1..=65535).contains(&port) {
         return String::new();
@@ -555,6 +583,32 @@ mod tests {
         let _ = child.kill();
         let _ = child.wait();
         panic!("listener stub never exposed its argv");
+    }
+
+    #[test]
+    fn home_layout_reports_the_bind_mounted_root_folder() {
+        let workspace_path = "/home/user/aibox/workspaces/box/home";
+        let mountinfo = "36 25 0:32 / /proc rw - proc proc rw\n\
+                         4200 36 0:60 / /home/user/aibox/workspaces/box/root rw - /dev/sda1 btrfs rw\n";
+
+        let mounted = file_access_output_for(true, workspace_path, None, mountinfo);
+        assert!(mounted.active);
+        assert_eq!(mounted.port, 0);
+        assert_eq!(mounted.url, "/home/user/aibox/workspaces/box/root");
+
+        let unmounted = file_access_output_for(
+            true,
+            workspace_path,
+            None,
+            "36 25 0:32 / /proc rw - proc proc rw\n",
+        );
+        assert!(!unmounted.active);
+        assert_eq!(unmounted.url, "/home/user/aibox/workspaces/box/root");
+
+        // Legacy environments ignore the mount table and keep the SFTP view.
+        let legacy = file_access_output_for(false, workspace_path, None, mountinfo);
+        assert!(!legacy.active);
+        assert_eq!(legacy.url, "");
     }
 
     #[test]

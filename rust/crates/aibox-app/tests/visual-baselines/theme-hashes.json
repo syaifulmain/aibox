@@ -1,11 +1,11 @@
 {
   "catppuccin": {
     "create": {
-      "dhash": "f0f4d4ccfcdc4c1c",
-      "palette": "e71eef64cff40039"
+      "dhash": "19d484ccdcdc5c12",
+      "palette": "995a27c475d5d825"
     },
     "gallery": {
-      "dhash": "53492363f57c0e02",
+      "dhash": "49232767f57c0e02",
       "palette": "0115431a6c45a897"
     },
     "main": {
@@ -23,11 +23,11 @@
   },
   "catppuccin-latte": {
     "create": {
-      "dhash": "c8c8c0c0c0c0c0c0",
+      "dhash": "c4c0f0f0c0c0e4e4",
       "palette": "76bfba24d429a336"
     },
     "gallery": {
-      "dhash": "a4b4080842070181",
+      "dhash": "b688c00842070181",
       "palette": "333d009465c00a04"
     },
     "main": {
@@ -45,11 +45,11 @@
   },
   "ethereal": {
     "create": {
-      "dhash": "c0f44ccc5cdc5c1c",
+      "dhash": "19c484ccdcdc1c12",
       "palette": "4a15d0f02666d053"
     },
     "gallery": {
-      "dhash": "53492323f5786e2e",
+      "dhash": "49232363f5786e2e",
       "palette": "dae0d64bb3c59bfb"
     },
     "main": {
@@ -67,11 +67,11 @@
   },
   "everforest": {
     "create": {
-      "dhash": "f4f4c4ccdcdcdc1c",
+      "dhash": "11e484ccdcdc7812",
       "palette": "85b98d84a7b39b0a"
     },
     "gallery": {
-      "dhash": "5b492363e57c0e02",
+      "dhash": "49230367e57c0e02",
       "palette": "56f34a2fca5ab1be"
     },
     "main": {
@@ -89,11 +89,11 @@
   },
   "flexoki-light": {
     "create": {
-      "dhash": "e8c8c0e0c0c0c0e0",
-      "palette": "89591ae50218bbe1"
+      "dhash": "c4e8e0f0c0c0e4f0",
+      "palette": "19b052891563c2cd"
     },
     "gallery": {
-      "dhash": "2434080846030181",
+      "dhash": "b688800846030181",
       "palette": "e7cf95973242a01c"
     },
     "main": {
@@ -111,11 +111,11 @@
   },
   "gruvbox": {
     "create": {
-      "dhash": "f4f4c4ccfcdc5c3c",
+      "dhash": "19e4c4ccdccc5812",
       "palette": "5b68cf9d29a8a292"
     },
     "gallery": {
-      "dhash": "53492363f57c0e02",
+      "dhash": "49232367f57c0e02",
       "palette": "5b68cf9d29a8a292"
     },
     "main": {
@@ -133,11 +133,11 @@
   },
   "hackerman": {
     "create": {
-      "dhash": "d4f4ccccdcdc1c1c",
+      "dhash": "19c4ccccdcdc1c02",
       "palette": "e9d0d5fa35bc7adf"
     },
     "gallery": {
-      "dhash": "13492367f17c2e06",
+      "dhash": "49232333f17c2e06",
       "palette": "248e316466969fb4"
     },
     "main": {
@@ -155,11 +155,11 @@
   },
   "jade-horse": {
     "create": {
-      "dhash": "d0f4ccccdcdc5c1c",
-      "palette": "015f74b52e1d83bb"
+      "dhash": "19c4ccccdcdc5c12",
+      "palette": "29932b3e9f696e5f"
     },
     "gallery": {
-      "dhash": "53492363f57c0e02",
+      "dhash": "49230767f57c0e02",
       "palette": "64f4bc1e037d5836"
     },
     "main": {
@@ -177,12 +177,12 @@
   },
   "kanagawa": {
     "create": {
-      "dhash": "f4f4d4ccdcdc0c1c",
-      "palette": "20d46bbb9e92824d"
+      "dhash": "19c484ccdcdc5c12",
+      "palette": "57962032b6e028a4"
     },
     "gallery": {
-      "dhash": "3b492367f5780e02",
-      "palette": "0575e79139eb6af5"
+      "dhash": "49230363f5780e02",
+      "palette": "565783ab9e9a17d9"
     },
     "main": {
       "dhash": "3939196959a92f33",
@@ -199,11 +199,11 @@
   },
   "last-horizon": {
     "create": {
-      "dhash": "c0f44ccc5cdc5c1c",
+      "dhash": "19c444ccdcdc1c12",
       "palette": "5037b6f5ecc22923"
     },
     "gallery": {
-      "dhash": "1b492323f1786e06",
+      "dhash": "49232363f1786e06",
       "palette": "ebcbab135ee8bb05"
     },
     "main": {
@@ -221,11 +221,11 @@
   },
   "lumon": {
     "create": {
-      "dhash": "f4f4c4ccdcdc5c1c",
+      "dhash": "39e484ccdcdc5c02",
       "palette": "7ce70046cd129d88"
     },
     "gallery": {
-      "dhash": "53492363f5780e02",
+      "dhash": "49230767f5780e02",
       "palette": "30875b992f0e3f94"
     },
     "main": {
@@ -243,11 +243,11 @@
   },
   "lupine": {
     "create": {
-      "dhash": "e8c8c0e0c0e0c0e0",
+      "dhash": "c4e0f0f0c0c0e0f4",
       "palette": "777926454890f4b6"
     },
     "gallery": {
-      "dhash": "2434880842030181",
+      "dhash": "b488800042030181",
       "palette": "717edd7a0178aade"
     },
     "main": {
@@ -265,11 +265,11 @@
   },
   "matte-black": {
     "create": {
-      "dhash": "d4f4ccccdcdc5c1c",
+      "dhash": "11c484ccdcdc1c12",
       "palette": "0c241ea24e3d6bb2"
     },
     "gallery": {
-      "dhash": "0b492363f17c0e06",
+      "dhash": "49230767f17c0e06",
       "palette": "4e202aa0033a5e09"
     },
     "main": {
@@ -287,11 +287,11 @@
   },
   "miasma": {
     "create": {
-      "dhash": "d4f4ccccdcdcdc1c",
-      "palette": "011afc848b3327d8"
+      "dhash": "18c484ccdcdcf812",
+      "palette": "7814deaed961c01e"
     },
     "gallery": {
-      "dhash": "1b492363e5780e02",
+      "dhash": "49232367e5780e02",
       "palette": "f48433547eb09921"
     },
     "main": {
@@ -309,11 +309,11 @@
   },
   "nord": {
     "create": {
-      "dhash": "f4f4d4ccdcdcdc1c",
-      "palette": "c2f9cbcf3188c02b"
+      "dhash": "19e4c4ccdcdc7c33",
+      "palette": "e58acafdf0cf79e3"
     },
     "gallery": {
-      "dhash": "53492367e57c0e02",
+      "dhash": "49232767e57c0e02",
       "palette": "051fd3c73376e885"
     },
     "main": {
@@ -331,11 +331,11 @@
   },
   "retro-82": {
     "create": {
-      "dhash": "d0f4ccccdcdc1c1c",
+      "dhash": "19d484ccdcdc5c02",
       "palette": "33cb617e9ed8d1e3"
     },
     "gallery": {
-      "dhash": "5b492363f1780e0a",
+      "dhash": "49230363f1780e0a",
       "palette": "6ea230a75c4cacf2"
     },
     "main": {
@@ -353,11 +353,11 @@
   },
   "ristretto": {
     "create": {
-      "dhash": "d4f4d4ccdcdc5c1c",
+      "dhash": "19c484ccdcdc7c12",
       "palette": "4819fb3b34900ddd"
     },
     "gallery": {
-      "dhash": "53492363e57c0e02",
+      "dhash": "49230363e57c0e02",
       "palette": "070c600862aac90b"
     },
     "main": {
@@ -375,11 +375,11 @@
   },
   "rose-pine": {
     "create": {
-      "dhash": "c8c8c0e0c0c0c0e0",
+      "dhash": "c4c0e0f0c0c0e4e4",
       "palette": "57e5306d2f25d392"
     },
     "gallery": {
-      "dhash": "24a4080802070181",
+      "dhash": "b698c00002070181",
       "palette": "e970fb17a3c745b4"
     },
     "main": {
@@ -397,11 +397,11 @@
   },
   "solitude": {
     "create": {
-      "dhash": "c0f4c4ccdcdc5c1c",
+      "dhash": "11c484ccdcdc5c12",
       "palette": "2b316fdd16a5cb98"
     },
     "gallery": {
-      "dhash": "73692363e57c0e02",
+      "dhash": "49232367e57c0e02",
       "palette": "f282d3bf4320d92f"
     },
     "main": {
@@ -419,11 +419,11 @@
   },
   "starship": {
     "create": {
-      "dhash": "d4f4ccccdcdc5c1c",
+      "dhash": "19c484ccdcdc7c12",
       "palette": "28c4c3ae64684c6f"
     },
     "gallery": {
-      "dhash": "13492363f57c0e02",
+      "dhash": "49232767f57c0e02",
       "palette": "af62d083c5175b28"
     },
     "main": {
@@ -441,11 +441,11 @@
   },
   "tokyo-night": {
     "create": {
-      "dhash": "c0f4ccccdcdc4c1c",
+      "dhash": "39c48cccdccc5c13",
       "palette": "7614c28846f65cf8"
     },
     "gallery": {
-      "dhash": "5b492363e57c0e02",
+      "dhash": "49232367e57c0e02",
       "palette": "b76c6fc424004d9e"
     },
     "main": {
@@ -463,12 +463,12 @@
   },
   "vantablack": {
     "create": {
-      "dhash": "d4f4ccccdcdc5c1c",
+      "dhash": "19c4c4ccdcdc1c0a",
       "palette": "293994dfbe90cee5"
     },
     "gallery": {
-      "dhash": "d3c923a3997c6e26",
-      "palette": "a0739e75696d02b7"
+      "dhash": "49a31ba3997c6e26",
+      "palette": "293994dfbe90cee5"
     },
     "main": {
       "dhash": "1938187859b92f0e",
@@ -485,12 +485,12 @@
   },
   "white": {
     "create": {
-      "dhash": "e8c8c0d0c0c0c0e0",
-      "palette": "f7ea7b0ce5f39738"
+      "dhash": "c4e0e0f0e0c0e0f0",
+      "palette": "7ea071a6320e5b6a"
     },
     "gallery": {
-      "dhash": "2426080842070181",
-      "palette": "93711d178e718c38"
+      "dhash": "b48c800842070181",
+      "palette": "879f19b30752de2c"
     },
     "main": {
       "dhash": "c6c6a6068642d0f0",

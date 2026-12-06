@@ -1506,6 +1506,47 @@ fn test_config_persistence_round_trip() {
 // Provisioning and terminal entry
 // ---------------------------------------------------------------------------
 
+fn test_optional_tool_packs_are_listed_and_off_by_default() {
+    let fixture = Fixture::new("tooling");
+    let backend = BackendHandle::new();
+    backend.configure(&fixture.project, true);
+
+    let packs = backend.property("optionalToolPacks");
+    let list = packs.as_array().expect("optionalToolPacks is a list");
+    assert!(!list.is_empty(), "the catalog must offer the capture pack");
+    let capture = list
+        .iter()
+        .find(|pack| pack.get("id").and_then(Value::as_str) == Some("capture"))
+        .expect("capture pack in the catalog");
+    assert!(capture.get("title").and_then(Value::as_str).is_some());
+    assert!(capture.get("description").and_then(Value::as_str).is_some());
+
+    // A create without selections writes the helper and runs no package install.
+    backend.invoke("createEnvironment", create_args("quiet-box"));
+    backend.wait_for_idle(&fixture);
+    let log = fixture.stub_log();
+    let quiet = &log[log.find("quiet-box").expect("quiet-box in stub log")..];
+    assert!(
+        quiet.contains("aibox-capture"),
+        "the helper is written during create:\n{quiet}"
+    );
+    let quiet_execs = quiet.matches("exec quiet-box -- sh -c").count();
+
+    // Selecting the pack threads the QStringList through to the create script.
+    let mut args = create_args("tooled-box");
+    args[13] = json!(["capture"]);
+    backend.invoke("createEnvironment", args);
+    backend.wait_for_idle(&fixture);
+    let log = fixture.stub_log();
+    let tooled = &log[log.find("tooled-box").expect("tooled-box in stub log")..];
+    let tooled_execs = tooled.matches("exec tooled-box -- sh -c").count();
+    assert_eq!(
+        tooled_execs,
+        quiet_execs + 1,
+        "the selected pack adds exactly one install step:\n{tooled}"
+    );
+}
+
 fn test_provision_create_clone_and_toggle() {
     let fixture = Fixture::new("provision");
     let backend = BackendHandle::new();
@@ -1894,6 +1935,10 @@ fn main() -> std::process::ExitCode {
         (
             "provision_create_clone_and_toggle",
             test_provision_create_clone_and_toggle,
+        ),
+        (
+            "optional_tool_packs_are_listed_and_off_by_default",
+            test_optional_tool_packs_are_listed_and_off_by_default,
         ),
         (
             "enter_environment_prepares_and_launches",

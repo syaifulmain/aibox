@@ -27,7 +27,7 @@ ModalDialog {
                : qsTr("Create Isolated Linux Environment")
         subtitle: backend.busy
                   ? qsTr("Runs in background — safe to close window or press Esc to minimize.")
-                  : qsTr("Configure OS distribution, hardware limits, and shared folder.")
+                  : qsTr("Configure OS distribution, hardware limits, shared folder, and optional tooling.")
         onClosed: app.createVisible = false
     }
 
@@ -58,6 +58,7 @@ ModalDialog {
     // ----------------------------------------------------------
     ScrollView {
         id: createFormScroll
+        objectName: "createFormScroll"
         Layout.fillWidth: true
         Layout.fillHeight: true
         Layout.preferredHeight: createFormContent.implicitHeight
@@ -65,7 +66,8 @@ ModalDialog {
         visible: !backend.busy
         clip: true
         ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-        ScrollBar.vertical.policy: ScrollBar.AlwaysOff
+        // Expanding a group can overflow the modal, so show the bar when it does.
+        ScrollBar.vertical.policy: ScrollBar.AsNeeded
 
         ColumnLayout {
             id: createFormContent
@@ -77,16 +79,54 @@ ModalDialog {
                 app: createDialogRoot.app
             }
 
-            OsPickerSection {
-                app: createDialogRoot.app
+            // Option groups start collapsed: the form stays readable and each
+            // header still shows the choice that is currently in effect.
+            CollapsibleSection {
+                objectName: "createOsGroup"
+                visible: !createDialogRoot.app.createFromTemplate
+                title: qsTr("Operating System")
+                summary: osSection.summary
+
+                OsPickerSection {
+                    id: osSection
+                    app: createDialogRoot.app
+                }
             }
 
-            ResourceSection {
-                app: createDialogRoot.app
+            CollapsibleSection {
+                objectName: "createResourcesGroup"
+                visible: !createDialogRoot.app.createFromTemplate
+                title: qsTr("Resources")
+                summary: resourcesSection.summary
+
+                ResourceSection {
+                    id: resourcesSection
+                    app: createDialogRoot.app
+                }
             }
 
-            UserSection {
-                app: createDialogRoot.app
+            CollapsibleSection {
+                objectName: "createUserGroup"
+                visible: !createDialogRoot.app.createFromTemplate
+                title: qsTr("Default User")
+                summary: userSection.summary
+
+                UserSection {
+                    id: userSection
+                    app: createDialogRoot.app
+                }
+            }
+
+            CollapsibleSection {
+                objectName: "createToolingGroup"
+                visible: toolingSection.isAvailable
+                title: qsTr("Optional Tooling")
+                summary: toolingSection.summary
+
+                ToolingSection {
+                    id: toolingSection
+                    app: createDialogRoot.app
+                }
             }
         }
     }
@@ -105,17 +145,18 @@ ModalDialog {
                       || (!app.createFromTemplate && app.newEnvCreateUser && app.newEnvUserName.trim().length === 0)
             onClicked: {
                 if (app.createFromTemplate) {
+                    // The template already carries its quotas, so the clone keeps
+                    // them instead of re-applying the form values.
                     backend.cloneEnvironment(app.newEnvTemplateName, app.newEnvName,
-                                             app.newEnvDisk, app.newEnvRam, app.newEnvCpu, true,
-                                             app.newEnvProcessLimit, app.newEnvIoLimit,
-                                             app.newEnvSwap, app.newEnvSharedPath)
+                                             "", "", 0, true, "", "", "",
+                                             app.newEnvSharedPath)
                 } else {
                     backend.createEnvironment(app.newEnvName, app.newEnvOsId, app.newEnvPreset,
                                               app.newEnvDisk, app.newEnvRam, app.newEnvCpu,
                                               app.newEnvProcessLimit, app.newEnvIoLimit,
                                               app.newEnvSwap, app.newEnvSharedPath,
                                               app.newEnvCreateUser, app.newEnvUserName,
-                                              app.newEnvUserSudo)
+                                              app.newEnvUserSudo, app.newEnvToolPacks)
                 }
             }
         }
