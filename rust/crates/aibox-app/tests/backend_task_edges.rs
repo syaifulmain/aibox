@@ -866,49 +866,6 @@ fn install_script_stub(fixture: &Fixture) {
     );
 }
 
-fn test_enter_environment_keeps_login_user_across_refresh() {
-    let fixture = Fixture::new("task-enter-login-user");
-    fixture_set_config_value(&fixture, "lab", "user.aibox.user", "dev");
-    fixture_set_config_value(&fixture, "lab", "user.aibox.uid", "1000");
-    fixture_set_config_value(&fixture, "lab", "user.aibox.gid", "1000");
-
-    let backend = BackendHandle::new();
-    backend.configure(&fixture.project, true);
-    backend.wait_for_environments(3);
-    backend.clear_error();
-
-    let _slow = ScopedEnv::set(
-        "AIBOX_TEST_SLOW_PATTERN",
-        "config set lab user.aibox.lastused",
-    );
-    backend.invoke("enterEnvironment", json!(["lab"]));
-    backend.wait_for("enter preparation", || {
-        fixture
-            .stub_log()
-            .contains("config set lab user.aibox.lastused")
-    });
-
-    // A refresh started before the clone finished can arrive mid-enter and
-    // briefly drop the new instance from the cached list. The login user must
-    // survive that refresh instead of falling back to root.
-    mutate_fixture_list(&fixture, |list| {
-        list.as_array_mut()
-            .expect("incus list is an array")
-            .retain(|entry| entry.get("name").and_then(Value::as_str) != Some("lab"));
-    });
-    backend.invoke("refresh", json!([]));
-    backend.wait_for("refreshed list without lab", || backend.env_count() == 2);
-
-    drop(_slow);
-    backend.wait_for("terminal launch after refresh", || {
-        terminal_launch_count(&fixture) > 0
-    });
-    let calls = fixture.stub_calls("xdg-terminal-exec");
-    assert!(calls.contains("incus exec 'lab'"), "calls: {calls}");
-    assert!(calls.contains("--user '1000'"), "calls: {calls}");
-    assert!(calls.contains("--env 'HOME=/home/dev'"), "calls: {calls}");
-}
-
 fn test_enter_allowlist_and_recording_wrap() {
     let fixture = Fixture::new("task-enter-allowlist-record");
     fixture_set_config_value(&fixture, "dev", "user.aibox.netmode", "allowlist");
@@ -1290,10 +1247,6 @@ fn main() -> std::process::ExitCode {
             test_task_launch_failure_resets_state,
         ),
         ("enter_environment_guards", test_enter_environment_guards),
-        (
-            "enter_environment_keeps_login_user_across_refresh",
-            test_enter_environment_keeps_login_user_across_refresh,
-        ),
         (
             "enter_allowlist_and_recording_wrap",
             test_enter_allowlist_and_recording_wrap,

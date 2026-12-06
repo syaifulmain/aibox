@@ -28,7 +28,7 @@ use aibox_core::provision::lifecycle::{
     build_enter_shell_command, build_prepare_enter_script, build_stop_environment_script,
     DesktopRefreshMode, EnterCommandSpec, PrepareEnterScriptSpec,
 };
-use aibox_core::provision::user::{build_runtime_dir_owner_snippet, LoginUser};
+use aibox_core::provision::user::build_runtime_dir_owner_snippet;
 use aibox_core::secrets::inject::{
     build_incus_file_push_args_for_owner, build_secret_env_file_content,
     create_host_temp_secret_file,
@@ -485,8 +485,6 @@ impl qobject::Backend {
             let mut rust = self.as_mut().rust_mut();
             rust.enter_env_name = name_s.clone();
             rust.enter_allowlist_snippet.clear();
-            rust.enter_login_user = query_incus_login_user(&name_s)
-                .or_else(|| env_opt.as_ref().and_then(|env| env.login_user()));
         }
         let prep_msg = format!("Preparing environment '{name_s}'...");
         if self.status_message().to_string() != prep_msg {
@@ -594,7 +592,12 @@ impl qobject::Backend {
         let auto_snap = self.auto_snapshot_snippet_for(&env_name);
         let allowlist_snippet = self.enter_allowlist_snippet.clone();
         let bridge_spec = session_bridge_spec_for(&self, &env_name);
-        let login_user = self.enter_login_user.clone();
+        let login_user = self
+            .engine
+            .environments
+            .iter()
+            .find(|e| e.name == env_name)
+            .and_then(|e| e.login_user());
         let qt_thread = self.qt_thread();
         std::thread::spawn(move || {
             let (mut session_script, session_env) =
@@ -753,7 +756,12 @@ impl qobject::Backend {
             return;
         }
         let session_env = std::mem::take(&mut self.as_mut().rust_mut().enter_session_env);
-        let login_user = self.enter_login_user.clone();
+        let login_user = self
+            .engine
+            .environments
+            .iter()
+            .find(|e| e.name == name)
+            .and_then(|e| e.login_user());
         let mut enter_cmd = build_enter_shell_command(&EnterCommandSpec {
             environment_name: &name,
             remote_env_path,
@@ -792,7 +800,6 @@ impl qobject::Backend {
             let mut rust = self.as_mut().rust_mut();
             rust.enter_env_name.clear();
             rust.enter_allowlist_snippet.clear();
-            rust.enter_login_user = None;
         }
         self.as_mut().set_status_message("");
         launch_command_in_terminal(&enter_cmd);
@@ -804,7 +811,6 @@ impl qobject::Backend {
             let mut rust = self.as_mut().rust_mut();
             rust.enter_env_name.clear();
             rust.enter_allowlist_snippet.clear();
-            rust.enter_login_user = None;
         }
         self.as_mut().set_status_message("");
         if !error_message.is_empty() {
@@ -1154,31 +1160,6 @@ pub(crate) fn spawn_detached(
     let pid = child.id();
     let _ = detached_reaper_tx().send(child);
     Ok(pid)
-}
-
-fn query_incus_login_user(name: &str) -> Option<LoginUser> {
-    let get = |key: &str| -> Option<String> {
-        let out = Command::new("incus")
-            .args(["config", "get", name, key])
-            .output()
-            .ok()?;
-        if !out.status.success() {
-            return None;
-        }
-        let value = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        (!value.is_empty()).then_some(value)
-    };
-    let user = get("user.aibox.user")?;
-    let user = aibox_core::provision::user::validate_login_username(&user).ok()?;
-    let uid: u32 = get("user.aibox.uid")?.parse().ok().filter(|&uid| uid > 0)?;
-    let gid = get("user.aibox.gid")
-        .and_then(|value| value.parse::<u32>().ok())
-        .unwrap_or(uid);
-    Some(LoginUser {
-        name: user,
-        uid,
-        gid,
-    })
 }
 
 pub(crate) fn launch_command_in_terminal(shell_cmd: &str) {

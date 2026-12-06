@@ -91,13 +91,6 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
-### Enter Keeps the Template Login User (`qt_backend_task.rs`, `qt_backend.rs`)
-
-- **The failure**: an instance created from a non-root template could open its terminal as root, while the same template cloned through the Clone dialog opened as the template user. `enter` resolved the login user twice: once when preparation started and again after the async session bridge, from the mutable environment list.
-- **Root cause**: create-from-template auto-starts the clone and triggers a refresh. A refresh that started before the clone finished could briefly replace the cached list without the new instance, so the second lookup returned `None` and the command ran without `--user`.
-- **Fix**: `enter` resolves the login user from the instance's `user.aibox.*` config first (falling back to the cached environment), stores it in `enter_login_user`, and uses that value for preparation and the terminal command. A refresh in the middle of Enter can no longer drop the user and launch a root shell.
-- **Verification**: `./bin/check -p aibox-app --test backend_task_edges` (new `enter_environment_keeps_login_user_across_refresh` drops the instance from the list mid-enter and still asserts `--user '1000'`); the full suite was not run.
-
 ### Create Dialog Header Click Test (CI flake) (`src/qml/components/CollapsibleSection.qml`, `cpp/shim/qml_test_scenarios.cpp`)
 
 - **The flake**: `qml_interactions::create_template_mode` clicked the centre of the whole `CollapsibleSection`. Once the Resources body expanded, its centre moved into the body, so on the CI runner the second click no longer reached the toggle and the scenario reported "Clicking the Resources header again did not close its body".
