@@ -17,6 +17,7 @@ use aibox_core::health::idle::IdleCpuSample;
 use aibox_core::health::swap::host_swap_info;
 use aibox_core::incus::list::Environment;
 use aibox_core::provision::tooling::tool_pack_views;
+use aibox_core::provision::user::LoginUser;
 use aibox_core::snapshot::SnapshotSizeCache;
 use aibox_core::util::paths::{
     default_os_storage_path, default_system_path, default_workspace_path, CONTAINER_WORKSPACE_PATH,
@@ -1091,6 +1092,9 @@ pub struct BackendRust {
     pub(crate) enter_env_name: String,
     pub(crate) enter_allowlist_snippet: String,
     pub(crate) enter_session_env: Vec<(String, String)>,
+    /// Login user resolved when Enter starts, so a refresh mid-flow cannot
+    /// silently drop the user and launch the shell as root.
+    pub(crate) enter_login_user: Option<LoginUser>,
     pub(crate) watchdog_disk_level: HashMap<String, i32>,
     pub(crate) watchdog_cpu_level: HashMap<String, i32>,
     pub(crate) watchdog_cpu_high_streak: HashMap<String, i32>,
@@ -1258,6 +1262,7 @@ impl Default for BackendRust {
             enter_env_name: String::new(),
             enter_allowlist_snippet: String::new(),
             enter_session_env: Vec::new(),
+            enter_login_user: None,
             watchdog_disk_level: HashMap::new(),
             watchdog_cpu_level: HashMap::new(),
             watchdog_cpu_high_streak: HashMap::new(),

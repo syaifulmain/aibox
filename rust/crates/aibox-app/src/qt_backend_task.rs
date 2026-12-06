@@ -479,12 +479,22 @@ impl qobject::Backend {
                 );
                 return;
             }
+        } else {
+            // A stale list would make the login-user lookup below return None
+            // and silently open a root shell. Refresh and let the user retry.
+            self.as_mut().set_error_message(
+                "The environment list is still refreshing. Try the terminal again in a moment.",
+            );
+            self.as_mut()
+                .schedule_refresh(Duration::from_millis(0), true);
+            return;
         }
 
         {
             let mut rust = self.as_mut().rust_mut();
             rust.enter_env_name = name_s.clone();
             rust.enter_allowlist_snippet.clear();
+            rust.enter_login_user = env_opt.as_ref().and_then(|env| env.login_user());
         }
         let prep_msg = format!("Preparing environment '{name_s}'...");
         if self.status_message().to_string() != prep_msg {
@@ -592,12 +602,7 @@ impl qobject::Backend {
         let auto_snap = self.auto_snapshot_snippet_for(&env_name);
         let allowlist_snippet = self.enter_allowlist_snippet.clone();
         let bridge_spec = session_bridge_spec_for(&self, &env_name);
-        let login_user = self
-            .engine
-            .environments
-            .iter()
-            .find(|e| e.name == env_name)
-            .and_then(|e| e.login_user());
+        let login_user = self.enter_login_user.clone();
         let qt_thread = self.qt_thread();
         std::thread::spawn(move || {
             let (mut session_script, session_env) =
@@ -756,12 +761,7 @@ impl qobject::Backend {
             return;
         }
         let session_env = std::mem::take(&mut self.as_mut().rust_mut().enter_session_env);
-        let login_user = self
-            .engine
-            .environments
-            .iter()
-            .find(|e| e.name == name)
-            .and_then(|e| e.login_user());
+        let login_user = self.enter_login_user.clone();
         let mut enter_cmd = build_enter_shell_command(&EnterCommandSpec {
             environment_name: &name,
             remote_env_path,
@@ -800,6 +800,7 @@ impl qobject::Backend {
             let mut rust = self.as_mut().rust_mut();
             rust.enter_env_name.clear();
             rust.enter_allowlist_snippet.clear();
+            rust.enter_login_user = None;
         }
         self.as_mut().set_status_message("");
         launch_command_in_terminal(&enter_cmd);
@@ -811,6 +812,7 @@ impl qobject::Backend {
             let mut rust = self.as_mut().rust_mut();
             rust.enter_env_name.clear();
             rust.enter_allowlist_snippet.clear();
+            rust.enter_login_user = None;
         }
         self.as_mut().set_status_message("");
         if !error_message.is_empty() {
