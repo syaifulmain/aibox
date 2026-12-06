@@ -28,7 +28,7 @@ use aibox_core::provision::lifecycle::{
     build_enter_shell_command, build_prepare_enter_script, build_stop_environment_script,
     DesktopRefreshMode, EnterCommandSpec, PrepareEnterScriptSpec,
 };
-use aibox_core::provision::user::build_runtime_dir_owner_snippet;
+use aibox_core::provision::user::{build_runtime_dir_owner_snippet, LoginUser};
 use aibox_core::secrets::inject::{
     build_incus_file_push_args_for_owner, build_secret_env_file_content,
     create_host_temp_secret_file,
@@ -479,22 +479,14 @@ impl qobject::Backend {
                 );
                 return;
             }
-        } else {
-            // A stale list would make the login-user lookup below return None
-            // and silently open a root shell. Refresh and let the user retry.
-            self.as_mut().set_error_message(
-                "The environment list is still refreshing. Try the terminal again in a moment.",
-            );
-            self.as_mut()
-                .schedule_refresh(Duration::from_millis(0), true);
-            return;
         }
 
         {
             let mut rust = self.as_mut().rust_mut();
             rust.enter_env_name = name_s.clone();
             rust.enter_allowlist_snippet.clear();
-            rust.enter_login_user = env_opt.as_ref().and_then(|env| env.login_user());
+            rust.enter_login_user = query_incus_login_user(&name_s)
+                .or_else(|| env_opt.as_ref().and_then(|env| env.login_user()));
         }
         let prep_msg = format!("Preparing environment '{name_s}'...");
         if self.status_message().to_string() != prep_msg {
@@ -1162,6 +1154,31 @@ pub(crate) fn spawn_detached(
     let pid = child.id();
     let _ = detached_reaper_tx().send(child);
     Ok(pid)
+}
+
+fn query_incus_login_user(name: &str) -> Option<LoginUser> {
+    let get = |key: &str| -> Option<String> {
+        let out = Command::new("incus")
+            .args(["config", "get", name, key])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let value = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        (!value.is_empty()).then_some(value)
+    };
+    let user = get("user.aibox.user")?;
+    let user = aibox_core::provision::user::validate_login_username(&user).ok()?;
+    let uid: u32 = get("user.aibox.uid")?.parse().ok().filter(|&uid| uid > 0)?;
+    let gid = get("user.aibox.gid")
+        .and_then(|value| value.parse::<u32>().ok())
+        .unwrap_or(uid);
+    Some(LoginUser {
+        name: user,
+        uid,
+        gid,
+    })
 }
 
 pub(crate) fn launch_command_in_terminal(shell_cmd: &str) {
