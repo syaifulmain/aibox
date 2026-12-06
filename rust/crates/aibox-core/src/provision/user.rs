@@ -173,6 +173,11 @@ fi"#;
     let quoted_download = shell_quote(&format!("{home}/download"));
     let quoted_screenshots = shell_quote(&format!("{home}/screenshots"));
     let quoted_bootstrap = shell_quote(HOME_BOOTSTRAP_SNIPPET);
+    // The home root stays owned by the host user: it is a Btrfs subvolume, and
+    // an unprivileged `btrfs subvolume snapshot` only works when the caller
+    // owns the source. Chowning only the writable folders keeps snapshots and
+    // template clones working; the 0777 home is still writable by the login
+    // user, and the files the bootstrap copies are created as that user.
     format!(
         "echo \"@@STAGE:94:Creating user '{name}'...\"\n\
          for _ in $(seq 1 {EXEC_READY_TIMEOUT_SECS}); do incus exec \"$NAME\" -- true >/dev/null 2>&1 && break; sleep 1; done\n\
@@ -180,7 +185,7 @@ fi"#;
          AIBOX_UID=$(incus exec \"$NAME\" -- id -u {quoted_name})\n\
          AIBOX_GID=$(incus exec \"$NAME\" -- id -g {quoted_name})\n\
          incus config set \"$NAME\" user.aibox.user={quoted_name} user.aibox.uid=\"$AIBOX_UID\" user.aibox.gid=\"$AIBOX_GID\"\n\
-         incus exec \"$NAME\" -- chown \"$AIBOX_UID:$AIBOX_GID\" {quoted_home} {quoted_download} {quoted_screenshots} >/dev/null 2>&1 || true\n\
+         incus exec \"$NAME\" -- chown \"$AIBOX_UID:$AIBOX_GID\" {quoted_download} {quoted_screenshots} >/dev/null 2>&1 || true\n\
          incus exec \"$NAME\" --user \"$AIBOX_UID\" --group \"$AIBOX_GID\" --env HOME={quoted_home} -- sh -c {quoted_bootstrap} >/dev/null 2>&1 || true\n",
         name = spec.name,
         uid = spec.preferred_uid,
@@ -291,7 +296,10 @@ mod tests {
         assert!(with_sudo.contains("user.aibox.uid="));
         assert!(with_sudo.contains("90-aibox-user"));
         assert!(with_sudo.contains("aibox-user 'dev' 1000 1"));
-        assert!(with_sudo.contains("chown \"$AIBOX_UID:$AIBOX_GID\" '/home/dev' '/home/dev/download' '/home/dev/screenshots'"));
+        assert!(with_sudo.contains(
+            "chown \"$AIBOX_UID:$AIBOX_GID\" '/home/dev/download' '/home/dev/screenshots'"
+        ));
+        assert!(!with_sudo.contains("chown \"$AIBOX_UID:$AIBOX_GID\" '/home/dev'"));
         assert!(with_sudo.contains("--env HOME='/home/dev' -- sh -c"));
 
         let without_sudo = build_create_user_snippet(&NewUserSpec {

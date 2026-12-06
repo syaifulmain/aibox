@@ -91,6 +91,14 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### Workspace Subvolume Keeps Host Ownership (`provision/user.rs`)
+
+- **The failure**: cloning a template created after the home bootstrap failed at step 1/3 with `ERROR: Could not create subvolume: Operation not permitted`, and the same error appeared in workspace auto-snapshots. `stat` showed `<env>/home` owned by UID 1001 while the host user was 1000.
+- **Root cause**: create chowned the mounted home root itself to the container login user. An unprivileged `btrfs subvolume snapshot` requires owning the source subvolume, so CoW clones, workspace snapshots, and template creation from that home stopped working.
+- **Fix**: only `download/` and `screenshots/` are chowned to the login user. The home root stays host-owned, the `0777` home remains writable to the login user, and the `/etc/skel` bootstrap still copies its files as that user.
+- **Existing environments**: templates created before this fix keep the container-owned root. Repair one with `sudo chown "$(id -u):$(id -g)" <system>/workspaces/<name>/home` (root only, not `-R`), then snapshot/clone again.
+- **Verification**: `./bin/check -p aibox-core --lib provision::user`, `--test script_syntax`, and `--test golden`; the full suite was not run.
+
 ### Create From Template Starts After Dropping Stale Proxies (`provision/clone.rs`)
 
 - **The failure**: creating an environment from a template (`From Template` in the Create dialog) copied the instance, configured the workspace and limits, then failed on `incus start` with `Failed to listen on /run/user/<uid>/pulse/native: bind: no such file or directory`. A plain Clone appeared to work because it does not start the copy.
