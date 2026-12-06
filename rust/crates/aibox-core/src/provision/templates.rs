@@ -135,7 +135,7 @@ for _ in 1 2 3 4 5; do
     sleep 1
 done
 
-{{CAPTURE_SETUP}}{{USER_SETUP}}AIBOX_DONE=1
+{{CAPTURE_SETUP}}{{USER_SETUP}}{{ROOT_HOME_BOOTSTRAP}}AIBOX_DONE=1
 echo "@@STAGE:100:Environment ready!"
 "#;
 

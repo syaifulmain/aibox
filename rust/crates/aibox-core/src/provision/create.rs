@@ -11,7 +11,9 @@ use crate::provision::templates::{
     build_rollback_trap_snippet, render_template, CREATE_SCRIPT_TEMPLATE,
 };
 use crate::provision::tooling::build_tool_pack_install_script;
-use crate::provision::user::{build_create_user_snippet, validate_login_username, NewUserSpec};
+use crate::provision::user::{
+    build_create_user_snippet, validate_login_username, NewUserSpec, HOME_BOOTSTRAP_SNIPPET,
+};
 use crate::provision::{
     is_valid_size_spec, swap_config_value, validate_limits, validate_new_environment_name,
     validate_swap_limit, ProvisionError, ResourceQuotasSpec, MAX_CPU_CORES, MIN_CPU_CORES,
@@ -20,7 +22,7 @@ use crate::provision::{
 use crate::snapshot::workspace::workspace_create_snippet;
 use crate::util::paths::{
     cache_base_path, container_home_path, home_layout_workspace_path, resolve_workspace_path,
-    root_layout_workspace_path,
+    root_layout_workspace_path, CONTAINER_ROOT_HOME,
 };
 use crate::util::shell::{shell_array_words, shell_quote};
 
@@ -161,6 +163,19 @@ pub fn build_create_environment_script(spec: &CreateScriptSpec<'_>) -> String {
         "incus config set \"$NAME\" {} {} >/dev/null",
         WORKSPACE_LAYOUT_KEY, WORKSPACE_LAYOUT_HOME
     );
+    // Root-only homes are mounted at `/root` too, so seed it from the image
+    // skeleton as well. User homes do this inside the user setup snippet.
+    let root_home_bootstrap = if spec.user_setup_snippet.is_empty()
+        && spec.container_workspace_path == CONTAINER_ROOT_HOME
+    {
+        format!(
+            "incus exec \"$NAME\" --env HOME={} -- sh -c {} >/dev/null 2>&1 || true\n",
+            shell_quote(spec.container_workspace_path),
+            shell_quote(HOME_BOOTSTRAP_SNIPPET)
+        )
+    } else {
+        String::new()
+    };
 
     render_template(
         CREATE_SCRIPT_TEMPLATE,
@@ -184,6 +199,7 @@ pub fn build_create_environment_script(spec: &CreateScriptSpec<'_>) -> String {
             ("CAPTURE_SETUP", &capture_setup),
             ("LAYOUT_SETUP", &layout_setup),
             ("USER_SETUP", spec.user_setup_snippet),
+            ("ROOT_HOME_BOOTSTRAP", &root_home_bootstrap),
         ],
     )
 }
@@ -1179,8 +1195,15 @@ exit 0
         })
         .expect("plan");
         let user_at = plan.script.find("user.aibox.user=").expect("user config");
+        let chown_at = plan
+            .script
+            .find("chown \"$AIBOX_UID:$AIBOX_GID\"")
+            .expect("home chown");
+        let seed_at = plan.script.find("/etc/skel").expect("home bootstrap");
         let done_at = plan.script.find("AIBOX_DONE=1").expect("done marker");
-        assert!(user_at < done_at);
+        assert!(user_at < chown_at);
+        assert!(chown_at < seed_at);
+        assert!(seed_at < done_at);
     }
 
     fn home_layout_plan(user: Option<&NewUserSpec>) -> CreateEnvironmentPlan {
@@ -1241,6 +1264,8 @@ exit 0
         assert!(plan.script.contains("user.aibox.layout home"));
         assert!(plan.script.contains("ROOT_DIR='/tmp/ws/home-box/root'"));
         assert!(plan.script.contains("'/home/dev/download'"));
+        assert!(plan.script.contains("/etc/skel"));
+        assert!(plan.script.contains("--env HOME='/home/dev' -- sh -c"));
     }
 
     #[test]
@@ -1248,5 +1273,7 @@ exit 0
         let plan = home_layout_plan(None);
         assert!(plan.script.contains("WS_PATH='/root'"), "{}", plan.script);
         assert!(plan.script.contains("'/root/download'"));
+        assert!(plan.script.contains("/etc/skel"));
+        assert!(plan.script.contains("--env HOME='/root' -- sh -c"));
     }
 }

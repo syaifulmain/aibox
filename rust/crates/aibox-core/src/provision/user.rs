@@ -33,6 +33,23 @@ pub const FALLBACK_LOGIN_USERNAME: &str = "dev";
 pub const MAX_LOGIN_USERNAME_LEN: usize = 32;
 pub const EXEC_READY_TIMEOUT_SECS: u32 = 60;
 
+/// Seeds a mounted home from the image's `/etc/skel` when it still has no
+/// login startup files.
+///
+/// New-layout environments mount the shared folder over `/home/<user>` (or
+/// `/root`) before `useradd -m` runs, so the account never gets the image's
+/// `.profile`/`.bashrc`. Login shells then lose the distro PATH setup that
+/// makes installed tools in `~/.local/bin` reachable. Copying only missing
+/// files keeps user edits and installer-appended lines intact.
+pub const HOME_BOOTSTRAP_SNIPPET: &str = r#"if [ -d /etc/skel ] && [ -n "${HOME:-}" ] && [ "$HOME" != "/" ] \
+    && [ ! -e "$HOME/.profile" ] && [ ! -e "$HOME/.bash_profile" ] && [ ! -e "$HOME/.bash_login" ]; then
+    for _aibox_skel in /etc/skel/.[!.]* /etc/skel/..?* /etc/skel/*; do
+        [ -e "$_aibox_skel" ] || continue
+        _aibox_name=${_aibox_skel##*/}
+        [ -e "$HOME/$_aibox_name" ] || cp -R "$_aibox_skel" "$HOME/$_aibox_name" 2>/dev/null || true
+    done
+fi"#;
+
 const RESERVED_USERNAMES: &[&str] = &["root", "workspace", "nobody", "daemon", "bin", "sys"];
 
 /// Validates a Linux username for the non-root default user.
@@ -151,13 +168,20 @@ if [ "$want_sudo" = 1 ]; then
     chmod 0440 /etc/sudoers.d/90-aibox-user
 fi"#;
     let quoted_inner = shell_quote(inner);
+    let home = format!("/home/{}", spec.name);
+    let quoted_home = shell_quote(&home);
+    let quoted_download = shell_quote(&format!("{home}/download"));
+    let quoted_screenshots = shell_quote(&format!("{home}/screenshots"));
+    let quoted_bootstrap = shell_quote(HOME_BOOTSTRAP_SNIPPET);
     format!(
         "echo \"@@STAGE:94:Creating user '{name}'...\"\n\
          for _ in $(seq 1 {EXEC_READY_TIMEOUT_SECS}); do incus exec \"$NAME\" -- true >/dev/null 2>&1 && break; sleep 1; done\n\
          incus exec \"$NAME\" -- sh -c {quoted_inner} aibox-user {quoted_name} {uid} {want_sudo}\n\
          AIBOX_UID=$(incus exec \"$NAME\" -- id -u {quoted_name})\n\
          AIBOX_GID=$(incus exec \"$NAME\" -- id -g {quoted_name})\n\
-         incus config set \"$NAME\" user.aibox.user={quoted_name} user.aibox.uid=\"$AIBOX_UID\" user.aibox.gid=\"$AIBOX_GID\"\n",
+         incus config set \"$NAME\" user.aibox.user={quoted_name} user.aibox.uid=\"$AIBOX_UID\" user.aibox.gid=\"$AIBOX_GID\"\n\
+         incus exec \"$NAME\" -- chown \"$AIBOX_UID:$AIBOX_GID\" {quoted_home} {quoted_download} {quoted_screenshots} >/dev/null 2>&1 || true\n\
+         incus exec \"$NAME\" --user \"$AIBOX_UID\" --group \"$AIBOX_GID\" --env HOME={quoted_home} -- sh -c {quoted_bootstrap} >/dev/null 2>&1 || true\n",
         name = spec.name,
         uid = spec.preferred_uid,
     )
@@ -267,6 +291,8 @@ mod tests {
         assert!(with_sudo.contains("user.aibox.uid="));
         assert!(with_sudo.contains("90-aibox-user"));
         assert!(with_sudo.contains("aibox-user 'dev' 1000 1"));
+        assert!(with_sudo.contains("chown \"$AIBOX_UID:$AIBOX_GID\" '/home/dev' '/home/dev/download' '/home/dev/screenshots'"));
+        assert!(with_sudo.contains("--env HOME='/home/dev' -- sh -c"));
 
         let without_sudo = build_create_user_snippet(&NewUserSpec {
             name: "dev".to_string(),
@@ -275,6 +301,18 @@ mod tests {
         });
         assert!(without_sudo.contains("aibox-user 'dev' 1000 0"));
         assert!(without_sudo.contains("if [ \"$want_sudo\" = 1 ]"));
+    }
+
+    #[test]
+    fn home_bootstrap_only_seeds_missing_skeleton_files() {
+        let snippet = HOME_BOOTSTRAP_SNIPPET;
+        assert!(snippet.contains("/etc/skel"));
+        assert!(snippet.contains("[ ! -e \"$HOME/.profile\" ]"));
+        assert!(snippet.contains("[ ! -e \"$HOME/.bash_profile\" ]"));
+        assert!(snippet.contains("[ ! -e \"$HOME/.bash_login\" ]"));
+        assert!(snippet.contains("[ \"$HOME\" != \"/\" ]"));
+        assert!(snippet.contains("[ -e \"$HOME/$_aibox_name\" ] || cp -R"));
+        assert!(!snippet.contains('\''));
     }
 
     #[test]

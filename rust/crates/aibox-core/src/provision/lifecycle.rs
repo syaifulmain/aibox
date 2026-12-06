@@ -1,5 +1,7 @@
 use crate::display::{combine_scripts, strip_ephemeral_proxy_devices_script};
-use crate::provision::user::{build_exec_user_args, build_exec_user_shell_flags, LoginUser};
+use crate::provision::user::{
+    build_exec_user_args, build_exec_user_shell_flags, LoginUser, HOME_BOOTSTRAP_SNIPPET,
+};
 use crate::provision::ProvisionError;
 use crate::snapshot::workspace::workspace_mount_migration_script;
 use crate::util::paths::CONTAINER_WORKSPACE_PATH;
@@ -171,11 +173,13 @@ pub fn build_enter_incus_exec_args(spec: &EnterExecSpec<'_>) -> Vec<String> {
         spec.term
     };
     let shell_command = if spec.remote_env_path.is_empty() {
-        "if command -v bash >/dev/null 2>&1; then exec bash -l; else exec sh; fi".to_string()
+        format!(
+            "{HOME_BOOTSTRAP_SNIPPET}\nif command -v bash >/dev/null 2>&1; then exec bash -l; else exec sh; fi"
+        )
     } else {
         let quoted_env = shell_quote(spec.remote_env_path);
         format!(
-            "if [ -f {quoted_env} ]; then set -a; . {quoted_env}; set +a; rm -f {quoted_env}; fi; if command -v bash >/dev/null 2>&1; then exec bash -l; else exec sh; fi"
+            "if [ -f {quoted_env} ]; then set -a; . {quoted_env}; set +a; rm -f {quoted_env}; fi\n{HOME_BOOTSTRAP_SNIPPET}\nif command -v bash >/dev/null 2>&1; then exec bash -l; else exec sh; fi"
         )
     };
     let mut args = vec![
@@ -248,14 +252,16 @@ pub fn build_enter_shell_command(spec: &EnterCommandSpec<'_>) -> String {
         .map(build_exec_user_shell_flags)
         .unwrap_or_default();
     let env_flags = build_enter_env_flags(spec.use_legacy_display_fallback, spec.extra_env);
+    let bootstrap = HOME_BOOTSTRAP_SNIPPET;
     if !spec.use_legacy_display_fallback {
         let shell_body = if spec.remote_env_path.is_empty() {
-            "sh -c 'if command -v bash >/dev/null 2>&1; then exec bash -l; else exec sh; fi'"
-                .to_string()
+            format!(
+                "sh -c '{bootstrap}\nif command -v bash >/dev/null 2>&1; then exec bash -l; else exec sh; fi'"
+            )
         } else {
             let quoted_env = shell_quote(spec.remote_env_path);
             format!(
-                "sh -c 'F=\"$1\"; if [ -f \"$F\" ]; then set -a; . \"$F\"; set +a; rm -f \"$F\"; fi; if command -v bash >/dev/null 2>&1; then exec bash -l; else exec sh; fi' aibox-enter {quoted_env}"
+                "sh -c 'F=\"$1\"; if [ -f \"$F\" ]; then set -a; . \"$F\"; set +a; rm -f \"$F\"; fi\n{bootstrap}\nif command -v bash >/dev/null 2>&1; then exec bash -l; else exec sh; fi' aibox-enter {quoted_env}"
             )
         };
         return format!(
@@ -265,12 +271,12 @@ pub fn build_enter_shell_command(spec: &EnterCommandSpec<'_>) -> String {
 
     if spec.remote_env_path.is_empty() {
         format!(
-            "incus exec {quoted_name} --cwd {workspace_mount_arg}{user_flags}{env_flags} -- bash -l || incus exec {quoted_name} --cwd {workspace_mount_arg}{user_flags} -- sh"
+            "incus exec {quoted_name} --cwd {workspace_mount_arg}{user_flags}{env_flags} -- sh -c '{bootstrap}\nexec bash -l' || incus exec {quoted_name} --cwd {workspace_mount_arg}{user_flags} -- sh -c '{bootstrap}\nexec sh'"
         )
     } else {
         let quoted_env = shell_quote(spec.remote_env_path);
         format!(
-            "incus exec {quoted_name} --cwd {workspace_mount_arg}{user_flags}{env_flags} -- sh -c 'F=\"$1\"; if [ -f \"$F\" ]; then set -a; . \"$F\"; set +a; rm -f \"$F\"; fi; exec bash -l' aibox-enter {quoted_env} || incus exec {quoted_name} --cwd {workspace_mount_arg}{user_flags} -- sh -c 'F=\"$1\"; if [ -f \"$F\" ]; then set -a; . \"$F\"; set +a; rm -f \"$F\"; fi; exec sh' aibox-enter {quoted_env}"
+            "incus exec {quoted_name} --cwd {workspace_mount_arg}{user_flags}{env_flags} -- sh -c 'F=\"$1\"; if [ -f \"$F\" ]; then set -a; . \"$F\"; set +a; rm -f \"$F\"; fi\n{bootstrap}\nexec bash -l' aibox-enter {quoted_env} || incus exec {quoted_name} --cwd {workspace_mount_arg}{user_flags} -- sh -c 'F=\"$1\"; if [ -f \"$F\" ]; then set -a; . \"$F\"; set +a; rm -f \"$F\"; fi\n{bootstrap}\nexec sh' aibox-enter {quoted_env}"
         )
     }
 }
@@ -430,6 +436,40 @@ mod tests {
         let lastused_at = start.find("user.aibox.lastused").expect("lastused");
         assert!(start_at < desktop_at);
         assert!(desktop_at < lastused_at);
+    }
+
+    #[test]
+    fn enter_commands_seed_the_home_skeleton_before_the_login_shell() {
+        let user = LoginUser {
+            name: "dev".to_string(),
+            uid: 1000,
+            gid: 1000,
+        };
+        let args = build_enter_incus_exec_args(&EnterExecSpec {
+            environment_name: "box",
+            remote_env_path: "",
+            container_workspace_path: "/home/dev",
+            display: "",
+            term: "xterm-256color",
+            extra_env: &[],
+            login_user: Some(&user),
+            use_legacy_display_fallback: false,
+        });
+        let shell = args.last().expect("shell command");
+        let seed_at = shell.find("/etc/skel").expect("home bootstrap");
+        let bash_at = shell.find("exec bash -l").expect("login shell");
+        assert!(seed_at < bash_at, "{shell}");
+
+        let command = build_enter_shell_command(&EnterCommandSpec {
+            environment_name: "box",
+            remote_env_path: "",
+            extra_env: &[],
+            login_user: Some(&user),
+            use_legacy_display_fallback: false,
+        });
+        let seed_at = command.find("/etc/skel").expect("home bootstrap");
+        let bash_at = command.find("exec bash -l").expect("login shell");
+        assert!(seed_at < bash_at, "{command}");
     }
 
     #[test]

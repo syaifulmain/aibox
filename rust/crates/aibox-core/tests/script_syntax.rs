@@ -14,7 +14,9 @@ use std::process::Command;
 use aibox_core::provision::lifecycle::{
     build_enter_shell_command, build_exec_incus_command_args, EnterCommandSpec, ExecCommandSpec,
 };
-use aibox_core::provision::user::LoginUser;
+use aibox_core::provision::user::{
+    build_create_user_snippet, LoginUser, NewUserSpec, HOME_BOOTSTRAP_SNIPPET,
+};
 use aibox_core::session::build_session_wrap_command;
 use aibox_core::task::files::admin_fix_command;
 use aibox_core::task::runner::{build_detached_launch_command, build_task_script_wrapper};
@@ -288,6 +290,20 @@ fn fragment_with_literal_pipefail_is_not_a_full_script() {
     assert!(is_full_script("#!/usr/bin/env bash\nset -euo pipefail\n"));
     assert!(is_full_script("\n# leading comment\nset -euo pipefail\n"));
     assert!(!is_full_script("# only a comment\n"));
+}
+
+#[test]
+fn user_setup_and_home_bootstrap_parse_under_bash() {
+    let temp = TempDir::new("script-syntax-user-home");
+    let snippet = build_create_user_snippet(&NewUserSpec {
+        name: "de'v user".to_string(),
+        has_sudo: true,
+        preferred_uid: 1000,
+    });
+    check_bash_syntax(temp.path(), "user-setup.sh", &snippet)
+        .unwrap_or_else(|e| panic!("user setup:\n{snippet}\n{e}"));
+    check_bash_syntax(temp.path(), "home-bootstrap.sh", HOME_BOOTSTRAP_SNIPPET)
+        .expect("home bootstrap must parse");
 }
 
 #[test]
