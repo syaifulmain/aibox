@@ -255,6 +255,24 @@ int scenario_create_template_mode(QQuickWindow *win, Backend &backend, QString &
     auto visible_named = [win](const char *name) {
         return find_visible_item(win->contentItem(), QString::fromLatin1(name)) != nullptr;
     };
+    // Expanding a group can push its header outside the ScrollView on a short
+    // runner screen. Bring the target back into view before clicking so the
+    // hit test always lands on the header.
+    auto click_form_item = [&](QQuickItem *item, const QString &label) {
+        const qreal view_height = flickable->height();
+        const qreal header_scene_y = item->mapToScene(QPointF(0, 0)).y();
+        const qreal view_scene_y = flickable->mapToScene(QPointF(0, 0)).y();
+        const qreal relative_y = header_scene_y - view_scene_y;
+        if (relative_y < 0 || relative_y + item->height() > view_height) {
+            const qreal max_y = qMax(
+                0.0, flickable->property("contentHeight").toReal() - view_height);
+            const qreal target = qBound(
+                0.0, flickable->property("contentY").toReal() + relative_y - 8.0, max_y);
+            flickable->setProperty("contentY", target);
+            pump_events(80);
+        }
+        return click_item(win, item, label, err);
+    };
 
     // Every option group starts collapsed, so the form stays short.
     for (int i = 0; i < 4; ++i) {
@@ -274,14 +292,14 @@ int scenario_create_template_mode(QQuickWindow *win, Backend &backend, QString &
     QQuickItem *resources_header = find_item(groups[1], QStringLiteral("collapsibleHeader"));
     if (!require_item(resources_header, QStringLiteral("createResourcesGroup header"), err))
         return 1;
-    if (!click_item(win, resources_header, QStringLiteral("createResourcesGroup header"), err))
+    if (!click_form_item(resources_header, QStringLiteral("createResourcesGroup header")))
         return 1;
     pump_events(80);
     if (!groups[1]->property("expanded").toBool() || !visible_named("createResourceSection")) {
         err = QStringLiteral("Clicking the Resources header did not open its body");
         return 1;
     }
-    if (!click_item(win, resources_header, QStringLiteral("createResourcesGroup header"), err))
+    if (!click_form_item(resources_header, QStringLiteral("createResourcesGroup header")))
         return 1;
     pump_events(80);
     if (groups[1]->property("expanded").toBool() || visible_named("createResourceSection")) {
