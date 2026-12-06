@@ -110,6 +110,8 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 - **The failure**: the scheduled mutation job failed in every shard before judging a single mutant. Its baseline test run reached `cli_e2e`, where the fake `incus` stubs live under the container's default `/dev/shm`; GitHub mounts that tmpfs `noexec`, so every stub exited with `Permission denied`.
 - **Root cause and fix**: `tests/common/mod.rs` already honors an explicit `TMPDIR` to pick an exec-capable mount, but only `ci.yml` set it. `mutants.yml` now sets `TMPDIR: /tmp` as well, so mutation scratch dirs and test stubs no longer depend on the `/dev/shm` mount flags.
+- **Reproducible toolchain**: the mutation job now pins the same Arch Linux Archive snapshot as CI, release, and visual regression, so a rolling package update cannot change mutant viability or timeouts.
+- **Dependency audit**: `cargo machete` finds no unused dependencies. The `cxx` entry in `aibox-app` is kept and recorded under `[package.metadata.cargo-machete]`, because `cxx-qt`'s bridge macro expands to `::cxx` paths even though no source file names the crate.
 - **Version**: workspace, both lockfiles, and `PKGBUILD` bumped to `0.3.1`. The release tag `v0.3.1` must match `rust/Cargo.toml`.
 - **Verification**: `TMPDIR=/tmp ./bin/check -p aibox-core --test cli_e2e` (33/33 passed; the runner also formats and lints `aibox-core`); the full suite was not run.
 
