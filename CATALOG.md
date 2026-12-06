@@ -91,6 +91,12 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### Create Dialog Header Click Test (CI flake) (`src/qml/components/CollapsibleSection.qml`, `cpp/shim/qml_test_scenarios.cpp`)
+
+- **The flake**: `qml_interactions::create_template_mode` clicked the centre of the whole `CollapsibleSection`. Once the Resources body expanded, its centre moved into the body, so on the CI runner the second click no longer reached the toggle and the scenario reported "Clicking the Resources header again did not close its body".
+- **Fix**: the header `MouseArea` exposes `objectName: "collapsibleHeader"`, and the scenario now clicks that header for both the open and close steps.
+- **Verification**: `./bin/check -p aibox-app --test qml_interactions` passed five consecutive local runs; the next PR CI run validates the runner.
+
 ### Workspace Subvolume Keeps Host Ownership (`provision/user.rs`)
 
 - **The failure**: cloning a template created after the home bootstrap failed at step 1/3 with `ERROR: Could not create subvolume: Operation not permitted`, and the same error appeared in workspace auto-snapshots. `stat` showed `<env>/home` owned by UID 1001 while the host user was 1000.

@@ -72,6 +72,7 @@ ColumnLayout {
 
         MouseArea {
             id: headerMouse
+            objectName: "collapsibleHeader"
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor

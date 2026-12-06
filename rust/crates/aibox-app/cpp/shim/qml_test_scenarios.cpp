@@ -269,14 +269,19 @@ int scenario_create_template_mode(QQuickWindow *win, Backend &backend, QString &
     }
 
     // Expanding and collapsing flips the body without leaving the dialog.
-    if (!click_item(win, groups[1], QStringLiteral("createResourcesGroup"), err))
+    // Click the header itself: the section centre moves into the body once it
+    // expands, so clicking the section root would miss the toggle.
+    QQuickItem *resources_header = find_item(groups[1], QStringLiteral("collapsibleHeader"));
+    if (!require_item(resources_header, QStringLiteral("createResourcesGroup header"), err))
+        return 1;
+    if (!click_item(win, resources_header, QStringLiteral("createResourcesGroup header"), err))
         return 1;
     pump_events(80);
     if (!groups[1]->property("expanded").toBool() || !visible_named("createResourceSection")) {
         err = QStringLiteral("Clicking the Resources header did not open its body");
         return 1;
     }
-    if (!click_item(win, groups[1], QStringLiteral("createResourcesGroup"), err))
+    if (!click_item(win, resources_header, QStringLiteral("createResourcesGroup header"), err))
         return 1;
     pump_events(80);
     if (groups[1]->property("expanded").toBool() || visible_named("createResourceSection")) {
