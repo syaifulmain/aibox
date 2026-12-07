@@ -4,6 +4,7 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
+#include <QFont>
 #include <QGuiApplication>
 #include <QImage>
 #include <QJsonArray>
@@ -189,8 +190,17 @@ void aibox_test_init_gui_app(void) {
         return;
     if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM"))
         qputenv("QT_QPA_PLATFORM", "offscreen");
+    // Screenshot baselines must not depend on the developer's desktop theme,
+    // scale factor, or fontconfig default family. The visual job runs on a
+    // clean container, and these overrides make a local run match it.
+    qunsetenv("QT_QPA_PLATFORMTHEME");
+    qputenv("QT_SCALE_FACTOR", "1");
+    qputenv("QT_FONT_DPI", "96");
     g_test_app = std::make_unique<QGuiApplication>(g_argc, g_argv);
     g_test_app->setApplicationName(QStringLiteral("aibox"));
+    QFont defaultFont(QStringLiteral("Adwaita Sans"));
+    defaultFont.setPixelSize(12);
+    g_test_app->setFont(defaultFont);
     QQuickStyle::setStyle(QStringLiteral("Material"));
 }
 

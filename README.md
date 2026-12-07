@@ -471,8 +471,8 @@ QT_QPA_PLATFORM=offscreen cargo test --release --locked --manifest-path rust/Car
 
 Theme visual regressions are covered by an ignored offscreen test that renders
 `main`, `settings`, `create`, `wipe`, and `gallery` for all 23 fixtures and
-compares two 64-bit fingerprints per screen (grayscale dHash plus a
-colour-palette hash) against
+compares a grayscale dHash plus a weighted colour-palette snapshot per screen
+against
 `rust/crates/aibox-app/tests/visual-baselines/theme-hashes.json`:
 
 ```bash
@@ -492,16 +492,17 @@ UPDATE_VISUAL_BASELINES=1 QT_QPA_PLATFORM=offscreen cargo test \
 The test renders every theme twice per run, so a non-deterministic screenshot
 fails before a baseline is trusted. It is skipped by `./bin/test` to keep the
 default suite fast. The weekly `.github/workflows/visual.yml` job reruns it in
-an Arch Linux Archive snapshot pinned to Qt 6.12.0 and the two Adwaita/JetBrains
+an Arch Linux Archive snapshot pinned to Qt 6.12.1 and the two Adwaita/JetBrains
 font packages, so a Qt or font update cannot silently move the baseline; pull
-requests never run it.
+requests never run it. The test harness also fixes the platform theme,
+scale factor, DPI, and default font, so a developer's desktop cannot move it.
 
 `rust/crates/aibox-app/tests/qml_lint.rs` runs `qmllint` over `src/qml/` and
 compares the warning count per category with
 `rust/crates/aibox-app/tests/qml-lint-baseline.json`. It fails on a new
 `qmllint` error or any per-category increase, while a shrinking count is
-reported as an improvement. The baseline records 2355 warnings across 6
-categories on Qt 6.12.0; `unqualified` dominates because `backend`, `theme`,
+reported as an improvement. The baseline records 2488 warnings across 4
+categories on Qt 6.12.1; `unqualified` dominates because `backend`, `theme`,
 and `translator` are still context properties. The test reads `QML_LINT_BIN`,
 then `/usr/lib/qt6/bin/qmllint`, then `PATH`; the scheduled visual job sets
 `AIBOX_REQUIRE_QML_LINT=1` so a missing tool fails there. Refresh the baseline

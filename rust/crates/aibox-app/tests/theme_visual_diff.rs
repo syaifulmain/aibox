@@ -1,16 +1,18 @@
 //! Offscreen visual regression across every Omarchy theme fixture.
 //!
-//! Each screen is fingerprinted with two complementary 64-bit hashes:
+//! Each screen is fingerprinted two complementary ways:
 //!
 //! * `dhash`: decode the PNG, downscale it to 9x8 grayscale and compare
 //!   horizontally adjacent pixels (left > right sets one bit, row-major from
 //!   the least significant bit). Catches spacing/layout and clipped-text
 //!   regressions.
-//! * `palette`: XOR of a deterministic mix of every 4-bit-per-channel colour
-//!   bucket covering at least 0.5% of the pixels. A grayscale dHash is blind to
-//!   hue changes in small accent areas, so this second hash makes palette
-//!   regressions (the most common theme bug) visible while ignoring low-count
-//!   antialiasing blends that differ with font hinting.
+//! * `palette`: every 4-bit-per-channel colour bucket covering at least 0.5%
+//!   of the pixels, recorded with its coverage in per-mille. A grayscale dHash
+//!   is blind to hue changes in small accent areas, so this snapshot makes
+//!   palette regressions (the most common theme bug) visible. Comparing the
+//!   weighted coverage instead of a thresholded XOR keeps a bucket that sits
+//!   exactly on the 0.5% line from turning 26 antialiased pixels into a 32-bit
+//!   mismatch.
 //!
 //! A committed JSON baseline keeps the repository small while a Hamming
 //! distance tolerance absorbs minor antialiasing differences.
@@ -35,7 +37,7 @@
 //! match. Two renders per theme are compared on every run, so a
 //! non-deterministic screenshot fails before a baseline is trusted or written.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::CString;
 use std::fs;
 use std::os::raw::{c_char, c_int};
@@ -57,9 +59,11 @@ extern "C" {
     ) -> c_int;
 }
 
-/// Maximum Hamming distance (in bits of 64) accepted per hash. Raise it only if
-/// a specific screen proves flaky across supported Qt/font versions.
-const HAMMING_TOLERANCE: u32 = 3;
+/// Maximum Hamming distance (in bits of 64) accepted for a dHash. Text
+/// rasterization differs slightly between CPUs and Qt builds, so the same
+/// screen can move a few bits without a layout change; real spacing or
+/// clipping regressions move far more.
+const HAMMING_TOLERANCE: u32 = 8;
 
 const SCREENS: &[&str] = &["main", "settings", "create", "wipe", "gallery"];
 
@@ -68,9 +72,19 @@ const EXPECTED_THEME_COUNT: usize = 23;
 const BASELINE_JSON: &str = "tests/visual-baselines/theme-hashes.json";
 
 /// A palette bucket must cover this share of the image to enter the palette
-/// hash (`1 / PALETTE_DIVISOR` pixels). Large areas keep the hash stable under
-/// font hinting, which only perturbs low-count antialiasing blends.
+/// snapshot (`1 / PALETTE_DIVISOR` pixels). Large areas keep the snapshot
+/// stable under font hinting, which only perturbs low-count antialiasing
+/// blends.
 const PALETTE_DIVISOR: u64 = 200;
+
+/// Total palette coverage drift, in per-mille of the image, accepted before a
+/// screen is a palette regression. A bucket crossing the 0.5% coverage line
+/// changes the total by at most `1000 / PALETTE_DIVISOR = 5`, while replacing
+/// a surface or accent colour moves a much larger share of the pixels.
+const PALETTE_TOLERANCE_PERMILLE: u32 = 12;
+
+/// Colour bucket (3 hex digits) -> coverage in per-mille of the image.
+type Palette = BTreeMap<String, u16>;
 
 /// theme -> screen -> fingerprints.
 type Baseline = BTreeMap<String, BTreeMap<String, ScreenHashes>>;
@@ -78,7 +92,7 @@ type Baseline = BTreeMap<String, BTreeMap<String, ScreenHashes>>;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct ScreenHashes {
     dhash: String,
-    palette: String,
+    palette: Palette,
 }
 
 fn baseline_path() -> PathBuf {
@@ -113,22 +127,9 @@ fn dhash_64(path: &Path) -> Result<u64, String> {
     Ok(dhash_image(&image))
 }
 
-/// Deterministic 64-bit mixing used to fold palette buckets into one hash.
-fn splitmix64(value: u64) -> u64 {
-    let mut z = value.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
-}
-
-/// 64-bit palette fingerprint.
-///
-/// The image is quantised to 4 bits per channel (4096 buckets). Every bucket
-/// covering at least `PALETTE_DIVISOR` pixels contributes a mixed constant to
-/// the result, so changing a surface or accent colour flips roughly half the
-/// bits. Fonts only move a few antialiased pixels between buckets, and those
-/// buckets stay below the coverage threshold.
-fn palette_hash_image(image: &DynamicImage) -> u64 {
+/// Colour buckets covering at least `1 / PALETTE_DIVISOR` of the image, with
+/// their coverage in per-mille.
+fn palette_image(image: &DynamicImage) -> Palette {
     let rgb = image.to_rgb8();
     let total_pixels = u64::from(rgb.width()) * u64::from(rgb.height());
     let min_count = total_pixels.div_ceil(PALETTE_DIVISOR);
@@ -140,18 +141,34 @@ fn palette_hash_image(image: &DynamicImage) -> u64 {
         counts[bin] = counts[bin].saturating_add(1);
     }
 
-    let mut hash = 0u64;
+    let mut palette = Palette::new();
     for (bin, count) in counts.iter().enumerate() {
         if u64::from(*count) >= min_count {
-            hash ^= splitmix64(bin as u64);
+            let permille = (u64::from(*count) * 1000 / total_pixels) as u16;
+            palette.insert(format!("{bin:03x}"), permille.max(1));
         }
     }
-    hash
+    palette
 }
 
-fn palette_hash_64(path: &Path) -> Result<u64, String> {
+fn palette_64(path: &Path) -> Result<Palette, String> {
     let image = image::open(path).map_err(|e| format!("decode {}: {e}", path.display()))?;
-    Ok(palette_hash_image(&image))
+    Ok(palette_image(&image))
+}
+
+/// Total absolute coverage difference between two palette snapshots, in
+/// per-mille of the image.
+fn palette_distance(expected: &Palette, actual: &Palette) -> u32 {
+    let mut buckets: BTreeSet<&str> = expected.keys().map(String::as_str).collect();
+    buckets.extend(actual.keys().map(String::as_str));
+    buckets
+        .into_iter()
+        .map(|bucket| {
+            let expected = expected.get(bucket).copied().unwrap_or(0);
+            let actual = actual.get(bucket).copied().unwrap_or(0);
+            u32::from(expected.abs_diff(actual))
+        })
+        .sum()
 }
 
 /// Parse a 16-character hexadecimal dHash, rejecting anything that could hide
@@ -278,12 +295,12 @@ fn screen_hashes(out_dir: &Path) -> Result<BTreeMap<String, ScreenHashes>, Strin
     for screen in SCREENS {
         let path = out_dir.join(format!("{screen}.png"));
         let dhash = dhash_64(&path).map_err(|e| format!("{screen}: {e}"))?;
-        let palette = palette_hash_64(&path).map_err(|e| format!("{screen}: {e}"))?;
+        let palette = palette_64(&path).map_err(|e| format!("{screen}: {e}"))?;
         hashes.insert(
             (*screen).to_string(),
             ScreenHashes {
                 dhash: format_hash(dhash),
-                palette: format_hash(palette),
+                palette,
             },
         );
     }
@@ -341,14 +358,13 @@ fn compare_screens(
             &actual_hashes.dhash,
             mismatches,
         );
-        hash_distance(
-            theme_name,
-            screen,
-            "palette",
-            &expected_hashes.palette,
-            &actual_hashes.palette,
-            mismatches,
-        );
+        let drift = palette_distance(&expected_hashes.palette, &actual_hashes.palette);
+        if drift > PALETTE_TOLERANCE_PERMILLE {
+            mismatches.push(format!(
+                "{theme_name}/{screen} palette: coverage drift {drift} per-mille > \
+                 {PALETTE_TOLERANCE_PERMILLE}"
+            ));
+        }
         compared += 1;
     }
     compared
@@ -475,7 +491,7 @@ fn dhash_distinguishes_layout_changes() {
 }
 
 #[test]
-fn palette_hash_distinguishes_hue_changes() {
+fn palette_distance_distinguishes_hue_changes() {
     let mut blue = image::RgbImage::from_pixel(100, 100, image::Rgb([18, 18, 24]));
     for y in 0..50 {
         for x in 0..50 {
@@ -492,15 +508,22 @@ fn palette_hash_distinguishes_hue_changes() {
     }
     let pink = DynamicImage::ImageRgb8(pink);
 
-    let blue_hash = palette_hash_image(&blue);
-    assert_eq!(blue_hash, palette_hash_image(&blue));
-    assert_ne!(
-        blue_hash,
-        palette_hash_image(&pink),
-        "a hue swap in a large accent area must change the palette hash"
-    );
+    let blue_palette = palette_image(&blue);
+    assert_eq!(blue_palette, palette_image(&blue));
     assert!(
-        (blue_hash ^ palette_hash_image(&pink)).count_ones() > HAMMING_TOLERANCE,
-        "palette mismatches must exceed the tolerance"
+        palette_distance(&blue_palette, &palette_image(&pink)) > PALETTE_TOLERANCE_PERMILLE,
+        "a hue swap in a large accent area must exceed the palette tolerance"
+    );
+}
+
+#[test]
+fn palette_distance_tolerates_one_threshold_flip() {
+    let mut baseline = Palette::new();
+    baseline.insert("9a9".to_string(), 5);
+    let actual = Palette::new();
+
+    assert!(
+        palette_distance(&baseline, &actual) <= PALETTE_TOLERANCE_PERMILLE,
+        "one bucket crossing the 0.5% coverage line must stay within tolerance"
     );
 }

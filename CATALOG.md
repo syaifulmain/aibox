@@ -91,12 +91,13 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
-### Visual Regression Font Package (`.github/workflows/visual.yml`)
+### Visual Regression Font Package and Deterministic Baseline (`.github/workflows/visual.yml`, `tests/theme_visual_diff.rs`, `cpp/shim/test_helpers.cpp`, `tests/visual-baselines/theme-hashes.json`)
 
-- **The failure**: the scheduled Visual regression job stopped in its dependency step with `error: target not found: ttf-jetbrains-mono-nerd-basic`, before rendering a single theme.
-- **Root cause**: `ttf-jetbrains-mono-nerd-basic` is an Omarchy package. The pinned Arch Linux Archive snapshot only ships `ttf-jetbrains-mono-nerd` 3.5.1-2, and the header comment also named the wrong Qt versions for `2026/11/27`.
-- **Fix**: install and report `ttf-jetbrains-mono-nerd`, and record the actual snapshot versions (qt6-base 6.12.1-1, qt6-declarative 6.12.1-1, adwaita-fonts 51.0-2).
-- **Verification**: `theme_visual_diff -- --ignored` (115 screenshots) and `qml_lint` with `AIBOX_REQUIRE_QML_LINT=1` pass locally on the matching Qt 6.12.1-1 / `ttf-jetbrains-mono-nerd` 3.5.1-2 toolchain. The full suite was not run.
+- **The failure**: the scheduled Visual regression job stopped in its dependency step with `error: target not found: ttf-jetbrains-mono-nerd-basic`, before rendering a single theme. After that was fixed, `flexoki-light/create` failed with a 31-bit palette mismatch caused by 26 antialiased pixels crossing the old 0.5% bucket threshold.
+- **Font package**: `ttf-jetbrains-mono-nerd-basic` is an Omarchy package. The pinned Arch Linux Archive snapshot only ships `ttf-jetbrains-mono-nerd` 3.5.1-2, so the workflow now installs and reports that package and the real snapshot versions (qt6-base 6.12.1-1, qt6-declarative 6.12.1-1, adwaita-fonts 51.0-2).
+- **Deterministic harness**: `aibox_test_init_gui_app` unsets `QT_QPA_PLATFORMTHEME`, forces scale 1 and 96 DPI, and sets the default font to `Adwaita Sans` 12 px. A local run no longer depends on the desktop theme, HiDPI scale, or fontconfig default family, so it matches the clean CI container.
+- **Palette snapshot**: the thresholded XOR hash is replaced by a per-mille coverage map for every colour bucket above 0.5%, compared by total coverage drift with a 12 per-mille tolerance. A bucket sitting on the threshold now contributes its small coverage instead of flipping half the hash bits; replacing a surface or accent colour still exceeds the tolerance. The dHash tolerance is 8 bits to absorb cross-CPU text rasterization.
+- **Verification**: the baseline was regenerated inside the pinned `archlinux:latest` + `2026/11/27` container, then `theme_visual_diff -- --ignored` (115 screenshots), `theme_matrix -- --ignored`, `qml_smoke`, `qml_interactions` (35), and `qml_lint` with `AIBOX_REQUIRE_QML_LINT=1` pass locally with the same baseline. The full suite was not run.
 
 ### Create Dialog Header Click Test (CI flake) (`src/qml/components/CollapsibleSection.qml`, `cpp/shim/qml_test_scenarios.cpp`)
 
