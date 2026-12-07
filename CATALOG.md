@@ -91,6 +91,13 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### Fuzz Overflow in the Incus List Parser (`incus/list/parse.rs`)
+
+- **The failure**: the scheduled Fuzz job found `attempt to add with overflow` at `incus/list/parse.rs:468` while parsing snapshot sizes.
+- **Root cause**: `FlexibleI64` intentionally coerces huge JSON floats to `i64::MAX`, but the snapshot total and the two network byte totals used plain `+=`. Two huge values in one payload therefore overflowed in release builds and panicked.
+- **Fix**: the three accumulators use `saturating_add`, matching the display-only role of these totals. A new `huge_snapshot_sizes_and_network_counters_saturate` test covers two `i64::MAX` snapshots and two interfaces with `i64::MAX` counters.
+- **Verification**: `./bin/check -p aibox-core --lib incus::list::parse` (14/14 passed) and `./bin/fuzz --seconds=60 incus_list_parse` (61,902 runs, no crash). The full suite was not run.
+
 ### Mutation Shard Indices and Report Policy (`.github/workflows/mutants.yml`)
 
 - **The failure**: shard 8 failed immediately with `error: invalid value '8/8' for '--shard <SHARD>': shard k must be less than n`, before running a single mutant. With that fixed, a full shard would still exit non-zero whenever mutation testing found a survivor or timeout. A later eight-slice run also put its slowest shard at 349 of the 350-minute job limit, so three slices hit the timeout.

@@ -409,8 +409,8 @@ pub fn parse_with_now_checked(
                 if !iface.host_name.is_empty() && host_iface.is_empty() {
                     host_iface = iface.host_name.clone();
                 }
-                net_rx_bytes += iface.counters.bytes_received.0;
-                net_tx_bytes += iface.counters.bytes_sent.0;
+                net_rx_bytes = net_rx_bytes.saturating_add(iface.counters.bytes_received.0);
+                net_tx_bytes = net_tx_bytes.saturating_add(iface.counters.bytes_sent.0);
                 if ipv4 != "\u{2014}" {
                     continue;
                 }
@@ -465,7 +465,7 @@ pub fn parse_with_now_checked(
                 }
                 if snap.size.0 > 0 {
                     snapshot_sizes.insert(snap.name.clone(), format_bytes(snap.size.0));
-                    snapshot_total_bytes += snap.size.0;
+                    snapshot_total_bytes = snapshot_total_bytes.saturating_add(snap.size.0);
                 }
             }
         }
@@ -1390,6 +1390,33 @@ mod tests {
         assert_eq!(envs[0].snapshot_total_display, "3 MiB");
         assert_eq!(envs[0].local_domain, "snap-box.aibox.test");
         assert!(envs[1].local_domain.is_empty());
+    }
+
+    #[test]
+    fn huge_snapshot_sizes_and_network_counters_saturate() {
+        let json = r#"[
+            {
+                "name": "huge-box",
+                "status": "Running",
+                "type": "container",
+                "config": {},
+                "state": {
+                    "network": {
+                        "eth0": {"counters": {"bytes_received": 9223372036854775807, "bytes_sent": 9223372036854775807}},
+                        "eth1": {"counters": {"bytes_received": 9223372036854775807, "bytes_sent": 9223372036854775807}}
+                    }
+                },
+                "snapshots": [
+                    {"name": "a", "size": 9223372036854775807},
+                    {"name": "b", "size": 9223372036854775807}
+                ]
+            }
+        ]"#;
+        let envs = parse_envs(json);
+        assert_eq!(envs.len(), 1);
+        assert_eq!(envs[0].snapshot_total_bytes, i64::MAX);
+        assert_eq!(envs[0].net_rx_bytes, i64::MAX);
+        assert_eq!(envs[0].net_tx_bytes, i64::MAX);
     }
 
     #[test]
