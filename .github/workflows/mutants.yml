@@ -3,6 +3,8 @@ name: Mutation testing
 # Weekly and manual only: a full mutation run rebuilds and retests the core for
 # every mutant, so it is far too slow for a pull request. The scope is pinned by
 # `rust/.cargo/mutants.toml`; this workflow just shards it across jobs.
+# Missed mutants and timeouts are findings to triage from the uploaded
+# artifact, so they warn instead of failing the weekly run.
 on:
   schedule:
     # Weekly, Sundays 03:00 UTC.
@@ -27,7 +29,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        # cargo-mutants indexes shards from 0 (`--shard k/n` requires k < n),
+        # so eight shards are 0..7, not 1..8.
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     env:
       QT_QPA_PLATFORM: offscreen
       CARGO_TERM_COLOR: always
@@ -86,9 +90,20 @@ jobs:
 
       - name: Run mutation shard
         working-directory: rust
+        # Mutation findings are triaged from the uploaded report; a survivor or
+        # timeout must not keep the weekly job red forever. Baseline failures
+        # (4) and tool errors still fail the job.
         run: |
+          set +e
           cargo mutants -p aibox-core --in-place --timeout 120 \
             --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+          code=$?
+          case "$code" in
+            0) ;;
+            2) echo "::warning::cargo-mutants found missed mutants; triage the uploaded report" ;;
+            3) echo "::warning::cargo-mutants reported timeouts; triage the uploaded report" ;;
+            *) exit "$code" ;;
+          esac
 
       - name: Upload mutation report
         if: always()

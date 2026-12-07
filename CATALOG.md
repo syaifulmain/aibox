@@ -91,6 +91,13 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### Mutation Shard Indices and Report Policy (`.github/workflows/mutants.yml`)
+
+- **The failure**: shard 8 failed immediately with `error: invalid value '8/8' for '--shard <SHARD>': shard k must be less than n`, before running a single mutant. With that fixed, a full shard would still exit non-zero whenever mutation testing found a survivor or timeout.
+- **Root cause**: cargo-mutants indexes shards from zero (`--shard k/n` requires `k < n`). The `1..8` matrix asked for the impossible `8/8` and never covered shard `0`, so one eighth of the mutants was always skipped. Separately, cargo-mutants exit code 2 (missed mutants) and 3 (timeouts) are findings, not tool failures.
+- **Fix**: the matrix is `0..7`, and the step treats exit codes 2 and 3 as GitHub warnings while still failing on a baseline failure (4) or any other error. The per-shard artifact remains the triage source.
+- **Verification**: manual `workflow_dispatch` on `master` runs all eight shards; the uploaded `mutants-*` artifacts record caught, missed, timed-out, and unviable mutants.
+
 ### Visual Regression Font Package and Deterministic Baseline (`.github/workflows/visual.yml`, `tests/theme_visual_diff.rs`, `cpp/shim/test_helpers.cpp`, `tests/visual-baselines/theme-hashes.json`)
 
 - **The failure**: the scheduled Visual regression job stopped in its dependency step with `error: target not found: ttf-jetbrains-mono-nerd-basic`, before rendering a single theme. After that was fixed, `flexoki-light/create` failed with a 31-bit palette mismatch caused by 26 antialiased pixels crossing the old 0.5% bucket threshold.
