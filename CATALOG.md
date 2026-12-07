@@ -91,6 +91,13 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### Visual Regression Font Package (`.github/workflows/visual.yml`)
+
+- **The failure**: the scheduled Visual regression job stopped in its dependency step with `error: target not found: ttf-jetbrains-mono-nerd-basic`, before rendering a single theme.
+- **Root cause**: `ttf-jetbrains-mono-nerd-basic` is an Omarchy package. The pinned Arch Linux Archive snapshot only ships `ttf-jetbrains-mono-nerd` 3.5.1-2, and the header comment also named the wrong Qt versions for `2026/11/27`.
+- **Fix**: install and report `ttf-jetbrains-mono-nerd`, and record the actual snapshot versions (qt6-base 6.12.1-1, qt6-declarative 6.12.1-1, adwaita-fonts 51.0-2).
+- **Verification**: `theme_visual_diff -- --ignored` (115 screenshots) and `qml_lint` with `AIBOX_REQUIRE_QML_LINT=1` pass locally on the matching Qt 6.12.1-1 / `ttf-jetbrains-mono-nerd` 3.5.1-2 toolchain. The full suite was not run.
+
 ### Create Dialog Header Click Test (CI flake) (`src/qml/components/CollapsibleSection.qml`, `cpp/shim/qml_test_scenarios.cpp`)
 
 - **The flake**: `qml_interactions::create_template_mode` clicked the centre of the whole `CollapsibleSection`. Once the Resources body expanded, its centre moved into the body, and on a short CI runner the expanded body could also push the header under the modal edge, so the second click no longer reached the toggle.
@@ -710,7 +717,7 @@ marker-less attach failure reporting. The full suite was not run.
 
 ### CI Flake Hardening, Scheduled Visual Job, and `qmllint` Baseline (`.github/workflows/visual.yml`, `tests/qml_lint.rs`, `src/util/perf.rs`, `src/history.rs`, `src/incus/list/mod.rs`, `src/theme/palette/mod.rs`)
 
-- **Scheduled visual job**: `.github/workflows/visual.yml` runs weekly and manually in an Arch container pinned to the `2026/11/27` Archive snapshot (Qt 6.12.0, `adwaita-fonts` 51.0, `ttf-jetbrains-mono-nerd-basic` 3.5.1). It reruns the 23-theme x 5-screen `theme_visual_diff -- --ignored` baseline and the `qmllint` baseline, and it never runs on a pull request.
+- **Scheduled visual job**: `.github/workflows/visual.yml` runs weekly and manually in an Arch container pinned to the `2026/11/27` Archive snapshot (Qt 6.12.1, `adwaita-fonts` 51.0, `ttf-jetbrains-mono-nerd` 3.5.1). It reruns the 23-theme x 5-screen `theme_visual_diff -- --ignored` baseline and the `qmllint` baseline, and it never runs on a pull request.
 - **`qmllint` baseline**: `tests/qml_lint.rs` counts `qmllint` warnings per category and fails only on a new error or a per-category increase against `tests/qml-lint-baseline.json`. The committed baseline is 2324 warnings across 2 categories on Qt 6.12.0 (2020 `unqualified` from `backend`, `theme`, and `translator` context properties and 304 `missing-property`); the original 2355 warnings also included 26 `Quick.layout-positioning`, two `id-shadows-member`, one `property-override`, and one `unresolved-type`, all removed in session 32. Shrinking counts are reported as improvements, and `AIBOX_REQUIRE_QML_LINT=1` turns a missing tool into an error in the scheduled job.
 - **Benchmark hardening**: the 20-instance Incus parse guard, the 1000-entry history load/count guard, and the palette derivation guard now measure thread CPU time and assert on the fastest of five batches (`util/perf.rs`), so scheduler preemption and a busy parallel suite cannot fail them. The named 2 ms and 20 ms budgets are unchanged; the palette ceiling moves from 1 ms to 3 ms because its old absolute budget assumed turbo clocks and failed at 16% CPU scaling.
 - **Slow-test reporting**: nextest keeps `retries = 0`; the new `slow` profile and `./bin/test --nextest` mark tests above 10 s in the final summary without failing the run. `shellcheck` remains an optional manual check; generated scripts stay gated by `bash -n` in `script_syntax.rs`.

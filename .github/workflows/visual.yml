@@ -5,9 +5,10 @@ name: Visual regression
 # Instead of following `archlinux:latest`, this job pins an Arch Linux Archive
 # snapshot so a Qt/font update cannot silently move the visual baseline.
 #
-# Pinned snapshot `2026/11/27` provides:
-#   qt6-base 6.12.0-3, qt6-declarative 6.12.0-2,
-#   adwaita-fonts 51.0-2, ttf-jetbrains-mono-nerd-basic 3.5.1-2.
+# Pinned snapshot `2026/11/27` (Arch extra repo) provides:
+#   qt6-base 6.12.1-1, qt6-declarative 6.12.1-1,
+#   adwaita-fonts 51.0-2, ttf-jetbrains-mono-nerd 3.5.1-2.
+# `ttf-jetbrains-mono-nerd-basic` is an Omarchy package, absent from Arch.
 # Bump the date together with `theme-hashes.json` and `qml-lint-baseline.json`.
 on:
   schedule:
@@ -50,12 +51,12 @@ jobs:
             rsync \
             rust \
             adwaita-fonts \
-            ttf-jetbrains-mono-nerd-basic \
+            ttf-jetbrains-mono-nerd \
             fontconfig
 
       - name: Report the pinned toolchain
         run: |
-          pacman -Q qt6-base qt6-declarative adwaita-fonts ttf-jetbrains-mono-nerd-basic
+          pacman -Q qt6-base qt6-declarative adwaita-fonts ttf-jetbrains-mono-nerd
           /usr/lib/qt6/bin/qmllint --version
           fc-match 'JetBrainsMono Nerd Font'
           fc-match 'Adwaita Sans'
