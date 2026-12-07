@@ -85,8 +85,14 @@ jobs:
             ${{ runner.os }}-mutants-${{ matrix.shard }}-
 
       - name: Install cargo-mutants
+        # The cargo-tools cache restores ~/.cargo/bin, so a plain
+        # `cargo install` fails once the binary is cached. Skip when the
+        # cached binary is the pinned version and force-reinstall otherwise.
         run: |
-          cargo install cargo-mutants --version 27.1.0 --locked
+          installed=$("$HOME/.cargo/bin/cargo-mutants" --version 2>/dev/null || true)
+          if [ "$installed" != "cargo-mutants 27.1.0" ]; then
+            cargo install cargo-mutants --version 27.1.0 --locked --force
+          fi
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - name: Run mutation shard
