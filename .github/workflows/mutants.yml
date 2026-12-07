@@ -23,15 +23,16 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: archlinux:latest
-    # 1586 mutants / 8 shards is bounded well below the limit on the slowest
-    # runner; a hung test is still stopped earlier by `--timeout 120`.
+    # Eight slices put the slowest one at 349 of the 350-minute job limit, so
+    # use twelve slices to stay inside GitHub's 360-minute cap. A hung test is
+    # still stopped earlier by `--timeout 120`.
     timeout-minutes: 350
     strategy:
       fail-fast: false
       matrix:
-        # cargo-mutants indexes shards from 0 (`--shard k/n` requires k < n),
-        # so eight shards are 0..7, not 1..8.
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+        # cargo-mutants indexes shards from 0 (`--shard k/n` requires k < n).
+        # Twelve slices keep the slowest slice below the job timeout.
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     env:
       QT_QPA_PLATFORM: offscreen
       CARGO_TERM_COLOR: always
