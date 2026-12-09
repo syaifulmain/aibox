@@ -165,6 +165,11 @@ Item {
     }
 
     DialogLoader {
+        dialogOpen: host.app ? host.app.readmeVisible : false
+        dialogSource: "dialogs/WorkspaceReadmeDialog.qml"
+    }
+
+    DialogLoader {
         dialogOpen: host.app ? host.app.secretsVisible : false
         dialogSource: "dialogs/SecretsDialog.qml"
     }

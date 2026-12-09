@@ -81,6 +81,8 @@ const METRIC_PROPERTIES: &[&str] = &[
 const NUMERIC_LITERAL_ALLOWLIST: &[&str] = &[
     "components/Style.qml",
     "components/SlidersIcon.qml",
+    "components/DocumentIcon.qml",
+    "components/CopyIcon.qml",
     "components/BrandMark.qml",
     "dev/ComponentGallery.qml",
 ];

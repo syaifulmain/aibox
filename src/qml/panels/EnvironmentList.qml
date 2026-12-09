@@ -144,7 +144,7 @@ Rectangle {
         function appendGroup(key, title, memberIndices) {
             const stateKey = "g:" + key
             const open = expansion && Object.prototype.hasOwnProperty.call(expansion, stateKey)
-                         ? expansion[stateKey] === true : true
+                         ? expansion[stateKey] === true : false
             rows.push({
                 kind: "group",
                 groupKey: key,
@@ -273,7 +273,7 @@ Rectangle {
     function isGroupExpanded(key) {
         const stateKey = listRoot.expansionKey(key)
         return Object.prototype.hasOwnProperty.call(listRoot.groupExpanded, stateKey)
-               ? listRoot.groupExpanded[stateKey] === true : true
+               ? listRoot.groupExpanded[stateKey] === true : false
     }
 
     function scrollToSelected() {

@@ -19,6 +19,9 @@
         <file alias="components/SelectCard.qml">qml/components/SelectCard.qml</file>
         <file alias="components/SegmentedTabs.qml">qml/components/SegmentedTabs.qml</file>
         <file alias="components/CheckRow.qml">qml/components/CheckRow.qml</file>
+        <file alias="components/DocumentIcon.qml">qml/components/DocumentIcon.qml</file>
+        <file alias="components/CopyIcon.qml">qml/components/CopyIcon.qml</file>
+        <file alias="components/MarkdownCodeBlock.qml">qml/components/MarkdownCodeBlock.qml</file>
         <file alias="components/CollapsibleSection.qml">qml/components/CollapsibleSection.qml</file>
         <file alias="components/MenuRow.qml">qml/components/MenuRow.qml</file>
         <file alias="components/ResourceMeterCard.qml">qml/components/ResourceMeterCard.qml</file>
@@ -53,6 +56,7 @@
         <file alias="dialogs/StaleReportDialog.qml">qml/dialogs/StaleReportDialog.qml</file>
         <file alias="dialogs/StopDialog.qml">qml/dialogs/StopDialog.qml</file>
         <file alias="dialogs/ToolsDialog.qml">qml/dialogs/ToolsDialog.qml</file>
+        <file alias="dialogs/WorkspaceReadmeDialog.qml">qml/dialogs/WorkspaceReadmeDialog.qml</file>
         <file alias="dialogs/WipeDialog.qml">qml/dialogs/WipeDialog.qml</file>
         <file alias="panels/AppHeader.qml">qml/panels/AppHeader.qml</file>
         <file alias="panels/MainContent.qml">qml/panels/MainContent.qml</file>

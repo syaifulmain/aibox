@@ -155,6 +155,11 @@ ApplicationWindow {
     property bool diffEditExcludes: false
     property string diffExcludesDraft: ""
     property string diffActionError: ""
+    property bool readmeVisible: false
+    property string readmeEnvName: ""
+    property int readmeTab: 0
+    property bool readmeDraftDirty: false
+    property bool readmeDiscardArmed: false
     property bool secretsVisible: false
     property string secretsScope: "global"
     property string secretsEnvName: ""
@@ -162,7 +167,7 @@ ApplicationWindow {
     property string secretValueDraft: ""
     property string secretFormError: ""
 
-    readonly property bool anyModalOpen: helpVisible || toolsVisible || envActionsVisible || createVisible || cloneVisible || wipeVisible || stopConfirmVisible || restoreDialogVisible || changeReviewVisible || secretsVisible || staleReportVisible || settingsVisible || historyVisible || egressVisible || portsVisible || mountsVisible || editQuotasVisible || backupsVisible || groupDialogVisible || backend.firstRun
+    readonly property bool anyModalOpen: helpVisible || toolsVisible || envActionsVisible || createVisible || cloneVisible || wipeVisible || stopConfirmVisible || restoreDialogVisible || changeReviewVisible || readmeVisible || secretsVisible || staleReportVisible || settingsVisible || historyVisible || egressVisible || portsVisible || mountsVisible || editQuotasVisible || backupsVisible || groupDialogVisible || backend.firstRun
 
     Timer {
         id: configNoticeTimer
@@ -487,6 +492,29 @@ ApplicationWindow {
         if ((backend.selectedEnvironment.name || "").length === 0)
             return
         win.envActionsVisible = true
+    }
+
+    function openReadmeDialog() {
+        const name = backend.selectedEnvironment.name || ""
+        if (name.length === 0)
+            return
+        win.readmeEnvName = name
+        win.readmeTab = 0
+        win.readmeDraftDirty = false
+        win.readmeDiscardArmed = false
+        win.readmeVisible = true
+    }
+
+    // Closing with unsaved edits takes a second attempt instead of silently
+    // discarding the draft when the backdrop, Close, or Escape is used.
+    function requestCloseReadme() {
+        if (win.readmeDraftDirty && !win.readmeDiscardArmed) {
+            win.readmeDiscardArmed = true
+            return
+        }
+        win.readmeVisible = false
+        win.readmeDraftDirty = false
+        win.readmeDiscardArmed = false
     }
 
     function syncSelectedNetworkDraft() {

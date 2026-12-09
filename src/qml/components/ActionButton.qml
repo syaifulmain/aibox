@@ -9,6 +9,8 @@ Rectangle {
     property bool compact: false
     property bool disabled: false
     property bool slidersIcon: false
+    property bool documentIcon: false
+    property bool copyIcon: false
     property int minWidth: 0
     property string accessibleName: ""
     property string accessibleDescription: ""
@@ -29,7 +31,9 @@ Rectangle {
     readonly property bool isPrimary: tone === "primary"
     readonly property bool isDefault: tone === "default"
     readonly property bool isHovered: btnMouse.containsMouse && !btn.disabled
-    readonly property bool isIconOnly: btn.label === "?" || (btn.slidersIcon && btn.label.length === 0)
+    readonly property bool isIconOnly: btn.label === "?"
+                                      || ((btn.slidersIcon || btn.documentIcon || btn.copyIcon)
+                                          && btn.label.length === 0)
     readonly property color contentColor: btn.disabled ? theme.textDisabled
                                       : btn.isPrimary ? theme.textOnAccent
                                       : btn.isDefault ? theme.textPrimary
@@ -69,6 +73,24 @@ Rectangle {
             visible: active
             Layout.alignment: Qt.AlignVCenter
             sourceComponent: SlidersIcon {
+                color: btn.contentColor
+            }
+        }
+
+        Loader {
+            active: btn.documentIcon
+            visible: active
+            Layout.alignment: Qt.AlignVCenter
+            sourceComponent: DocumentIcon {
+                color: btn.contentColor
+            }
+        }
+
+        Loader {
+            active: btn.copyIcon
+            visible: active
+            Layout.alignment: Qt.AlignVCenter
+            sourceComponent: CopyIcon {
                 color: btn.contentColor
             }
         }

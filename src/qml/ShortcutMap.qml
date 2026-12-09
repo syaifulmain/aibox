@@ -66,6 +66,8 @@ Item {
             app.restoreDialogVisible = false
         } else if (app.changeReviewVisible) {
             app.changeReviewVisible = false
+        } else if (app.readmeVisible) {
+            app.requestCloseReadme()
         } else if (app.secretsVisible) {
             app.secretsVisible = false
         } else if (app.staleReportVisible) {

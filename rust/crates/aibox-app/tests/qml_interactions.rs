@@ -43,6 +43,7 @@ const SCENARIOS: &[&str] = &[
     "stop_dialog",
     "first_run_dialog",
     "help_overlay_content",
+    "readme_editor",
     "environment_selection",
     "environment_grouping",
     // Session 32: keyboard-only dialog flows. Each one Tabs to the primary

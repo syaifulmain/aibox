@@ -419,6 +419,26 @@ pub mod qobject {
         fn open_workspace_folder(self: Pin<&mut Backend>, name: &QString);
 
         #[qinvokable]
+        #[cxx_name = "readWorkspaceReadme"]
+        fn read_workspace_readme(self: &Backend, name: &QString) -> QMap_QString_QVariant;
+
+        #[qinvokable]
+        #[cxx_name = "saveWorkspaceReadme"]
+        fn save_workspace_readme(
+            self: Pin<&mut Backend>,
+            name: &QString,
+            content: &QString,
+        ) -> QString;
+
+        #[qinvokable]
+        #[cxx_name = "pasteWorkspaceReadmeImage"]
+        fn paste_workspace_readme_image(self: &Backend, name: &QString) -> QMap_QString_QVariant;
+
+        #[qinvokable]
+        #[cxx_name = "renderWorkspaceReadmeMarkdown"]
+        fn render_workspace_readme_markdown(self: &Backend, markdown: &QString) -> QList_QVariant;
+
+        #[qinvokable]
         #[cxx_name = "enableFileAccess"]
         fn enable_file_access(self: Pin<&mut Backend>, name: &QString) -> QString;
 

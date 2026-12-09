@@ -1198,6 +1198,117 @@ int scenario_stop_dialog(QQuickWindow *win, Backend &backend, QString &err) {
     return 0;
 }
 
+int scenario_readme_editor(QQuickWindow *win, Backend &backend, QString &err) {
+    Q_UNUSED(backend);
+    win->setProperty("readmeEnvName", "flutter-pos");
+    win->setProperty("readmeTab", 0);
+    win->setProperty("readmeVisible", true);
+    pump_events(150);
+
+    QQuickItem *preview =
+        wait_for_visible_item(win, QStringLiteral("readmePreview"));
+    if (!require_item(preview, QStringLiteral("readmePreview"), err))
+        return 1;
+    if (find_visible_item(win->contentItem(), QStringLiteral("readmeEditor"))) {
+        err = QStringLiteral("The code editor was visible on the Preview tab");
+        return 1;
+    }
+    QQuickItem *previewText =
+        wait_for_visible_item(win, QStringLiteral("readmePreviewText"));
+    if (!require_item(previewText, QStringLiteral("readmePreviewText"), err))
+        return 1;
+    if (!previewText->property("selectByMouse").toBool()
+        || !previewText->property("readOnly").toBool()) {
+        err = QStringLiteral("The preview must be selectable with the mouse and read-only");
+        return 1;
+    }
+    // Drag across the first preview line: a guard or read-only regression must
+    // leave selectedText empty.
+    const QPointF dragStart = previewText->mapToScene(QPointF(4.0, 6.0));
+    const QPointF dragMiddle = previewText->mapToScene(
+        QPointF(previewText->width() / 2.0, 12.0));
+    const QPointF dragEnd = previewText->mapToScene(
+        QPointF(previewText->width() - 4.0, 18.0));
+    QMouseEvent press(QEvent::MouseButtonPress, dragStart, dragStart,
+                      Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent drag(QEvent::MouseMove, dragMiddle, dragMiddle,
+                     Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent release(QEvent::MouseButtonRelease, dragEnd, dragEnd,
+                        Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(win, &press);
+    QCoreApplication::sendEvent(win, &drag);
+    QCoreApplication::sendEvent(win, &release);
+    pump_events(120);
+    if (previewText->property("selectedText").toString().isEmpty()) {
+        err = QStringLiteral("Dragging in the preview did not select any text");
+        return 1;
+    }
+    QQuickItem *copyCode =
+        wait_for_visible_item(win, QStringLiteral("readmeCodeCopyButton"));
+    if (!require_item(copyCode, QStringLiteral("readmeCodeCopyButton"), err))
+        return 1;
+    if (!contains_visible_text(win->contentItem(),
+                               QStringLiteral("cargo fmt --all --check"))) {
+        err = QStringLiteral("The fenced code block did not render in the preview");
+        return 1;
+    }
+
+    win->setProperty("readmeTab", 1);
+    pump_events(120);
+    QQuickItem *editor =
+        wait_for_visible_item(win, QStringLiteral("readmeEditor"));
+    QQuickItem *save =
+        wait_for_visible_item(win, QStringLiteral("readmeSaveButton"));
+    QQuickItem *paste =
+        wait_for_visible_item(win, QStringLiteral("readmePasteImageButton"));
+    if (!require_item(editor, QStringLiteral("readmeEditor"), err)
+        || !require_item(save, QStringLiteral("readmeSaveButton"), err)
+        || !require_item(paste, QStringLiteral("readmePasteImageButton"), err))
+        return 1;
+    if (!control_disabled(save)) {
+        err = QStringLiteral("Save was enabled before the README changed");
+        return 1;
+    }
+
+    if (!set_field_text(editor, QStringLiteral("readmeEditor"),
+                        QStringLiteral("# Edited README\n"), err))
+        return 1;
+    pump_events(120);
+    if (control_disabled(save)) {
+        err = QStringLiteral("Save stayed disabled after editing the README");
+        return 1;
+    }
+
+    // Demo mode returns a relative image path, so the editor can prove that
+    // Paste Image inserts Markdown that resolves under README/images.
+    if (!click_control(paste, QStringLiteral("readmePasteImageButton"), err))
+        return 1;
+    pump_events(120);
+    if (!editor->property("text").toString().contains(QStringLiteral("images/"))) {
+        err = QStringLiteral("Paste Image did not insert a relative image path");
+        return 1;
+    }
+
+    // The first Escape must guard the unsaved draft instead of discarding it.
+    if (!send_platform_key(win, Qt::Key_Escape, Qt::NoModifier, QString(), err))
+        return 1;
+    if (!win->property("readmeVisible").toBool()
+        || !win->property("readmeDiscardArmed").toBool()) {
+        err = QStringLiteral("Escape closed the README dialog with unsaved changes");
+        return 1;
+    }
+
+    if (!click_control(save, QStringLiteral("readmeSaveButton"), err))
+        return 1;
+    pump_events(120);
+    if (!control_disabled(save)) {
+        err = QStringLiteral("Save stayed enabled after a successful save");
+        return 1;
+    }
+
+    return close_with_header(win, "readmeVisible", QStringLiteral("README"), err);
+}
+
 int scenario_help_overlay_content(QQuickWindow *win, Backend &backend, QString &err) {
     Q_UNUSED(backend);
     win->setProperty("helpVisible", true);
@@ -1391,20 +1502,43 @@ int scenario_environment_grouping(QQuickWindow *win, Backend &backend, QString &
         QStringLiteral("[{name:'Tugas Akhir',"
                        "environments:['tugas-akhir-1','tugas-akhir-2']},"
                        "{name:'Empty',environments:[]}]");
-    const QString openRows =
+    const QString defaultRows =
         QStringLiteral("aiboxGroupingTestList.computeRows(%1, %2, {}, 'Ungrouped')").arg(envs, groups);
+    const QString openRows =
+        QStringLiteral("aiboxGroupingTestList.computeRows(%1, %2, "
+                       "{'g:Tugas Akhir': true, 'g:Empty': true, 'g:': true}, 'Ungrouped')")
+            .arg(envs, groups);
     const QString closedRows =
-        QStringLiteral("aiboxGroupingTestList.computeRows(%1, %2, {'g:Tugas Akhir': false}, 'Ungrouped')")
+        QStringLiteral("aiboxGroupingTestList.computeRows(%1, %2, "
+                       "{'g:Tugas Akhir': false, 'g:Empty': true, 'g:': true}, 'Ungrouped')")
             .arg(envs, groups);
 
-    // Groups render in config order, then the Ungrouped bucket.
+    // Groups render in config order, then the Ungrouped bucket, and start
+    // collapsed when no expansion state exists yet.
+    if (!expectValue(
+            defaultRows + QStringLiteral(
+                              ".rows.filter(function(r) { return r.kind === 'group' })"
+                              ".map(function(r) { return r.groupTitle + ':' + r.memberCount + ':' + r.expanded })"
+                              ".join('|')"),
+            QStringLiteral("Tugas Akhir:2:false|Empty:0:false|Ungrouped:2:false"),
+            QStringLiteral("default group headers")))
+        return 1;
+    if (!expectValue(defaultRows + QStringLiteral(".rows.length"), QStringLiteral("3"),
+                     QStringLiteral("default collapsed row count")))
+        return 1;
+    if (!expectValue(defaultRows + QStringLiteral(".rowByEnv.join(',')"),
+                     QStringLiteral("-1,-1,-1,-1"),
+                     QStringLiteral("default collapsed environment positions")))
+        return 1;
+
+    // Expanding every bucket shows members after their own header.
     if (!expectValue(
             openRows + QStringLiteral(
                            ".rows.filter(function(r) { return r.kind === 'group' })"
                            ".map(function(r) { return r.groupTitle + ':' + r.memberCount + ':' + r.expanded })"
                            ".join('|')"),
             QStringLiteral("Tugas Akhir:2:true|Empty:0:true|Ungrouped:2:true"),
-            QStringLiteral("group headers")))
+            QStringLiteral("expanded group headers")))
         return 1;
     if (!expectValue(openRows + QStringLiteral(".rows.length"), QStringLiteral("7"),
                      QStringLiteral("expanded row count")))
@@ -1452,8 +1586,8 @@ int scenario_environment_grouping(QQuickWindow *win, Backend &backend, QString &
     QQuickItem *envList = wait_for_visible_item(win, QStringLiteral("environmentList"));
     if (!require_item(envList, QStringLiteral("environmentList"), err))
         return 1;
-    if (!expect(envList->property("count").toInt() == 5,
-                QStringLiteral("An empty group plus Ungrouped must add two headers"), err))
+    if (!expect(envList->property("count").toInt() == 2,
+                QStringLiteral("Groups must start collapsed when the app opens"), err))
         return 1;
     QAbstractItemModel *rowsModel =
         qobject_cast<QAbstractItemModel *>(envList->property("model").value<QObject *>());
@@ -1482,6 +1616,16 @@ int scenario_environment_grouping(QQuickWindow *win, Backend &backend, QString &
         return 1;
     if (!expect(rowValue(1, titleRole) == QStringLiteral("Ungrouped"),
                 QStringLiteral("The Ungrouped header must follow the real groups"), err))
+        return 1;
+
+    // Expand both buckets for the drag target; the drop must not depend on a
+    // default-open list.
+    eval(QStringLiteral(
+        "aiboxGroupingTestList.toggleGroup('Projects');"
+        "aiboxGroupingTestList.toggleGroup('');"));
+    pump_events(300);
+    if (!expect(envList->property("count").toInt() == 5,
+                QStringLiteral("Expanding both buckets must reveal every environment"), err))
         return 1;
 
     QMetaObject::invokeMethod(envList, "positionViewAtBeginning", Qt::DirectConnection);
@@ -1714,6 +1858,8 @@ int run(const QString &name, QQuickWindow *win, Backend &backend, const QString 
         return checked(name, scenario_stop_dialog(win, backend, err), err);
     if (name == QStringLiteral("help_overlay_content"))
         return checked(name, scenario_help_overlay_content(win, backend, err), err);
+    if (name == QStringLiteral("readme_editor"))
+        return checked(name, scenario_readme_editor(win, backend, err), err);
     if (name == QStringLiteral("focus_trap"))
         return checked(name, scenario_focus_trap(win, backend, err), err);
     if (name == QStringLiteral("backups_focus_trap"))
