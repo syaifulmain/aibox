@@ -32,6 +32,10 @@ ApplicationWindow {
 
     property var dialogHostRef: null
 
+    // Emitted after a confirmed group delete so the list drops the matching
+    // per-group expansion state.
+    signal groupDeleted(string groupName)
+
     property int activeTab: 0
     property bool helpVisible: false
     property bool themeDebugVisible: false
@@ -80,6 +84,8 @@ ApplicationWindow {
     property bool groupDialogVisible: false
     property string groupNameDraft: ""
     property string groupFormError: ""
+    property bool groupDeleteVisible: false
+    property string groupDeleteName: ""
     property string networkDraftEnvName: ""
     property string networkAllowlistDraft: ""
     property bool isEditingNetworkAllowlist: false
@@ -167,7 +173,7 @@ ApplicationWindow {
     property string secretValueDraft: ""
     property string secretFormError: ""
 
-    readonly property bool anyModalOpen: helpVisible || toolsVisible || envActionsVisible || createVisible || cloneVisible || wipeVisible || stopConfirmVisible || restoreDialogVisible || changeReviewVisible || readmeVisible || secretsVisible || staleReportVisible || settingsVisible || historyVisible || egressVisible || portsVisible || mountsVisible || editQuotasVisible || backupsVisible || groupDialogVisible || backend.firstRun
+    readonly property bool anyModalOpen: helpVisible || toolsVisible || envActionsVisible || createVisible || cloneVisible || wipeVisible || stopConfirmVisible || restoreDialogVisible || changeReviewVisible || readmeVisible || secretsVisible || staleReportVisible || settingsVisible || historyVisible || egressVisible || portsVisible || mountsVisible || editQuotasVisible || backupsVisible || groupDialogVisible || groupDeleteVisible || backend.firstRun
 
     Timer {
         id: configNoticeTimer
@@ -486,6 +492,27 @@ ApplicationWindow {
         }
         win.groupDialogVisible = false
         win.groupNameDraft = ""
+    }
+
+    function requestGroupDelete(groupName) {
+        const name = groupName || ""
+        if (name.length === 0)
+            return
+        win.groupDeleteName = name
+        win.groupDeleteVisible = true
+    }
+
+    function confirmGroupDelete() {
+        const name = win.groupDeleteName
+        win.groupDeleteVisible = false
+        win.groupDeleteName = ""
+        if (name.length === 0)
+            return
+        const error = backend.deleteEnvironmentGroup(name)
+        if (error.length > 0)
+            win.showConfigNotice(error, true)
+        else
+            win.groupDeleted(name)
     }
 
     function openEnvironmentActions() {

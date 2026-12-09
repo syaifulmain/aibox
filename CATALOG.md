@@ -91,6 +91,13 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### Group Delete Confirmation (`src/qml/dialogs/GroupDeleteDialog.qml`, `AppState.qml`, `EnvironmentList.qml`, `DialogHost.qml`, `ShortcutMap.qml`)
+
+- **Why**: the group header **×** deleted the group on a single click, so a stray click could collapse and rearrange the whole environment list with no undo.
+- **UI**: the **×** (mouse, Return, or Space) now opens a danger-styled modal that names the group and states that its environments and files stay untouched. **Delete Group** performs the deletion; backdrop, Close, or Escape cancels and keeps the group. The dialog joins `anyModalOpen`, lazy loading in `DialogHost`, and Escape ordering in `ShortcutMap`.
+- **State**: `AppState.requestGroupDelete`/`confirmGroupDelete` own the pending group name and show a config notice on backend error; a `groupDeleted(groupName)` signal lets `EnvironmentList` clear that group's expansion state only after a successful delete.
+- **Verification**: `./bin/check -p aibox-app --test qml_interactions` (`environment_grouping` now asserts the dialog opens, Escape keeps the group, and confirm deletes it), `-p aibox-core --test i18n_catalog_lint`, and the QML lint/token/color/accessibility tests. The full suite was not run.
+
 ### Workspace README Bundle Preview, Editor & Image Paste (`workspace/readme.rs`, `qt_backend_workspace.rs`, `src/qml/dialogs/WorkspaceReadmeDialog.qml`)
 
 - **Bundle**: the README now lives in its own `README/` folder with `README.md` and `images/`, instead of a lone Markdown file at the workspace root. Home-layout environments place it beside `home/` and `root/`; legacy environments keep it inside the mounted workspace. Opening the viewer creates the folder when it is missing, so it appears in the host file manager immediately.

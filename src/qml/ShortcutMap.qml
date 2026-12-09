@@ -58,6 +58,8 @@ Item {
             app.cloneVisible = false
         } else if (app.groupDialogVisible) {
             app.groupDialogVisible = false
+        } else if (app.groupDeleteVisible) {
+            app.groupDeleteVisible = false
         } else if (app.wipeVisible) {
             app.wipeVisible = false
         } else if (app.stopConfirmVisible) {

@@ -47,6 +47,7 @@
         <file alias="dialogs/EnvironmentActionsDialog.qml">qml/dialogs/EnvironmentActionsDialog.qml</file>
         <file alias="dialogs/FirstRunDialog.qml">qml/dialogs/FirstRunDialog.qml</file>
         <file alias="dialogs/GroupDialog.qml">qml/dialogs/GroupDialog.qml</file>
+        <file alias="dialogs/GroupDeleteDialog.qml">qml/dialogs/GroupDeleteDialog.qml</file>
         <file alias="dialogs/HelpOverlay.qml">qml/dialogs/HelpOverlay.qml</file>
         <file alias="dialogs/HistoryDialog.qml">qml/dialogs/HistoryDialog.qml</file>
         <file alias="dialogs/MountsDialog.qml">qml/dialogs/MountsDialog.qml</file>

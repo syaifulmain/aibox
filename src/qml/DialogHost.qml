@@ -88,6 +88,11 @@ Item {
     }
 
     DialogLoader {
+        dialogOpen: host.app ? host.app.groupDeleteVisible : false
+        dialogSource: "dialogs/GroupDeleteDialog.qml"
+    }
+
+    DialogLoader {
         dialogOpen: host.app ? host.app.envActionsVisible : false
         dialogSource: "dialogs/EnvironmentActionsDialog.qml"
     }

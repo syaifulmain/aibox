@@ -321,16 +321,12 @@ Rectangle {
         return target.kind + ":" + target.groupKey
     }
 
-    function deleteGroup(key) {
-        if (key.length === 0)
+    // Deleting a group rearranges the whole list, so the header button only
+    // opens the confirmation dialog; the actual backend call runs on confirm.
+    function requestGroupDelete(key) {
+        if (key.length === 0 || !listRoot.app)
             return
-        Qt.callLater(function () {
-            const error = backend.deleteEnvironmentGroup(key)
-            if (error.length > 0 && listRoot.app)
-                listRoot.app.showConfigNotice(error, true)
-            else
-                delete listRoot.groupExpanded[listRoot.expansionKey(key)]
-        })
+        listRoot.app.requestGroupDelete(key)
     }
 
     // Keyboard selection can land on a row that belongs to a collapsed group.
@@ -362,6 +358,13 @@ Rectangle {
         function onEnvironmentsChanged() { listRoot.syncEnvModel() }
         function onEnvironmentGroupsChanged() { listRoot.syncEnvModel() }
         function onSelectedIndexChanged() { listRoot.revealSelected() }
+    }
+
+    Connections {
+        target: listRoot.app
+        function onGroupDeleted(groupName) {
+            delete listRoot.groupExpanded[listRoot.expansionKey(groupName)]
+        }
     }
 
     Component.onCompleted: {
@@ -532,15 +535,15 @@ Rectangle {
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
-                                onClicked: listRoot.deleteGroup(envRow.groupKey)
+                                onClicked: listRoot.requestGroupDelete(envRow.groupKey)
                             }
 
                             Keys.onReturnPressed: function (event) {
-                                listRoot.deleteGroup(envRow.groupKey)
+                                listRoot.requestGroupDelete(envRow.groupKey)
                                 event.accepted = true
                             }
                             Keys.onSpacePressed: function (event) {
-                                listRoot.deleteGroup(envRow.groupKey)
+                                listRoot.requestGroupDelete(envRow.groupKey)
                                 event.accepted = true
                             }
                         }

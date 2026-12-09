@@ -1707,11 +1707,59 @@ int scenario_environment_grouping(QQuickWindow *win, Backend &backend, QString &
                 QStringLiteral("A collapsed group keeps its header above Ungrouped"), err))
         return 1;
 
-    const QString deleteError = backend.deleteEnvironmentGroup(QStringLiteral("Projects"));
-    if (!expect(deleteError.isEmpty(),
-                QStringLiteral("deleteEnvironmentGroup failed: %1").arg(deleteError), err))
+    // Deleting a group from the header must ask for confirmation before the
+    // list changes; Escape cancels and keeps the group.
+    eval(QStringLiteral("aiboxGroupingTestList.requestGroupDelete('Projects')"));
+    if (!lastEvalError.isEmpty()) {
+        err = QStringLiteral("requestGroupDelete: %1").arg(lastEvalError);
         return 1;
-    pump_events(220);
+    }
+    pump_events(180);
+    if (!expect(win->property("groupDeleteVisible").toBool(),
+                QStringLiteral("The group × must open the delete confirmation"), err))
+        return 1;
+    QQuickItem *deleteConfirm =
+        wait_for_visible_item(win, QStringLiteral("groupDeleteConfirmButton"));
+    if (!require_item(deleteConfirm, QStringLiteral("groupDeleteConfirmButton"), err))
+        return 1;
+    auto groupExists = [&](const QString &name) {
+        const QList<QVariant> groups = backend.environment_groups();
+        for (const QVariant &groupValue : groups) {
+            if (groupValue.toMap().value(QStringLiteral("name")).toString() == name)
+                return true;
+        }
+        return false;
+    };
+    if (!expect(groupExists(QStringLiteral("Projects")),
+                QStringLiteral("Opening the confirmation must not delete the group yet"), err))
+        return 1;
+    if (!send_platform_key(win, Qt::Key_Escape, Qt::NoModifier, QString(), err))
+        return 1;
+    pump_events(180);
+    if (!expect(!win->property("groupDeleteVisible").toBool(),
+                QStringLiteral("Escape must close the delete confirmation"), err))
+        return 1;
+    if (!expect(groupExists(QStringLiteral("Projects")),
+                QStringLiteral("Cancelling must keep the group"), err))
+        return 1;
+
+    eval(QStringLiteral("aiboxGroupingTestList.requestGroupDelete('Projects')"));
+    if (!lastEvalError.isEmpty()) {
+        err = QStringLiteral("requestGroupDelete: %1").arg(lastEvalError);
+        return 1;
+    }
+    pump_events(180);
+    deleteConfirm = wait_for_visible_item(win, QStringLiteral("groupDeleteConfirmButton"));
+    if (!require_item(deleteConfirm, QStringLiteral("groupDeleteConfirmButton"), err))
+        return 1;
+    if (!QMetaObject::invokeMethod(deleteConfirm, "clicked", Qt::DirectConnection)) {
+        err = QStringLiteral("The delete confirmation button exposes no clicked() signal");
+        return 1;
+    }
+    pump_events(240);
+    if (!expect(!groupExists(QStringLiteral("Projects")),
+                QStringLiteral("Confirming must delete the group"), err))
+        return 1;
     if (!expect(envList->property("count").toInt() == 3,
                 QStringLiteral("Deleting the last group must restore the plain list"), err))
         return 1;
