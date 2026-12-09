@@ -145,6 +145,13 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 - **Fix**: the header `MouseArea` exposes `objectName: "collapsibleHeader"`; the scenario scrolls a target into the form viewport before clicking, opens Resources through the header, closes it through the documented `Return` keyboard path, sets the tooling group state directly before driving its pack row, and compares the source chips to each other instead of their absolute width (the scrollbar can change available width). The first-run wait is 10 s so a loaded runner cannot fail before the modal finishes rendering. The unused `Configure OS distribution, hardware limits, and shared folder.` catalog key was removed.
 - **Verification**: `./bin/check -p aibox-app --test qml_interactions --test qml_smoke` passes at 800x600, 960x560, 1024x600, and 1280x720 window sizes; ten consecutive `qml_interactions` runs and the full `./bin/test` suite pass locally. The full suite was also run locally (not just targeted).
 
+### Home Layout Clone Keeps Template Shell Setup (`provision/templates.rs`, `provision/clone.rs`)
+
+- **The failure**: cloning a template with the `home` layout produced an environment whose terminal had no coloured prompt and whose `~/.bashrc` setup never ran. Creating from the same template appeared to work only for environments made before the `home` layout change.
+- **Root cause**: the clone snapshots the source workspace with `btrfs subvolume snapshot`, but it probed the destination parent with `stat -f` before creating it. A fresh clone lives at `<env>/home`, so `<env>` did not exist yet; the probe failed and the script silently fell back to creating an empty home. The login user then had no `.bashrc`/`.profile` to source.
+- **Fix**: create the workspace parent before the btrfs probe, so a `home`-layout clone always snapshots the template's home (custom shell files, PATH setup, and permissions) instead of starting empty.
+- **Verification**: `./bin/check -p aibox-core --lib provision::clone` (new `clone_home_layout_snapshots_source_home_from_a_missing_parent` fails on the old script with `subvolume create` and passes with the snapshot), plus `--test golden --test script_syntax --test e2e_lifecycle` (clone fixtures re-recorded). The full suite was not run.
+
 ### Template Clone Copies Login User (`provision/templates.rs`)
 
 - **Why**: a template's non-root login user is part of its contract. Cloning, including the Create dialog's **From Template** path that auto-starts, must always reproduce that user instead of falling back to root.
