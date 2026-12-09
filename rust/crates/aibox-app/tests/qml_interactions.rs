@@ -44,6 +44,7 @@ const SCENARIOS: &[&str] = &[
     "first_run_dialog",
     "help_overlay_content",
     "environment_selection",
+    "environment_grouping",
     // Session 32: keyboard-only dialog flows. Each one Tabs to the primary
     // control, activates it with Enter, then closes with Escape.
     "create_keyboard",
@@ -106,6 +107,31 @@ fn check_change_review_glyphs() -> Result<(), String> {
     Ok(())
 }
 
+/// The list delegate must never be the drag target: moving a ListView delegate
+/// leaves rows visually stacked when a drag is cancelled. Only the overlay
+/// ghost follows the cursor, and DropArea still receives the environment name
+/// through `Drag.source`.
+fn check_environment_drag_uses_ghost_overlay() -> Result<(), String> {
+    let qml_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../..")
+        .join("src/qml/panels/EnvironmentList.qml");
+    let source = fs::read_to_string(&qml_path)
+        .map_err(|err| format!("read {}: {err}", qml_path.display()))?;
+    for expected in [
+        "drag.target: dragGhost",
+        "Drag.source: dragGhost",
+        "function dropEnvironmentAt",
+    ] {
+        if !source.contains(expected) {
+            return Err(format!("missing drag contract: {expected}"));
+        }
+    }
+    if source.contains("drag.target: envRow") {
+        return Err("the ListView delegate itself must not be a drag target".to_string());
+    }
+    Ok(())
+}
+
 fn main() {
     if support::nextest_list_only("qml_interactions") {
         return;
@@ -130,6 +156,10 @@ fn main() {
     if let Err(message) = check_change_review_glyphs() {
         failures += 1;
         eprintln!("change_review_glyph_contract failed: {message}");
+    }
+    if let Err(message) = check_environment_drag_uses_ghost_overlay() {
+        failures += 1;
+        eprintln!("environment_drag_ghost_contract failed: {message}");
     }
 
     for scenario in SCENARIOS {

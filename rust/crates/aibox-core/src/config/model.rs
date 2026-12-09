@@ -12,6 +12,7 @@ use crate::config::defaults::{
     default_presets, default_ram_options, default_swap_options, OsEntry, Preset,
 };
 use crate::config::error::ConfigError;
+use crate::config::groups::EnvironmentGroup;
 use crate::util::error::IoError;
 use crate::util::json::{to_json_compact, to_json_indented};
 use crate::util::paths::{atomic_write, normalized_path};
@@ -82,6 +83,10 @@ pub struct Config {
     pub high_contrast: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub reduce_motion: bool,
+    /// Display-only environment groups for the list pane. This never changes
+    /// Incus state; it only decides how rows are arranged in the GUI.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub environment_groups: Vec<EnvironmentGroup>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -118,6 +123,7 @@ impl Config {
             theme_mode_override: default_theme_mode_override(),
             high_contrast: false,
             reduce_motion: false,
+            environment_groups: Vec::new(),
             extra: BTreeMap::new(),
         }
     }
@@ -527,6 +533,40 @@ fn apply_object(
         cfg.reduce_motion = v.as_bool().unwrap_or(false);
     }
 
+    if let Some(arr) = obj.get("environmentGroups").and_then(|v| v.as_array()) {
+        let mut groups = Vec::new();
+        let mut seen_groups = HashSet::new();
+        for item in arr {
+            let Some(source) = item.as_object() else {
+                continue;
+            };
+            let raw_name = source.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let Ok(name) = crate::config::groups::validate_group_name(raw_name) else {
+                continue;
+            };
+            let group_key = name.to_lowercase();
+            if seen_groups.contains(&group_key) {
+                continue;
+            }
+            seen_groups.insert(group_key);
+
+            let mut members = Vec::new();
+            if let Some(envs) = source.get("environments").and_then(|v| v.as_array()) {
+                for env in envs {
+                    let env_name = env.as_str().unwrap_or("").trim();
+                    if !env_name.is_empty() && !members.iter().any(|m: &String| m == env_name) {
+                        members.push(env_name.to_string());
+                    }
+                }
+            }
+            groups.push(EnvironmentGroup {
+                name,
+                environments: members,
+            });
+        }
+        cfg.environment_groups = groups;
+    }
+
     if let Some(arr) = obj.get("diffExcludes").and_then(|v| v.as_array()) {
         let mut loaded = Vec::new();
         for item in arr {
@@ -568,6 +608,7 @@ fn apply_object(
         "themeModeOverride",
         "highContrast",
         "reduceMotion",
+        "environmentGroups",
     ];
     for (k, v) in obj.iter() {
         if !KNOWN_KEYS.contains(&k.as_str()) {

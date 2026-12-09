@@ -77,6 +77,9 @@ ApplicationWindow {
     // Form state for Clone dialog and Network allowlist editor
     property string cloneSourceName: ""
     property string cloneNewName: ""
+    property bool groupDialogVisible: false
+    property string groupNameDraft: ""
+    property string groupFormError: ""
     property string networkDraftEnvName: ""
     property string networkAllowlistDraft: ""
     property bool isEditingNetworkAllowlist: false
@@ -159,7 +162,7 @@ ApplicationWindow {
     property string secretValueDraft: ""
     property string secretFormError: ""
 
-    readonly property bool anyModalOpen: helpVisible || toolsVisible || envActionsVisible || createVisible || cloneVisible || wipeVisible || stopConfirmVisible || restoreDialogVisible || changeReviewVisible || secretsVisible || staleReportVisible || settingsVisible || historyVisible || egressVisible || portsVisible || mountsVisible || editQuotasVisible || backupsVisible || backend.firstRun
+    readonly property bool anyModalOpen: helpVisible || toolsVisible || envActionsVisible || createVisible || cloneVisible || wipeVisible || stopConfirmVisible || restoreDialogVisible || changeReviewVisible || secretsVisible || staleReportVisible || settingsVisible || historyVisible || egressVisible || portsVisible || mountsVisible || editQuotasVisible || backupsVisible || groupDialogVisible || backend.firstRun
 
     Timer {
         id: configNoticeTimer
@@ -462,6 +465,22 @@ ApplicationWindow {
         win.cloneNewName = sourceName + "-copy"
         backend.clearError()
         win.cloneVisible = true
+    }
+
+    function openGroupDialog() {
+        win.groupNameDraft = ""
+        win.groupFormError = ""
+        win.groupDialogVisible = true
+    }
+
+    function submitGroup() {
+        const error = backend.createEnvironmentGroup(win.groupNameDraft)
+        if (error.length > 0) {
+            win.groupFormError = error
+            return
+        }
+        win.groupDialogVisible = false
+        win.groupNameDraft = ""
     }
 
     function openEnvironmentActions() {

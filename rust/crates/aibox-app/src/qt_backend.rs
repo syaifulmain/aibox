@@ -65,6 +65,13 @@ pub mod qobject {
         #[qproperty(i32, count, READ, NOTIFY = count_changed)]
         #[qproperty(QList_QVariant, environments, READ, NOTIFY = environments_changed)]
         #[qproperty(QList_QVariant, os_catalog, cxx_name = "osCatalog", READ, NOTIFY = os_catalog_changed)]
+        #[qproperty(
+            QList_QVariant,
+            environment_groups,
+            cxx_name = "environmentGroups",
+            READ = environment_groups,
+            NOTIFY = environment_groups_changed
+        )]
         #[qproperty(i32, selected_index, cxx_name = "selectedIndex", READ, WRITE = set_selected_index, NOTIFY = selected_index_changed)]
         #[qproperty(QMap_QString_QVariant, selected_environment, cxx_name = "selectedEnvironment", READ = selected_environment, NOTIFY = selected_index_changed)]
         #[qproperty(bool, busy, READ, NOTIFY = busy_changed)]
@@ -208,6 +215,7 @@ pub mod qobject {
 
         fn selected_environment(self: &Backend) -> QMap_QString_QVariant;
         fn templates(self: &Backend) -> QList_QVariant;
+        fn environment_groups(self: &Backend) -> QList_QVariant;
         fn recent_failed_history_count(self: &Backend) -> i32;
         fn backups_dir_path(self: &Backend) -> QString;
         fn secrets_list(self: &Backend) -> QList_QVariant;
@@ -221,6 +229,9 @@ pub mod qobject {
         #[qsignal]
         #[cxx_name = "osCatalogChanged"]
         fn os_catalog_changed(self: Pin<&mut Backend>);
+        #[qsignal]
+        #[cxx_name = "environmentGroupsChanged"]
+        fn environment_groups_changed(self: Pin<&mut Backend>);
         #[qsignal]
         #[cxx_name = "selectedIndexChanged"]
         fn selected_index_changed(self: Pin<&mut Backend>);
@@ -943,6 +954,22 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "resetCreateOptions"]
         fn reset_create_options(self: Pin<&mut Backend>) -> QString;
+
+        #[qinvokable]
+        #[cxx_name = "createEnvironmentGroup"]
+        fn create_environment_group(self: Pin<&mut Backend>, name: &QString) -> QString;
+
+        #[qinvokable]
+        #[cxx_name = "deleteEnvironmentGroup"]
+        fn delete_environment_group(self: Pin<&mut Backend>, name: &QString) -> QString;
+
+        #[qinvokable]
+        #[cxx_name = "assignEnvironmentToGroup"]
+        fn assign_environment_to_group(
+            self: Pin<&mut Backend>,
+            environment_name: &QString,
+            group_name: &QString,
+        ) -> QString;
 
         #[qinvokable]
         #[cxx_name = "saveAutoSnapshotSettings"]

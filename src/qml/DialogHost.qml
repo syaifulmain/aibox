@@ -77,8 +77,14 @@ Item {
     }
 
     DialogLoader {
+        id: cloneLoader
         dialogOpen: host.app ? host.app.cloneVisible : false
         dialogSource: "dialogs/CloneDialog.qml"
+    }
+
+    DialogLoader {
+        dialogOpen: host.app ? host.app.groupDialogVisible : false
+        dialogSource: "dialogs/GroupDialog.qml"
     }
 
     DialogLoader {
