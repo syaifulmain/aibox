@@ -339,6 +339,13 @@ ApplicationWindow {
         win.restoreDialogVisible = true
     }
 
+    // The backend strips whitespace when it builds the environment name, so the
+    // form mirrors that rule while typing to keep the field and path preview in
+    // sync with what will actually be created.
+    function normalizeEnvironmentName(candidate) {
+        return (candidate || "").replace(/^\s+/, "").replace(/\s+/g, "-")
+    }
+
     // Duplicate names are rejected by the backend too, but the form should not
     // offer a submit that is guaranteed to fail.
     function isEnvironmentNameTaken(candidate) {

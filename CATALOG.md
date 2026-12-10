@@ -91,6 +91,12 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### Space-to-Dash While Typing an Environment Name (`src/qml/AppState.qml`, `src/qml/dialogs/create/WorkspaceSection.qml`, `src/qml/dialogs/CloneDialog.qml`)
+
+- **Why**: the backend already sanitized a submitted name (`ini instance baru` became `ini-instance-baru`), but the Create and Clone fields kept the spaces, so the field and the **Shared at** preview disagreed with the directory that was actually created.
+- **Fix**: `AppState.normalizeEnvironmentName` strips leading whitespace and turns whitespace runs into dashes. Both name fields write through it on every text change, so the visible value, duplicate check, submit state, and workspace preview all use the same name the backend will sanitize. A whitespace-only name still becomes empty and keeps submit disabled.
+- **Verification**: `QT_QPA_PLATFORM=offscreen ./bin/check -p aibox-app --test qml_interactions` (the create and clone validation scenarios now assert `ini instance baru` → `ini-instance-baru`, `flutter pos copy` → `flutter-pos-copy`, and the whitespace-only reset), plus the QML lint/accessibility gates. The full suite was not run.
+
 ### Group Delete Confirmation (`src/qml/dialogs/GroupDeleteDialog.qml`, `AppState.qml`, `EnvironmentList.qml`, `DialogHost.qml`, `ShortcutMap.qml`)
 
 - **Why**: the group header **×** deleted the group on a single click, so a stray click could collapse and rearrange the whole environment list with no undo.

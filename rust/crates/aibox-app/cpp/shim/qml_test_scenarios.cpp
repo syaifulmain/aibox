@@ -206,6 +206,23 @@ int scenario_create_validation(QQuickWindow *win, Backend &backend, QString &err
         return 1;
     }
 
+    // A typed space becomes a dash immediately, so the field and the shared
+    // path preview match the name the backend will create.
+    if (!set_field_text(name_field, QStringLiteral("createNameField"),
+                        QStringLiteral("ini instance baru"), err))
+        return 1;
+    if (name_field->property("text").toString() != QStringLiteral("ini-instance-baru")
+        || win->property("newEnvName").toString() != QStringLiteral("ini-instance-baru")) {
+        err = QStringLiteral("A space in the create name was not replaced with a dash");
+        return 1;
+    }
+    if (!set_field_text(name_field, QStringLiteral("createNameField"), QStringLiteral("   "), err))
+        return 1;
+    if (!win->property("newEnvName").toString().isEmpty() || !control_disabled(submit)) {
+        err = QStringLiteral("A whitespace-only create name did not reset to empty");
+        return 1;
+    }
+
     if (!set_field_text(name_field, QStringLiteral("createNameField"), QStringLiteral("session-08-create"), err))
         return 1;
     if (control_disabled(submit)) {
@@ -464,6 +481,16 @@ int scenario_clone_validation(QQuickWindow *win, Backend &backend, QString &err)
         return 1;
     if (!control_disabled(submit)) {
         err = QStringLiteral("Clone submit is enabled with an empty name");
+        return 1;
+    }
+
+    // Whitespace typed into the clone name becomes a dash as well.
+    if (!set_field_text(name_field, QStringLiteral("cloneNameField"),
+                        QStringLiteral("flutter pos copy"), err))
+        return 1;
+    if (name_field->property("text").toString() != QStringLiteral("flutter-pos-copy")
+        || win->property("cloneNewName").toString() != QStringLiteral("flutter-pos-copy")) {
+        err = QStringLiteral("A space in the clone name was not replaced with a dash");
         return 1;
     }
 
