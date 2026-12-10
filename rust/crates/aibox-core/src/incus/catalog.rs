@@ -15,9 +15,15 @@ pub struct OsCatalogEntry {
     pub name: String,
     pub badge: String,
     pub description: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hidden: bool,
     pub downloaded: bool,
     pub downloading: bool,
     pub size_text: String,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -110,6 +116,7 @@ pub fn catalog_for_entries(
             name: entry.name.clone(),
             badge: entry.badge.clone(),
             description: entry.description.clone(),
+            hidden: entry.hidden,
             downloaded,
             downloading: entry.id == downloading_id,
             size_text: cache_text,
@@ -180,6 +187,7 @@ mod tests {
             name: "Cached OS".to_string(),
             badge: "Test".to_string(),
             description: String::new(),
+            hidden: false,
         }];
         let catalog = catalog_for_entries(&entries, b"[]", "", &dir.to_string_lossy());
         assert_eq!(catalog.len(), 1);
@@ -205,6 +213,7 @@ mod tests {
                 name: "Ignored".into(),
                 badge: "".into(),
                 description: "".into(),
+                hidden: false,
             },
             OsEntry {
                 id: "arch".into(),
@@ -212,6 +221,7 @@ mod tests {
                 name: "Arch".into(),
                 badge: "Rolling".into(),
                 description: "desc".into(),
+                hidden: false,
             },
         ];
         let catalog = catalog_for_entries(&entries, b"[]", "arch", "");
@@ -243,6 +253,7 @@ mod tests {
                 name: "Fedora".into(),
                 badge: "".into(),
                 description: "".into(),
+                hidden: false,
             },
             OsEntry {
                 id: "by-properties".into(),
@@ -250,6 +261,7 @@ mod tests {
                 name: "Properties".into(),
                 badge: "".into(),
                 description: "".into(),
+                hidden: false,
             },
             OsEntry {
                 id: "by-local-alias".into(),
@@ -257,6 +269,7 @@ mod tests {
                 name: "Local".into(),
                 badge: "".into(),
                 description: "".into(),
+                hidden: false,
             },
         ];
         let images = br#"[

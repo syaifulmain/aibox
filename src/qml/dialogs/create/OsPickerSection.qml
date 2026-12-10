@@ -75,6 +75,9 @@ ColumnLayout {
                 delegate: Rectangle {
                     required property var modelData
                     readonly property bool selected: root.app.newEnvOsId === modelData.id
+                    // Hidden entries stay available from OS Images, but only
+                    // reappear here when preselected with "Use This OS".
+                    visible: !modelData.hidden || selected
                     Layout.fillWidth: true
                     implicitHeight: osCardCol.implicitHeight + Style.gapMd * 2
                     radius: Math.min(Style.radiusMd, theme.radius)

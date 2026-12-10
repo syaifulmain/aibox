@@ -177,10 +177,16 @@ impl Config {
             }
         }
 
-        if !self.os_catalog.iter().any(|e| e.id == self.default_os_id) {
+        if !self
+            .os_catalog
+            .iter()
+            .any(|e| e.id == self.default_os_id && !e.hidden)
+        {
             self.default_os_id = self
                 .os_catalog
-                .first()
+                .iter()
+                .find(|e| !e.hidden)
+                .or_else(|| self.os_catalog.first())
                 .map(|e| e.id.clone())
                 .unwrap_or_else(|| "ubuntu-24.04".to_string());
         }
@@ -339,6 +345,10 @@ fn apply_object(
                     badge.to_string()
                 },
                 description: description.to_string(),
+                hidden: source
+                    .get("hidden")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
             });
         }
         if !entries.is_empty() {
@@ -1015,6 +1025,26 @@ mod tests {
         cfg.normalize_defaults();
         assert!(cfg.swap_options.iter().any(|v| v == "2GiB"));
         assert!(cfg.swap_options.iter().any(|v| v == "Off"));
+    }
+
+    #[test]
+    fn hidden_os_entries_round_trip_and_keep_a_visible_default() {
+        let raw = r#"{
+            "schemaVersion": 2,
+            "osCatalog": [
+                {"id": "hidden-os", "hidden": true},
+                {"id": "visible-os"}
+            ],
+            "defaultOsId": "hidden-os"
+        }"#;
+        let cfg = load_from_str_checked(raw, "/tmp/ws", "/tmp/os").expect("load hidden entry");
+        assert!(cfg.os_entry_by_id("hidden-os").unwrap().hidden);
+        assert!(!cfg.os_entry_by_id("visible-os").unwrap().hidden);
+        assert_eq!(cfg.default_os_id, "visible-os");
+
+        let saved = serde_json::to_string(&cfg).expect("serialize config");
+        assert!(saved.contains("\"hidden\":true"));
+        assert!(!saved.contains("\"hidden\":false"));
     }
 
     #[test]

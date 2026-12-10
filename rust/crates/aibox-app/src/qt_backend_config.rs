@@ -10,7 +10,7 @@ use aibox_core::config::settings::{
     complete_first_run, remove_os_entry, reset_create_options, reset_os_catalog,
     save_appearance_settings, save_auto_snapshot_settings, save_create_options, save_diff_excludes,
     save_idle_stop_settings, save_os_entry, save_preset, save_session_recording_settings,
-    save_settings, save_stale_settings, save_watchdog_settings, FirstRunRequest,
+    save_settings, save_stale_settings, save_watchdog_settings, set_os_hidden, FirstRunRequest,
 };
 use aibox_core::util::paths::{default_location_file_path, save_location_file};
 
@@ -455,6 +455,31 @@ impl qobject::Backend {
         self.as_mut().rebuild_os_catalog();
         self.as_mut()
             .set_status_message("OS entry removed from the catalog.");
+        QString::default()
+    }
+
+    pub fn set_os_hidden(mut self: Pin<&mut Self>, id: &QString, hidden: bool) -> QString {
+        if *self.busy() {
+            return QString::from(BUSY_CONFIG_MSG);
+        }
+        let id_s = id.to_string();
+        let next_cfg = match set_os_hidden(&self.engine.config, &id_s, hidden) {
+            Ok(c) => c,
+            Err(e) => return QString::from(e.to_string().as_str()),
+        };
+        if let Err(err) = self.save_config_value(&next_cfg) {
+            return QString::from(err.as_str());
+        }
+        {
+            let mut rust = self.as_mut().rust_mut();
+            rust.engine.config = next_cfg;
+        }
+        self.as_mut().rebuild_os_catalog();
+        self.as_mut().set_status_message(&format!(
+            "OS entry '{}' {} the creation dialog.",
+            id_s.trim(),
+            if hidden { "hidden from" } else { "shown in" }
+        ));
         QString::default()
     }
 

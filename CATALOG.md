@@ -91,6 +91,13 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### Hide OS Entries From the Creation Picker (`config/defaults.rs`, `config/model.rs`, `config/settings/catalog.rs`, `incus/catalog.rs`, `qt_backend_config.rs`, `src/qml/dialogs/create/OsPickerSection.qml`, `src/qml/panels/settings/OsCatalogSection.qml`, `src/qml/panels/OsCatalogPanel.qml`)
+
+- **Why**: removing an OS entry also removed it from OS Images and hid its cached image, while a cluttered picker made the creation dialog slower to scan.
+- **Behavior**: each `OsEntry` gained a persisted `hidden` flag (`false` is omitted from `config.json`). Fedora 41, Alpine Linux 3.21, Kali Linux Rolling, and Rocky Linux 9 start hidden by default, while Ubuntu 24.04/22.04, Debian 12, and Arch Linux stay visible. The settings OS Catalog row now has **Hide**/**Show** next to **Edit**/**Remove** and a **Hidden** badge. Hidden entries stay in the catalog, keep their cache controls, and remain usable from **OS Images → Use This OS**, but the creation picker omits them. If one is preselected through that button, its card appears selected so the active OS is never invisible. Hiding the default OS moves the default to the first visible entry.
+- **OS Images**: the page header now has a **Configure** button that opens **Settings → OS Catalog** directly. Hidden entries also show a **Hidden** badge there.
+- **Verification**: `./bin/check -p aibox-core --lib config::settings::catalog::tests`, `-p aibox-app --test backend_small_domains config_os_catalog_and_presets_validate`, `-p aibox-core --test i18n_catalog_lint`, `QT_QPA_PLATFORM=offscreen ./bin/check -p aibox-app --test qml_smoke --test qml_interactions`, and `--test qml_lint`. The full suite was not run.
+
 ### Status Chip Overlap in the Environment List (`src/qml/components/TagBadge.qml`)
 
 - **Why**: `TagBadge` bound `width`/`height` explicitly, which a `RowLayout` does not see. When a list row is reused and its badge text arrives after the first layout pass (for example a template turning into `TEMPLATE` + `STOPPED`), the badge grew to its label width without moving the next badge, so the two chips overlapped and the `STOPPED` text ran past its border.

@@ -651,6 +651,17 @@ ApplicationWindow {
             win.showConfigNotice(qsTr("OS entry removed from the catalog."), false)
     }
 
+    function toggleOsHidden(entry) {
+        const hidden = !entry.hidden
+        const error = backend.setOsHidden(entry.id || "", hidden)
+        if (error.length > 0)
+            win.showConfigNotice(error, true)
+        else if (hidden)
+            win.showConfigNotice(qsTr("OS entry hidden from the creation dialog."), false)
+        else
+            win.showConfigNotice(qsTr("OS entry shown in the creation dialog."), false)
+    }
+
     function syncCreateChoiceDrafts() {
         win.diskChoiceDraft = (backend.diskOptions || []).slice()
         win.ramChoiceDraft = (backend.ramOptions || []).slice()

@@ -949,6 +949,10 @@ pub mod qobject {
         fn remove_os_entry(self: Pin<&mut Backend>, id: &QString) -> QString;
 
         #[qinvokable]
+        #[cxx_name = "setOsHidden"]
+        fn set_os_hidden(self: Pin<&mut Backend>, id: &QString, hidden: bool) -> QString;
+
+        #[qinvokable]
         #[cxx_name = "resetOsCatalog"]
         fn reset_os_catalog(self: Pin<&mut Backend>) -> QString;
 

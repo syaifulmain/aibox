@@ -439,6 +439,7 @@ mod tests {
             name: "Arch Linux".into(),
             badge: "Rolling".into(),
             description: "Arch".into(),
+            hidden: false,
         }];
 
         assert_eq!(
@@ -600,6 +601,7 @@ mod tests {
             name: "Arch Linux".into(),
             badge: "Rolling".into(),
             description: String::new(),
+            hidden: false,
         }];
 
         let locked = prepare_download_os_image("archlinux", &catalog, "/tmp/os", true);

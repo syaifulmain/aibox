@@ -715,6 +715,42 @@ fn test_config_os_catalog_and_presets_validate() {
     assert_eq!(saved.get("alias"), Some(&json!("debian/stable")));
 
     assert_error_contains(
+        &backend.invoke("setOsHidden", json!(["no-such-os", true])),
+        "was not found",
+    );
+    assert_eq!(
+        backend.invoke("setOsHidden", json!(["debian-12", true])),
+        json!("")
+    );
+    let hidden_entries = backend.property("osCatalog");
+    let hidden_debian = hidden_entries
+        .as_array()
+        .and_then(|entries| {
+            entries
+                .iter()
+                .find(|entry| entry.get("id").and_then(Value::as_str) == Some("debian-12"))
+        })
+        .expect("debian entry after hiding");
+    assert_eq!(hidden_debian.get("hidden"), Some(&json!(true)));
+    let hidden_config = config_json(&fixture);
+    assert_eq!(
+        hidden_config
+            .get("osCatalog")
+            .and_then(Value::as_array)
+            .and_then(|entries| {
+                entries
+                    .iter()
+                    .find(|entry| entry.get("id").and_then(Value::as_str) == Some("debian-12"))
+            })
+            .and_then(|entry| entry.get("hidden")),
+        Some(&json!(true))
+    );
+    assert_eq!(
+        backend.invoke("setOsHidden", json!(["debian-12", false])),
+        json!("")
+    );
+
+    assert_error_contains(
         &backend.invoke("removeOsEntry", json!(["no-such-os"])),
         "was not found",
     );
