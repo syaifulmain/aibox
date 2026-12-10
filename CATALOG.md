@@ -91,6 +91,12 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### Status Chip Overlap in the Environment List (`src/qml/components/TagBadge.qml`)
+
+- **Why**: `TagBadge` bound `width`/`height` explicitly, which a `RowLayout` does not see. When a list row is reused and its badge text arrives after the first layout pass (for example a template turning into `TEMPLATE` + `STOPPED`), the badge grew to its label width without moving the next badge, so the two chips overlapped and the `STOPPED` text ran past its border.
+- **Fix**: badges now publish `implicitWidth`/`implicitHeight` like `SelectChip`, so the layout observes the label size and reflows siblings. `width`/`height` fall back to the implicit values outside layouts, so every existing caller keeps its metrics.
+- **Verification**: `QT_QPA_PLATFORM=offscreen ./bin/check -p aibox-app --test qml_interactions` (new static contract keeps `TagBadge` on implicit sizes), `--test qml_smoke`, `--test qml_token_lint`, and `--test qml_lint`. A standalone Qt Quick probe reproduced the 40 px chip overlap before the change and 0 px after it. The full suite was not run.
+
 ### Space-to-Dash While Typing an Environment Name (`src/qml/AppState.qml`, `src/qml/dialogs/create/WorkspaceSection.qml`, `src/qml/dialogs/CloneDialog.qml`)
 
 - **Why**: the backend already sanitized a submitted name (`ini instance baru` became `ini-instance-baru`), but the Create and Clone fields kept the spaces, so the field and the **Shared at** preview disagreed with the directory that was actually created.

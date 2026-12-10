@@ -133,6 +133,33 @@ fn check_environment_drag_uses_ghost_overlay() -> Result<(), String> {
     Ok(())
 }
 
+/// Badges live in layouts. An explicit width is invisible to the layout, so a
+/// badge whose text arrives after the first pass grew over its neighbour
+/// instead of moving it. Keep the label size implicit so the layout reflows.
+fn check_tag_badge_uses_implicit_sizes() -> Result<(), String> {
+    let qml_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../..")
+        .join("src/qml/components/TagBadge.qml");
+    let source = fs::read_to_string(&qml_path)
+        .map_err(|err| format!("read {}: {err}", qml_path.display()))?;
+    for expected in [
+        "implicitHeight: badgeHeight",
+        "implicitWidth: (dotVisible ? dotRow.implicitWidth",
+    ] {
+        if !source.contains(expected) {
+            return Err(format!("missing implicit size contract: {expected}"));
+        }
+    }
+    for explicit in ["\n    width:", "\n    height:"] {
+        if source.contains(explicit) {
+            return Err(format!(
+                "TagBadge must not bind {explicit}; layouts ignore it"
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn main() {
     if support::nextest_list_only("qml_interactions") {
         return;
@@ -161,6 +188,10 @@ fn main() {
     if let Err(message) = check_environment_drag_uses_ghost_overlay() {
         failures += 1;
         eprintln!("environment_drag_ghost_contract failed: {message}");
+    }
+    if let Err(message) = check_tag_badge_uses_implicit_sizes() {
+        failures += 1;
+        eprintln!("tag_badge_implicit_size_contract failed: {message}");
     }
 
     for scenario in SCENARIOS {
