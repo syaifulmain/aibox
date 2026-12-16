@@ -91,6 +91,12 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
+### X11 Fallback Socket Access for Non-Root Login Users (`rust/crates/aibox-core/src/display/plan.rs`, `README.md`)
+
+- **Why**: the X11 proxy device created its container-side socket as `root:root` with mode `0644`, so the non-root login user could not connect to `DISPLAY=:0`. Java/Swing apps such as Burp Suite and OWASP ZAP ignore the Wayland display and fell back to X11, failing with `java.awt.AWTError: Can't connect to X11 window server using ':0'`.
+- **Fix**: the X11 proxy device now sets `mode=0666` like the Wayland proxy, so any container user can connect through the root-authorized Incus proxy. Existing environments pick it up on the next Start, Enter, or Desktop Integration toggle.
+- **Verification**: `./bin/check -p aibox-core --lib display::plan` and `./bin/check -p aibox-core --lib provision::create::tests`. All existing host environments were also migrated to `mode=0666` directly. The full suite was not run.
+
 ### Hide OS Entries From the Creation Picker (`config/defaults.rs`, `config/model.rs`, `config/settings/catalog.rs`, `incus/catalog.rs`, `qt_backend_config.rs`, `src/qml/dialogs/create/OsPickerSection.qml`, `src/qml/panels/settings/OsCatalogSection.qml`, `src/qml/panels/OsCatalogPanel.qml`)
 
 - **Why**: removing an OS entry also removed it from OS Images and hid its cached image, while a cluttered picker made the creation dialog slower to scan.

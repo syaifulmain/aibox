@@ -158,7 +158,9 @@ pub fn build_desktop_plan(mode: DesktopMode, host: &HostSession) -> DisplayPlan 
     if has_x11 {
         // A proxy device is required: the host-side Incus proxy connects as
         // root, so `xhost +si:localuser:root` authorizes the container without
-        // opening the X server to every local process.
+        // opening the X server to every local process. The container-side
+        // socket is created by root, so non-root login users need mode=0666
+        // to connect (matching the Wayland proxy above).
         plan.devices.push(DeviceSpec {
             name: X11_DEVICE.to_string(),
             kind: "proxy".to_string(),
@@ -166,6 +168,7 @@ pub fn build_desktop_plan(mode: DesktopMode, host: &HostSession) -> DisplayPlan 
                 ("connect".to_string(), format!("unix:{}", host.x11_socket)),
                 ("listen".to_string(), format!("unix:{}", host.x11_socket)),
                 ("bind".to_string(), "container".to_string()),
+                ("mode".to_string(), "0666".to_string()),
             ],
         });
         plan.env
@@ -750,6 +753,7 @@ mod tests {
                 ("connect".to_string(), "unix:/tmp/.X11-unix/X0".to_string()),
                 ("listen".to_string(), "unix:/tmp/.X11-unix/X0".to_string()),
                 ("bind".to_string(), "container".to_string()),
+                ("mode".to_string(), "0666".to_string()),
             ]
         );
         assert!(plan.warnings.is_empty());
@@ -851,6 +855,12 @@ mod tests {
         assert!(script.contains("connect='unix:/run/user/1000/wayland-1'"));
         assert!(script.contains("listen='unix:/run/user/1000/wayland-0'"));
         assert!(script.contains("connect='unix:/tmp/.X11-unix/X0'"));
+        assert!(
+            script.contains(
+                "incus config device add 'box' 'x11' 'proxy' connect='unix:/tmp/.X11-unix/X0' listen='unix:/tmp/.X11-unix/X0' bind='container' mode='0666'"
+            ),
+            "script:\n{script}"
+        );
     }
 
     #[test]
@@ -883,6 +893,9 @@ mod tests {
             .expect("wayland add");
         assert!(guard_at < add_at);
         assert!(on.contains("incus config device add 'box' 'x11' 'proxy'"));
+        assert!(on.contains(
+            "incus config device add 'box' 'x11' 'proxy' connect='unix:/tmp/.X11-unix/X0' listen='unix:/tmp/.X11-unix/X0' bind='container' mode='0666'"
+        ));
 
         let off = set_desktop_mode_script("box", DesktopMode::Off, &host_with_both());
         assert!(off.contains("incus config set 'box' user.aibox.desktop='off'"));
