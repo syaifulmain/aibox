@@ -33,7 +33,7 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 | File / Path | Category | Description |
 | :--- | :--- | :--- |
-| [rust/Cargo.toml](rust/Cargo.toml) | Workspace | Cargo workspace (`aibox-core`, `aibox-app`), version `0.3.1`. |
+| [rust/Cargo.toml](rust/Cargo.toml) | Workspace | Cargo workspace (`aibox-core`, `aibox-app`), version `0.3.2`. |
 | [rust/crates/aibox-core/src/](rust/crates/aibox-core/src) | Source (Rust) | Pure Rust application core: `util`, `config`, `theme`, `i18n`, `secrets`, `session`, `history`, `snapshot`, `workspace`, `network`, `display`, `backup`, `health`, `provision`, `incus`, `task`, `engine`, and headless `cli`. |
 | [rust/crates/aibox-core/src/util/perf.rs](rust/crates/aibox-core/src/util/perf.rs) | Source (Rust) | Public best-of-N helper that times the calling thread's CPU time, used by the parse, history, and palette performance guards and by the resilience integration tests so a busy or throttled machine cannot fail them. |
 | [rust/crates/aibox-core/src/provision/capture.rs](rust/crates/aibox-core/src/provision/capture.rs) | Source (Rust) | `aibox-capture` helper script (self-installing its tool pack on first use), helper-only create snippet, optional pack pre-install step, `--install` script, capture argv builder, `--wait`/`--out` validation, and capture-path-to-host mapping. |
@@ -56,7 +56,7 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 | [src/qml/panels/](src/qml/panels) | Source (QML) | Main layout: `AppHeader`, `StatusBanner`, `MainContent` composition, `EnvironmentList`, `EnvironmentInspector`, `NetworkModeCard`, `AutostartCard`, `DesktopIntegrationCard`, `AudioCard`, `GpuVideoCard`, `HostServicesCard`, `ExtraDevicesCard`, `SnapshotsCard`, `OsCatalogPanel`, and `SettingsPanel` with its `settings/` sections (locations, storage pool, OS catalog, create options, safety). |
 | [src/resources.qrc](src/resources.qrc) | Resource | Bundles QML and translation catalogs directly into the `aibox` binary. |
 | [src/i18n/en.json](src/i18n/en.json) | Localization | English source strings and plural rules. |
-| [pkgbuild/PKGBUILD](pkgbuild/PKGBUILD) | Packaging | Arch Linux package definition (`0.3.1`) installing `/usr/bin/aibox`, license, SVG icon, and `.desktop` entry. |
+| [pkgbuild/PKGBUILD](pkgbuild/PKGBUILD) | Packaging | Arch Linux package definition (`0.3.2`) installing `/usr/bin/aibox`, license, SVG icon, and `.desktop` entry. |
 | [pkgbuild/aibox.desktop](pkgbuild/aibox.desktop) | Launcher | Desktop entry for the Omarchy App Launcher (`Super + Space`). |
 | [pkgbuild/aibox.svg](pkgbuild/aibox.svg) | Asset | Scalable SVG application icon. |
 | [bin/setup-system](bin/setup-system) | Script | Automated host setup script for Incus, Btrfs storage pool, UFW rules, and GPU/KVM profile. |
@@ -90,6 +90,12 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 ---
 
 ## 3. Changelog
+
+### Release 0.3.2 — X11 Proxy Access, Mutation Baseline Fix and Version Bump (`rust/crates/aibox-core/src/incus/list/parse.rs`, `rust/Cargo.toml`, `rust/Cargo.lock`, `rust/fuzz/Cargo.lock`, `pkgbuild/PKGBUILD`)
+
+- **Mutation CI failure**: the scheduled Mutation testing jobs exited with code 4 because the unmutated baseline failed the `file_size_lint` integration test: `incus/list/parse.rs` reached 1502 lines after the overflow regression test was added. The test fixture is compacted so the file stays under the 1500-line ceiling; the saturation assertions are unchanged.
+- **Version**: workspace, both lockfiles, and `PKGBUILD` bumped to `0.3.2`. The release tag `v0.3.2` must match `rust/Cargo.toml`.
+- **Verification**: `./bin/check -p aibox-core --test file_size_lint` and `./bin/check -p aibox-core --lib incus::list::parse`. The full suite was not run.
 
 ### X11 Fallback Socket Access for Non-Root Login Users (`rust/crates/aibox-core/src/display/plan.rs`, `README.md`)
 
