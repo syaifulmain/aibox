@@ -715,6 +715,42 @@ fn test_config_os_catalog_and_presets_validate() {
     assert_eq!(saved.get("alias"), Some(&json!("debian/stable")));
 
     assert_error_contains(
+        &backend.invoke("setOsHidden", json!(["no-such-os", true])),
+        "was not found",
+    );
+    assert_eq!(
+        backend.invoke("setOsHidden", json!(["debian-12", true])),
+        json!("")
+    );
+    let hidden_entries = backend.property("osCatalog");
+    let hidden_debian = hidden_entries
+        .as_array()
+        .and_then(|entries| {
+            entries
+                .iter()
+                .find(|entry| entry.get("id").and_then(Value::as_str) == Some("debian-12"))
+        })
+        .expect("debian entry after hiding");
+    assert_eq!(hidden_debian.get("hidden"), Some(&json!(true)));
+    let hidden_config = config_json(&fixture);
+    assert_eq!(
+        hidden_config
+            .get("osCatalog")
+            .and_then(Value::as_array)
+            .and_then(|entries| {
+                entries
+                    .iter()
+                    .find(|entry| entry.get("id").and_then(Value::as_str) == Some("debian-12"))
+            })
+            .and_then(|entry| entry.get("hidden")),
+        Some(&json!(true))
+    );
+    assert_eq!(
+        backend.invoke("setOsHidden", json!(["debian-12", false])),
+        json!("")
+    );
+
+    assert_error_contains(
         &backend.invoke("removeOsEntry", json!(["no-such-os"])),
         "was not found",
     );
@@ -1560,6 +1596,97 @@ fn test_watch_window_activity_and_reconfigure_edges() {
     assert!(backend.env_count() >= count);
 }
 
+fn test_environment_groups_are_display_only_config_state() {
+    let fixture = Fixture::new("small-environment-groups");
+    let backend = BackendHandle::new();
+    backend.configure(&fixture.project, true);
+    backend.wait_for_environments(3);
+    let calls_before = incus_call_count(&fixture);
+
+    assert_eq!(backend.property("environmentGroups"), json!([]));
+    assert_error_contains(
+        &backend.invoke("createEnvironmentGroup", json!(["   "])),
+        "required",
+    );
+    assert_error_contains(
+        &backend.invoke("createEnvironmentGroup", json!(["ungrouped"])),
+        "reserved",
+    );
+    assert_eq!(
+        backend.invoke("createEnvironmentGroup", json!(["  Tugas Akhir  "])),
+        json!("")
+    );
+    assert_error_contains(
+        &backend.invoke("createEnvironmentGroup", json!(["tugas akhir"])),
+        "already exists",
+    );
+    assert_eq!(
+        backend.invoke("createEnvironmentGroup", json!(["Templates"])),
+        json!("")
+    );
+
+    let groups = backend.property("environmentGroups");
+    assert_eq!(groups[0]["name"], json!("Tugas Akhir"));
+    assert_eq!(groups[1]["name"], json!("Templates"));
+    // Empty membership is omitted to keep config files compact.
+    assert!(groups[0].get("environments").is_none());
+
+    assert_error_contains(
+        &backend.invoke("assignEnvironmentToGroup", json!(["dev", "Missing"])),
+        "does not exist",
+    );
+    assert_eq!(
+        backend.invoke("assignEnvironmentToGroup", json!(["dev", "Tugas Akhir"])),
+        json!("")
+    );
+    let groups = backend.property("environmentGroups");
+    assert_eq!(groups[0]["environments"], json!(["dev"]));
+
+    assert_eq!(
+        backend.invoke("assignEnvironmentToGroup", json!(["dev", "Templates"])),
+        json!("")
+    );
+    let groups = backend.property("environmentGroups");
+    assert!(groups[0].get("environments").is_none());
+    assert_eq!(groups[1]["environments"], json!(["dev"]));
+
+    assert_eq!(
+        backend.invoke("assignEnvironmentToGroup", json!(["dev", ""])),
+        json!("")
+    );
+    let groups = backend.property("environmentGroups");
+    assert!(groups
+        .as_array()
+        .expect("groups array")
+        .iter()
+        .all(|group| group.get("environments").is_none()));
+
+    assert_eq!(
+        backend.invoke("deleteEnvironmentGroup", json!(["Templates"])),
+        json!("")
+    );
+    assert_error_contains(
+        &backend.invoke("deleteEnvironmentGroup", json!(["Templates"])),
+        "does not exist",
+    );
+
+    let saved = config_json(&fixture);
+    assert_eq!(saved["environmentGroups"][0]["name"], json!("Tugas Akhir"));
+    // Grouping is display state only: the environment list is unchanged and
+    // no Incus command was started by any of these calls.
+    assert_eq!(backend.env_count(), 3);
+    assert_no_new_incus_calls(&fixture, calls_before);
+
+    // A fresh Backend reads the groups back from config.json.
+    drop(backend);
+    let reopened = BackendHandle::new();
+    reopened.configure(&fixture.project, true);
+    reopened.wait_for_environments(3);
+    let groups = reopened.property("environmentGroups");
+    assert_eq!(groups[0]["name"], json!("Tugas Akhir"));
+    assert!(groups[0].get("environments").is_none());
+}
+
 fn main() -> std::process::ExitCode {
     if support::nextest_list_only("backend_small_domains") {
         return std::process::ExitCode::SUCCESS;
@@ -1612,6 +1739,10 @@ fn main() -> std::process::ExitCode {
         (
             "config_rejects_out_of_range_and_corrupt_state",
             test_config_rejects_out_of_range_and_corrupt_state,
+        ),
+        (
+            "environment_groups_are_display_only_config_state",
+            test_environment_groups_are_display_only_config_state,
         ),
         (
             "config_os_catalog_and_presets_validate",

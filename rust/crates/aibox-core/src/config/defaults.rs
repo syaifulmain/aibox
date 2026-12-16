@@ -9,6 +9,14 @@ pub struct OsEntry {
     pub name: String,
     pub badge: String,
     pub description: String,
+    /// Hidden entries stay in the catalog and OS Images tab but are omitted
+    /// from the creation picker.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hidden: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,7 +35,13 @@ pub fn default_os_entries() -> Vec<OsEntry> {
         name: name.to_string(),
         badge: badge.to_string(),
         description: description.to_string(),
+        hidden: false,
     };
+    let hidden_entry =
+        |id: &str, alias: &str, name: &str, badge: &str, description: &str| OsEntry {
+            hidden: true,
+            ..entry(id, alias, name, badge, description)
+        };
 
     vec![
         entry(
@@ -58,28 +72,28 @@ pub fn default_os_entries() -> Vec<OsEntry> {
             "Rolling",
             "Bleeding-edge packages matching Omarchy. Great for native C++, Rust, and Qt6 builds.",
         ),
-        entry(
+        hidden_entry(
             "fedora-41",
             "fedora/41",
             "Fedora 41",
             "Modern",
             "Up-to-date workstation & server stack with modern GCC, Podman/Docker, and Wayland.",
         ),
-        entry(
+        hidden_entry(
             "alpine-3.21",
             "alpine/3.21",
             "Alpine Linux 3.21",
             "Ultra-Light",
             "Featherweight (~5 MB) musl/BusyBox system. Boots in 0.5s for rapid CLI/microservice tests.",
         ),
-        entry(
+        hidden_entry(
             "kali",
             "kali",
             "Kali Linux Rolling",
             "Security",
             "Pre-configured distribution for security auditing and penetration testing projects.",
         ),
-        entry(
+        hidden_entry(
             "rockylinux-9",
             "rockylinux/9",
             "Rocky Linux 9",

@@ -100,16 +100,38 @@ Item {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
 
-                    Text {
-                        objectName: "inspectorEnvName"
+                    Item {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
-                        text: root.env.name || ""
-                        color: theme.textPrimary
-                        font.family: Style.fontMono
-                        font.pixelSize: Style.fontDisplay
-                        font.weight: Font.Medium
-                        elide: Text.ElideRight
+                        implicitHeight: Math.max(envNameText.implicitHeight, readmeButton.height)
+
+                        Text {
+                            id: envNameText
+                            objectName: "inspectorEnvName"
+                            anchors.left: parent.left
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: Math.min(implicitWidth,
+                                            Math.max(0, parent.width - readmeButton.width - Style.gapSm))
+                            text: root.env.name || ""
+                            color: theme.textPrimary
+                            font.family: Style.fontMono
+                            font.pixelSize: Style.fontDisplay
+                            font.weight: Font.Medium
+                            elide: Text.ElideRight
+                        }
+
+                        ActionButton {
+                            id: readmeButton
+                            objectName: "inspectorReadmeButton"
+                            anchors.left: envNameText.right
+                            anchors.leftMargin: Style.gapSm
+                            anchors.verticalCenter: parent.verticalCenter
+                            documentIcon: true
+                            minWidth: Style.controlHeight
+                            accessibleName: qsTr("Open workspace README.md")
+                            accessibleDescription: qsTr("Preview or edit the shared workspace README.md")
+                            onClicked: app.openReadmeDialog()
+                        }
                     }
 
                     Text {

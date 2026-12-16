@@ -12,6 +12,7 @@ use crate::config::defaults::{
     default_presets, default_ram_options, default_swap_options, OsEntry, Preset,
 };
 use crate::config::error::ConfigError;
+use crate::config::groups::EnvironmentGroup;
 use crate::util::error::IoError;
 use crate::util::json::{to_json_compact, to_json_indented};
 use crate::util::paths::{atomic_write, normalized_path};
@@ -82,6 +83,10 @@ pub struct Config {
     pub high_contrast: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub reduce_motion: bool,
+    /// Display-only environment groups for the list pane. This never changes
+    /// Incus state; it only decides how rows are arranged in the GUI.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub environment_groups: Vec<EnvironmentGroup>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -118,6 +123,7 @@ impl Config {
             theme_mode_override: default_theme_mode_override(),
             high_contrast: false,
             reduce_motion: false,
+            environment_groups: Vec::new(),
             extra: BTreeMap::new(),
         }
     }
@@ -171,10 +177,16 @@ impl Config {
             }
         }
 
-        if !self.os_catalog.iter().any(|e| e.id == self.default_os_id) {
+        if !self
+            .os_catalog
+            .iter()
+            .any(|e| e.id == self.default_os_id && !e.hidden)
+        {
             self.default_os_id = self
                 .os_catalog
-                .first()
+                .iter()
+                .find(|e| !e.hidden)
+                .or_else(|| self.os_catalog.first())
                 .map(|e| e.id.clone())
                 .unwrap_or_else(|| "ubuntu-24.04".to_string());
         }
@@ -333,6 +345,10 @@ fn apply_object(
                     badge.to_string()
                 },
                 description: description.to_string(),
+                hidden: source
+                    .get("hidden")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
             });
         }
         if !entries.is_empty() {
@@ -527,6 +543,40 @@ fn apply_object(
         cfg.reduce_motion = v.as_bool().unwrap_or(false);
     }
 
+    if let Some(arr) = obj.get("environmentGroups").and_then(|v| v.as_array()) {
+        let mut groups = Vec::new();
+        let mut seen_groups = HashSet::new();
+        for item in arr {
+            let Some(source) = item.as_object() else {
+                continue;
+            };
+            let raw_name = source.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let Ok(name) = crate::config::groups::validate_group_name(raw_name) else {
+                continue;
+            };
+            let group_key = name.to_lowercase();
+            if seen_groups.contains(&group_key) {
+                continue;
+            }
+            seen_groups.insert(group_key);
+
+            let mut members = Vec::new();
+            if let Some(envs) = source.get("environments").and_then(|v| v.as_array()) {
+                for env in envs {
+                    let env_name = env.as_str().unwrap_or("").trim();
+                    if !env_name.is_empty() && !members.iter().any(|m: &String| m == env_name) {
+                        members.push(env_name.to_string());
+                    }
+                }
+            }
+            groups.push(EnvironmentGroup {
+                name,
+                environments: members,
+            });
+        }
+        cfg.environment_groups = groups;
+    }
+
     if let Some(arr) = obj.get("diffExcludes").and_then(|v| v.as_array()) {
         let mut loaded = Vec::new();
         for item in arr {
@@ -568,6 +618,7 @@ fn apply_object(
         "themeModeOverride",
         "highContrast",
         "reduceMotion",
+        "environmentGroups",
     ];
     for (k, v) in obj.iter() {
         if !KNOWN_KEYS.contains(&k.as_str()) {
@@ -974,6 +1025,26 @@ mod tests {
         cfg.normalize_defaults();
         assert!(cfg.swap_options.iter().any(|v| v == "2GiB"));
         assert!(cfg.swap_options.iter().any(|v| v == "Off"));
+    }
+
+    #[test]
+    fn hidden_os_entries_round_trip_and_keep_a_visible_default() {
+        let raw = r#"{
+            "schemaVersion": 2,
+            "osCatalog": [
+                {"id": "hidden-os", "hidden": true},
+                {"id": "visible-os"}
+            ],
+            "defaultOsId": "hidden-os"
+        }"#;
+        let cfg = load_from_str_checked(raw, "/tmp/ws", "/tmp/os").expect("load hidden entry");
+        assert!(cfg.os_entry_by_id("hidden-os").unwrap().hidden);
+        assert!(!cfg.os_entry_by_id("visible-os").unwrap().hidden);
+        assert_eq!(cfg.default_os_id, "visible-os");
+
+        let saved = serde_json::to_string(&cfg).expect("serialize config");
+        assert!(saved.contains("\"hidden\":true"));
+        assert!(!saved.contains("\"hidden\":false"));
     }
 
     #[test]

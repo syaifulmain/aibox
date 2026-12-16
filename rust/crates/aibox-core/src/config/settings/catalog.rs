@@ -98,6 +98,9 @@ pub fn save_os_entry(
         name: new_name,
         badge: new_badge,
         description: new_description,
+        hidden: found_index
+            .and_then(|idx| cfg.os_catalog.get(idx))
+            .is_some_and(|current| current.hidden),
     };
 
     let mut next = cfg.clone();
@@ -142,6 +145,23 @@ pub fn reset_os_catalog(cfg: &Config) -> Config {
     next.default_os_id = "ubuntu-24.04".to_string();
     next.normalize_defaults();
     next
+}
+
+/// Toggles whether an OS entry appears in the environment creation picker.
+/// The entry stays in the catalog and OS Images tab either way.
+pub fn set_os_hidden(cfg: &Config, id: &str, hidden: bool) -> Result<Config, ConfigError> {
+    let target = id.trim();
+    let Some(idx) = cfg.os_catalog.iter().position(|e| e.id == target) else {
+        return Err(ConfigError::invalid(
+            "osCatalog.id",
+            format!("The OS entry '{target}' was not found."),
+        ));
+    };
+
+    let mut next = cfg.clone();
+    next.os_catalog[idx].hidden = hidden;
+    next.normalize_defaults();
+    Ok(next)
 }
 
 pub fn save_create_options(
@@ -335,6 +355,46 @@ mod tests {
         let reset = reset_os_catalog(&one);
         assert_eq!(reset.os_catalog.len(), default_os_entries().len());
         assert_eq!(reset.default_os_id, "ubuntu-24.04");
+    }
+
+    #[test]
+    fn default_catalog_hides_optional_distributions() {
+        let hidden: Vec<String> = default_os_entries()
+            .into_iter()
+            .filter(|entry| entry.hidden)
+            .map(|entry| entry.id)
+            .collect();
+        assert_eq!(
+            hidden,
+            vec!["fedora-41", "alpine-3.21", "kali", "rockylinux-9"]
+        );
+    }
+
+    #[test]
+    fn hidden_os_entries_stay_in_the_catalog_but_leave_the_default() {
+        let cfg = Config::new_defaults("/tmp/ws", "/tmp/os");
+
+        let hidden = set_os_hidden(&cfg, "ubuntu-24.04", true).expect("hide");
+        assert_eq!(hidden.os_catalog.len(), cfg.os_catalog.len());
+        assert!(hidden.os_entry_by_id("ubuntu-24.04").unwrap().hidden);
+        assert_ne!(hidden.default_os_id, "ubuntu-24.04");
+        assert!(!hidden.os_entry_by_id(&hidden.default_os_id).unwrap().hidden);
+
+        let edited = save_os_entry(
+            &hidden,
+            "ubuntu-24.04",
+            "ubuntu-noble",
+            "ubuntu/24.04",
+            "Ubuntu 24.04 LTS (Noble)",
+            "Recommended",
+            "Updated",
+        )
+        .expect("edit hidden entry");
+        assert!(edited.os_entry_by_id("ubuntu-noble").unwrap().hidden);
+
+        let shown = set_os_hidden(&edited, "ubuntu-noble", false).expect("show");
+        assert!(!shown.os_entry_by_id("ubuntu-noble").unwrap().hidden);
+        assert!(set_os_hidden(&cfg, "missing", true).is_err());
     }
 
     #[test]

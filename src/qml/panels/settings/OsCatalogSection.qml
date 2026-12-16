@@ -243,6 +243,12 @@ ColumnLayout {
                 }
 
                 TagBadge {
+                    visible: !!modelData.hidden
+                    text: qsTr("Hidden")
+                    tone: "accentQuiet"
+                }
+
+                TagBadge {
                     text: modelData.badge
                     tone: "accentQuiet"
                 }
@@ -255,6 +261,12 @@ ColumnLayout {
                     color: modelData.downloaded ? theme.successText : theme.textMuted
                     font.family: Style.fontMono
                     font.pixelSize: Style.fontCaption
+                }
+
+                ActionButton {
+                    compact: true
+                    label: modelData.hidden ? qsTr("Show") : qsTr("Hide")
+                    onClicked: app.toggleOsHidden(modelData)
                 }
 
                 ActionButton {
@@ -280,7 +292,7 @@ ColumnLayout {
         Text {
             Layout.fillWidth: true
             wrapMode: Text.WordWrap
-            text: qsTr("Removing an entry only removes it from the catalog. Cached image files are kept until you remove them in OS Images.")
+            text: qsTr("Hidden entries are left out of the environment creation dialog but stay available in OS Images. Removing an entry only removes it from the catalog; cached image files are kept until you remove them in OS Images.")
             color: theme.textMuted
             font.family: Style.fontSans
             font.pixelSize: Style.fontSmall

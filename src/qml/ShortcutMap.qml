@@ -56,6 +56,10 @@ Item {
             app.createVisible = false
         } else if (app.cloneVisible) {
             app.cloneVisible = false
+        } else if (app.groupDialogVisible) {
+            app.groupDialogVisible = false
+        } else if (app.groupDeleteVisible) {
+            app.groupDeleteVisible = false
         } else if (app.wipeVisible) {
             app.wipeVisible = false
         } else if (app.stopConfirmVisible) {
@@ -64,6 +68,8 @@ Item {
             app.restoreDialogVisible = false
         } else if (app.changeReviewVisible) {
             app.changeReviewVisible = false
+        } else if (app.readmeVisible) {
+            app.requestCloseReadme()
         } else if (app.secretsVisible) {
             app.secretsVisible = false
         } else if (app.staleReportVisible) {

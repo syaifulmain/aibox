@@ -687,6 +687,7 @@ mod tests {
             name: "Arch".into(),
             badge: "Rolling".into(),
             description: "Arch Linux".into(),
+            hidden: false,
         }];
         let presets = vec![Preset {
             id: "gui".into(),
@@ -903,6 +904,7 @@ mod tests {
             name: "Arch".into(),
             badge: "Rolling".into(),
             description: "Arch Linux".into(),
+            hidden: false,
         }];
 
         assert_eq!(
@@ -1157,6 +1159,7 @@ exit 0
             name: "Arch".into(),
             badge: "Rolling".into(),
             description: "Arch Linux".into(),
+            hidden: false,
         }];
         let presets = vec![Preset {
             id: "headless".into(),
@@ -1213,6 +1216,7 @@ exit 0
             name: "Arch".into(),
             badge: "Rolling".into(),
             description: "Arch Linux".into(),
+            hidden: false,
         }];
         let presets = vec![Preset {
             id: "headless".into(),

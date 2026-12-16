@@ -364,7 +364,11 @@ fn mentions(corpus: &str, name: &str) -> bool {
 fn invokable_harness_corpus() -> String {
     let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
     let mut corpus = String::new();
-    for file in ["backend_invokables.rs", "backend_domains.rs"] {
+    for file in [
+        "backend_invokables.rs",
+        "backend_domains.rs",
+        "backend_small_domains.rs",
+    ] {
         corpus.push_str(&read_file(&tests.join(file)));
         corpus.push('\n');
     }

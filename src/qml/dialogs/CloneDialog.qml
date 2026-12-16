@@ -50,7 +50,7 @@ ModalDialog {
             Layout.fillWidth: true
             placeholder: qsTr("e.g. agent-sandbox-2")
             text: app.cloneNewName
-            onTextChanged: app.cloneNewName = text
+            onTextChanged: app.cloneNewName = app.normalizeEnvironmentName(text)
             onAccepted: {
                 if (!backend.busy && app.cloneNewName.trim().length > 0) {
                     backend.cloneEnvironment(app.cloneSourceName, app.cloneNewName)

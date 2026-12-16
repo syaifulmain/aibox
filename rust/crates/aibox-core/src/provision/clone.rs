@@ -375,6 +375,107 @@ fi\nexit 0\n",
     }
 
     #[test]
+    fn clone_home_layout_snapshots_source_home_from_a_missing_parent() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("aibox-prov-clone-home-{nanos}"));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let stub_dir = dir.join("stubs");
+        fs::create_dir_all(&stub_dir).unwrap();
+        let log_path = dir.join("incus.log");
+        let btrfs_log_path = dir.join("btrfs.log");
+
+        write_executable(
+            &stub_dir.join("incus"),
+            "#!/bin/sh\necho \"$@\" >> \"$AIBOX_STUB_LOG\"\nexit 0\n",
+        );
+        write_executable(&stub_dir.join("script"), "#!/bin/sh\nexec bash -c \"$4\"\n");
+        write_executable(&stub_dir.join("sleep"), "#!/bin/sh\nexit 0\n");
+        // `stat -f` must fail for a path that does not exist, like the real
+        // command, so the clone cannot probe the workspace parent too early.
+        write_executable(
+            &stub_dir.join("stat"),
+            "#!/bin/sh\n\
+             if [ \"$1\" = \"-f\" ] && [ \"$2\" = \"-c\" ] && [ \"$3\" = \"%T\" ]; then\n\
+                 [ -e \"$4\" ] || exit 1\n\
+                 echo btrfs\n\
+                 exit 0\n\
+             fi\n\
+             if [ \"$1\" = \"-c\" ] && [ \"$2\" = \"%i\" ]; then\n\
+                 [ -e \"$3\" ] || exit 1\n\
+                 echo 256\n\
+                 exit 0\n\
+             fi\n\
+             exec /usr/bin/stat \"$@\"\n",
+        );
+        write_executable(
+            &stub_dir.join("btrfs"),
+            "#!/bin/sh\necho \"$@\" >> \"$AIBOX_BTRFS_LOG\"\n\
+             if [ \"$1\" = \"subvolume\" ] && [ \"$2\" = \"snapshot\" ]; then\n\
+                 mkdir -p \"$(dirname \"$4\")\"\n\
+                 cp -a \"$3/.\" \"$4/\"\n\
+             fi\n\
+             exit 0\n",
+        );
+
+        let environment_root = dir.join("ws/cloned-box");
+        let environment_root_str = environment_root.to_string_lossy().to_string();
+        let workspace = environment_root.join("home");
+        let workspace_str = workspace.to_string_lossy().to_string();
+        let source_workspace = dir.join("ws/template-box/home");
+        fs::create_dir_all(&source_workspace).unwrap();
+        fs::write(source_workspace.join(".bashrc"), "export AIBOX_SETUP=1\n").unwrap();
+        let source_workspace_str = source_workspace.to_string_lossy().to_string();
+        let script_path = dir.join("clone.sh");
+        let script = build_clone_environment_script(&CloneScriptSpec {
+            source_name: "template-box",
+            new_name: "cloned-box",
+            host_workspace_path: &workspace_str,
+            host_environment_root: &environment_root_str,
+            container_workspace_path: "/home/user",
+            source_workspace_path: &source_workspace_str,
+            quotas: ResourceQuotasSpec::default(),
+            should_start_after: false,
+            network_mode: "online",
+            network_allowlist: "",
+            resolved_cidrs: &[],
+            is_vm: false,
+        });
+        fs::write(&script_path, script).unwrap();
+
+        let path_env = format!(
+            "{}:{}",
+            stub_dir.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let output = Command::new("/bin/bash")
+            .arg(&script_path)
+            .env("PATH", path_env)
+            .env("AIBOX_STUB_LOG", &log_path)
+            .env("AIBOX_BTRFS_LOG", &btrfs_log_path)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+
+        let btrfs_log = fs::read_to_string(&btrfs_log_path).unwrap();
+        assert!(
+            btrfs_log.contains(&format!(
+                "subvolume snapshot {source_workspace_str} {workspace_str}"
+            )),
+            "the clone must snapshot the template home, not create an empty one: {btrfs_log}"
+        );
+        assert_eq!(
+            fs::read_to_string(workspace.join(".bashrc")).unwrap(),
+            "export AIBOX_SETUP=1\n",
+            "the cloned home must keep the template's shell setup"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn clone_start_drops_stale_session_proxies_before_start() {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

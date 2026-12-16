@@ -384,6 +384,90 @@ fn test_clipboard_and_secret_helpers_guard_their_inputs() {
         .contains("incus network set incusbr0 dns.domain=aibox.test"));
 }
 
+fn test_workspace_readme_round_trips_and_guards_unknown_names() {
+    let fixture = Fixture::new("readme");
+    let backend = BackendHandle::new();
+    backend.configure(&fixture.project, true);
+    backend.wait_for_environments(2);
+
+    let readme = fixture.workspaces.join("dev/README/README.md");
+    let empty = backend.invoke("readWorkspaceReadme", json!(["dev"]));
+    assert_eq!(empty.get("content").and_then(Value::as_str), Some(""));
+    assert_eq!(empty.get("error").and_then(Value::as_str), Some(""));
+    assert!(fixture.workspaces.join("dev/README").is_dir());
+
+    let saved = backend.invoke("saveWorkspaceReadme", json!(["dev", "# Dev\n\nNotes.\n"]));
+    assert_eq!(saved, json!(""));
+    assert_eq!(fs::read_to_string(&readme).unwrap(), "# Dev\n\nNotes.\n");
+
+    let loaded = backend.invoke("readWorkspaceReadme", json!(["dev"]));
+    assert_eq!(
+        loaded.get("content").and_then(Value::as_str),
+        Some("# Dev\n\nNotes.\n")
+    );
+    assert_eq!(
+        loaded.get("dir").and_then(Value::as_str),
+        Some(
+            fixture
+                .workspaces
+                .join("dev/README")
+                .to_string_lossy()
+                .as_ref()
+        )
+    );
+    let base_url = loaded
+        .get("baseUrl")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    assert!(
+        base_url.starts_with("file://"),
+        "unexpected base URL: {base_url}"
+    );
+    assert!(
+        base_url.ends_with('/'),
+        "base URL must end with a slash: {base_url}"
+    );
+
+    // The harness clipboard has no image, so the editor must fall back to a
+    // normal text paste instead of reporting an error.
+    let pasted = backend.invoke("pasteWorkspaceReadmeImage", json!(["dev"]));
+    assert_eq!(
+        pasted.get("status").and_then(Value::as_str),
+        Some("no-image")
+    );
+
+    let rendered = backend.invoke(
+        "renderWorkspaceReadmeMarkdown",
+        json!(["# Hi\n\n```bash\necho hi\n```\n"]),
+    );
+    let segments = rendered.as_array().expect("rendered segments");
+    assert_eq!(segments.len(), 2, "unexpected segments: {rendered}");
+    assert_eq!(
+        segments[1].get("kind").and_then(Value::as_str),
+        Some("code")
+    );
+    assert_eq!(
+        segments[1].get("language").and_then(Value::as_str),
+        Some("bash")
+    );
+    assert_eq!(
+        segments[1].get("code").and_then(Value::as_str),
+        Some("echo hi")
+    );
+
+    // Unknown names must never resolve to a host path.
+    let missing = backend.invoke("readWorkspaceReadme", json!(["../escape"]));
+    assert!(
+        !missing
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .is_empty(),
+        "unknown environment was accepted: {missing}"
+    );
+    assert!(!fixture.temp.path().join("escape/README").exists());
+}
+
 // ---------------------------------------------------------------------------
 // Error paths of task-spawning actions
 // ---------------------------------------------------------------------------
@@ -572,6 +656,10 @@ fn main() -> std::process::ExitCode {
         (
             "clipboard_and_secret_helpers_guard_their_inputs",
             test_clipboard_and_secret_helpers_guard_their_inputs,
+        ),
+        (
+            "workspace_readme_round_trips_and_guards_unknown_names",
+            test_workspace_readme_round_trips_and_guards_unknown_names,
         ),
         (
             "task_actions_reject_invalid_input_without_spawning",

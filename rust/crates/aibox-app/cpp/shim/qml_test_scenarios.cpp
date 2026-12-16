@@ -4,9 +4,13 @@
 #include "qml_test_keyboard.h"
 
 #include <cstdio>
+#include <QAbstractItemModel>
 #include <QFile>
 #include <QJSValue>
 #include <QMetaObject>
+#include <QQmlContext>
+#include <QQmlEngine>
+#include <QQmlExpression>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QSize>
@@ -15,6 +19,7 @@
 #include <QVariant>
 
 #include <algorithm>
+#include <memory>
 
 #include "aibox-app/src/qt_backend.cxxqt.h"
 
@@ -198,6 +203,23 @@ int scenario_create_validation(QQuickWindow *win, Backend &backend, QString &err
         return 1;
     if (!control_disabled(submit)) {
         err = QStringLiteral("Create submit is enabled with an empty environment name");
+        return 1;
+    }
+
+    // A typed space becomes a dash immediately, so the field and the shared
+    // path preview match the name the backend will create.
+    if (!set_field_text(name_field, QStringLiteral("createNameField"),
+                        QStringLiteral("ini instance baru"), err))
+        return 1;
+    if (name_field->property("text").toString() != QStringLiteral("ini-instance-baru")
+        || win->property("newEnvName").toString() != QStringLiteral("ini-instance-baru")) {
+        err = QStringLiteral("A space in the create name was not replaced with a dash");
+        return 1;
+    }
+    if (!set_field_text(name_field, QStringLiteral("createNameField"), QStringLiteral("   "), err))
+        return 1;
+    if (!win->property("newEnvName").toString().isEmpty() || !control_disabled(submit)) {
+        err = QStringLiteral("A whitespace-only create name did not reset to empty");
         return 1;
     }
 
@@ -459,6 +481,16 @@ int scenario_clone_validation(QQuickWindow *win, Backend &backend, QString &err)
         return 1;
     if (!control_disabled(submit)) {
         err = QStringLiteral("Clone submit is enabled with an empty name");
+        return 1;
+    }
+
+    // Whitespace typed into the clone name becomes a dash as well.
+    if (!set_field_text(name_field, QStringLiteral("cloneNameField"),
+                        QStringLiteral("flutter pos copy"), err))
+        return 1;
+    if (name_field->property("text").toString() != QStringLiteral("flutter-pos-copy")
+        || win->property("cloneNewName").toString() != QStringLiteral("flutter-pos-copy")) {
+        err = QStringLiteral("A space in the clone name was not replaced with a dash");
         return 1;
     }
 
@@ -1193,6 +1225,117 @@ int scenario_stop_dialog(QQuickWindow *win, Backend &backend, QString &err) {
     return 0;
 }
 
+int scenario_readme_editor(QQuickWindow *win, Backend &backend, QString &err) {
+    Q_UNUSED(backend);
+    win->setProperty("readmeEnvName", "flutter-pos");
+    win->setProperty("readmeTab", 0);
+    win->setProperty("readmeVisible", true);
+    pump_events(150);
+
+    QQuickItem *preview =
+        wait_for_visible_item(win, QStringLiteral("readmePreview"));
+    if (!require_item(preview, QStringLiteral("readmePreview"), err))
+        return 1;
+    if (find_visible_item(win->contentItem(), QStringLiteral("readmeEditor"))) {
+        err = QStringLiteral("The code editor was visible on the Preview tab");
+        return 1;
+    }
+    QQuickItem *previewText =
+        wait_for_visible_item(win, QStringLiteral("readmePreviewText"));
+    if (!require_item(previewText, QStringLiteral("readmePreviewText"), err))
+        return 1;
+    if (!previewText->property("selectByMouse").toBool()
+        || !previewText->property("readOnly").toBool()) {
+        err = QStringLiteral("The preview must be selectable with the mouse and read-only");
+        return 1;
+    }
+    // Drag across the first preview line: a guard or read-only regression must
+    // leave selectedText empty.
+    const QPointF dragStart = previewText->mapToScene(QPointF(4.0, 6.0));
+    const QPointF dragMiddle = previewText->mapToScene(
+        QPointF(previewText->width() / 2.0, 12.0));
+    const QPointF dragEnd = previewText->mapToScene(
+        QPointF(previewText->width() - 4.0, 18.0));
+    QMouseEvent press(QEvent::MouseButtonPress, dragStart, dragStart,
+                      Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent drag(QEvent::MouseMove, dragMiddle, dragMiddle,
+                     Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent release(QEvent::MouseButtonRelease, dragEnd, dragEnd,
+                        Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(win, &press);
+    QCoreApplication::sendEvent(win, &drag);
+    QCoreApplication::sendEvent(win, &release);
+    pump_events(120);
+    if (previewText->property("selectedText").toString().isEmpty()) {
+        err = QStringLiteral("Dragging in the preview did not select any text");
+        return 1;
+    }
+    QQuickItem *copyCode =
+        wait_for_visible_item(win, QStringLiteral("readmeCodeCopyButton"));
+    if (!require_item(copyCode, QStringLiteral("readmeCodeCopyButton"), err))
+        return 1;
+    if (!contains_visible_text(win->contentItem(),
+                               QStringLiteral("cargo fmt --all --check"))) {
+        err = QStringLiteral("The fenced code block did not render in the preview");
+        return 1;
+    }
+
+    win->setProperty("readmeTab", 1);
+    pump_events(120);
+    QQuickItem *editor =
+        wait_for_visible_item(win, QStringLiteral("readmeEditor"));
+    QQuickItem *save =
+        wait_for_visible_item(win, QStringLiteral("readmeSaveButton"));
+    QQuickItem *paste =
+        wait_for_visible_item(win, QStringLiteral("readmePasteImageButton"));
+    if (!require_item(editor, QStringLiteral("readmeEditor"), err)
+        || !require_item(save, QStringLiteral("readmeSaveButton"), err)
+        || !require_item(paste, QStringLiteral("readmePasteImageButton"), err))
+        return 1;
+    if (!control_disabled(save)) {
+        err = QStringLiteral("Save was enabled before the README changed");
+        return 1;
+    }
+
+    if (!set_field_text(editor, QStringLiteral("readmeEditor"),
+                        QStringLiteral("# Edited README\n"), err))
+        return 1;
+    pump_events(120);
+    if (control_disabled(save)) {
+        err = QStringLiteral("Save stayed disabled after editing the README");
+        return 1;
+    }
+
+    // Demo mode returns a relative image path, so the editor can prove that
+    // Paste Image inserts Markdown that resolves under README/images.
+    if (!click_control(paste, QStringLiteral("readmePasteImageButton"), err))
+        return 1;
+    pump_events(120);
+    if (!editor->property("text").toString().contains(QStringLiteral("images/"))) {
+        err = QStringLiteral("Paste Image did not insert a relative image path");
+        return 1;
+    }
+
+    // The first Escape must guard the unsaved draft instead of discarding it.
+    if (!send_platform_key(win, Qt::Key_Escape, Qt::NoModifier, QString(), err))
+        return 1;
+    if (!win->property("readmeVisible").toBool()
+        || !win->property("readmeDiscardArmed").toBool()) {
+        err = QStringLiteral("Escape closed the README dialog with unsaved changes");
+        return 1;
+    }
+
+    if (!click_control(save, QStringLiteral("readmeSaveButton"), err))
+        return 1;
+    pump_events(120);
+    if (!control_disabled(save)) {
+        err = QStringLiteral("Save stayed enabled after a successful save");
+        return 1;
+    }
+
+    return close_with_header(win, "readmeVisible", QStringLiteral("README"), err);
+}
+
 int scenario_help_overlay_content(QQuickWindow *win, Backend &backend, QString &err) {
     Q_UNUSED(backend);
     win->setProperty("helpVisible", true);
@@ -1339,6 +1482,317 @@ int scenario_focus_return(QQuickWindow *win, Backend &backend, QString &err) {
     return 0;
 }
 
+int scenario_environment_grouping(QQuickWindow *win, Backend &backend, QString &err) {
+    win->setProperty("activeTab", 0);
+    pump_events(120);
+
+    QQuickItem *listRoot = wait_for_visible_item(win, QStringLiteral("environmentListRoot"));
+    QQuickItem *addButton = wait_for_visible_item(win, QStringLiteral("environmentAddGroupButton"));
+    if (!require_item(listRoot, QStringLiteral("environmentListRoot"), err)
+        || !require_item(addButton, QStringLiteral("environmentAddGroupButton"), err))
+        return 1;
+
+    QQmlEngine *engine = qmlEngine(listRoot);
+    if (!engine) {
+        err = QStringLiteral("environmentListRoot has no QML engine");
+        return 1;
+    }
+    std::unique_ptr<QQmlContext> context(new QQmlContext(engine));
+    context->setContextProperty(QStringLiteral("aiboxGroupingTestList"), listRoot);
+
+    QString lastEvalError;
+    auto eval = [&](const QString &source) -> QString {
+        QQmlExpression expression(context.get(), listRoot, source);
+        const QVariant value = expression.evaluate();
+        if (expression.hasError()) {
+            lastEvalError = expression.error().toString();
+            return QString();
+        }
+        return value.toString();
+    };
+    auto expectValue = [&](const QString &source, const QString &expected,
+                           const QString &label) -> bool {
+        const QString value = eval(source);
+        if (!lastEvalError.isEmpty()) {
+            err = QStringLiteral("%1: %2").arg(label, lastEvalError);
+            return false;
+        }
+        return expect(value == expected,
+                      QStringLiteral("%1: expected '%2', got '%3'").arg(label, expected, value),
+                      err);
+    };
+
+    const QString envs =
+        QStringLiteral("[{name:'tugas-akhir-1'},{name:'tugas-akhir-2'},"
+                       "{name:'searching'},{name:'template-a'}]");
+    const QString groups =
+        QStringLiteral("[{name:'Tugas Akhir',"
+                       "environments:['tugas-akhir-1','tugas-akhir-2']},"
+                       "{name:'Empty',environments:[]}]");
+    const QString defaultRows =
+        QStringLiteral("aiboxGroupingTestList.computeRows(%1, %2, {}, 'Ungrouped')").arg(envs, groups);
+    const QString openRows =
+        QStringLiteral("aiboxGroupingTestList.computeRows(%1, %2, "
+                       "{'g:Tugas Akhir': true, 'g:Empty': true, 'g:': true}, 'Ungrouped')")
+            .arg(envs, groups);
+    const QString closedRows =
+        QStringLiteral("aiboxGroupingTestList.computeRows(%1, %2, "
+                       "{'g:Tugas Akhir': false, 'g:Empty': true, 'g:': true}, 'Ungrouped')")
+            .arg(envs, groups);
+
+    // Groups render in config order, then the Ungrouped bucket, and start
+    // collapsed when no expansion state exists yet.
+    if (!expectValue(
+            defaultRows + QStringLiteral(
+                              ".rows.filter(function(r) { return r.kind === 'group' })"
+                              ".map(function(r) { return r.groupTitle + ':' + r.memberCount + ':' + r.expanded })"
+                              ".join('|')"),
+            QStringLiteral("Tugas Akhir:2:false|Empty:0:false|Ungrouped:2:false"),
+            QStringLiteral("default group headers")))
+        return 1;
+    if (!expectValue(defaultRows + QStringLiteral(".rows.length"), QStringLiteral("3"),
+                     QStringLiteral("default collapsed row count")))
+        return 1;
+    if (!expectValue(defaultRows + QStringLiteral(".rowByEnv.join(',')"),
+                     QStringLiteral("-1,-1,-1,-1"),
+                     QStringLiteral("default collapsed environment positions")))
+        return 1;
+
+    // Expanding every bucket shows members after their own header.
+    if (!expectValue(
+            openRows + QStringLiteral(
+                           ".rows.filter(function(r) { return r.kind === 'group' })"
+                           ".map(function(r) { return r.groupTitle + ':' + r.memberCount + ':' + r.expanded })"
+                           ".join('|')"),
+            QStringLiteral("Tugas Akhir:2:true|Empty:0:true|Ungrouped:2:true"),
+            QStringLiteral("expanded group headers")))
+        return 1;
+    if (!expectValue(openRows + QStringLiteral(".rows.length"), QStringLiteral("7"),
+                     QStringLiteral("expanded row count")))
+        return 1;
+    if (!expectValue(openRows + QStringLiteral(".rowByEnv.join(',')"),
+                     QStringLiteral("1,2,5,6"),
+                     QStringLiteral("expanded environment positions")))
+        return 1;
+
+    // Collapsing a group removes its member rows but keeps its header.
+    if (!expectValue(closedRows + QStringLiteral(".rows.length"), QStringLiteral("5"),
+                     QStringLiteral("collapsed row count")))
+        return 1;
+    if (!expectValue(closedRows + QStringLiteral(".rowByEnv.join(',')"),
+                     QStringLiteral("-1,-1,3,4"),
+                     QStringLiteral("collapsed environment positions")))
+        return 1;
+
+    // The title action must open the New Group dialog.
+    if (!QMetaObject::invokeMethod(addButton, "clicked", Qt::DirectConnection)) {
+        err = QStringLiteral("The add-group button exposes no clicked() signal");
+        return 1;
+    }
+    pump_events(160);
+    if (!expect(win->property("groupDialogVisible").toBool(),
+                QStringLiteral("The + Group button must open the New Group dialog"), err))
+        return 1;
+    QQuickItem *nameField = wait_for_visible_item(win, QStringLiteral("groupNameField"));
+    if (!require_item(nameField, QStringLiteral("groupNameField"), err))
+        return 1;
+    if (!send_platform_key(win, Qt::Key_Escape, Qt::NoModifier, QString(), err))
+        return 1;
+    if (!expect(!win->property("groupDialogVisible").toBool(),
+                QStringLiteral("Escape must close the New Group dialog"), err))
+        return 1;
+    pump_events(120);
+
+    // The demo backend stores a real group in config and the list follows the
+    // environmentGroups property; collapsing and deleting it change only rows.
+    const QString createError = backend.createEnvironmentGroup(QStringLiteral("Projects"));
+    if (!expect(createError.isEmpty(),
+                QStringLiteral("createEnvironmentGroup failed: %1").arg(createError), err))
+        return 1;
+    pump_events(220);
+    QQuickItem *envList = wait_for_visible_item(win, QStringLiteral("environmentList"));
+    if (!require_item(envList, QStringLiteral("environmentList"), err))
+        return 1;
+    if (!expect(envList->property("count").toInt() == 2,
+                QStringLiteral("Groups must start collapsed when the app opens"), err))
+        return 1;
+    QAbstractItemModel *rowsModel =
+        qobject_cast<QAbstractItemModel *>(envList->property("model").value<QObject *>());
+    if (!expect(rowsModel != nullptr, QStringLiteral("environmentList has no row model"), err))
+        return 1;
+    auto roleFor = [&](const char *name) -> int {
+        const QHash<int, QByteArray> roles = rowsModel->roleNames();
+        for (auto it = roles.cbegin(); it != roles.cend(); ++it) {
+            if (it.value() == name)
+                return it.key();
+        }
+        return -1;
+    };
+    const int kindRole = roleFor("kind");
+    const int titleRole = roleFor("groupTitle");
+    const int nameRole = roleFor("name");
+    if (!expect(kindRole >= 0 && titleRole >= 0 && nameRole >= 0,
+                QStringLiteral("environmentList model is missing grouping roles"), err))
+        return 1;
+    auto rowValue = [&](int row, int role) {
+        return rowsModel->data(rowsModel->index(row, 0), role).toString();
+    };
+    if (!expect(rowValue(0, kindRole) == QStringLiteral("group")
+                    && rowValue(0, titleRole) == QStringLiteral("Projects"),
+                QStringLiteral("The created group header is missing from the model"), err))
+        return 1;
+    if (!expect(rowValue(1, titleRole) == QStringLiteral("Ungrouped"),
+                QStringLiteral("The Ungrouped header must follow the real groups"), err))
+        return 1;
+
+    // Expand both buckets for the drag target; the drop must not depend on a
+    // default-open list.
+    eval(QStringLiteral(
+        "aiboxGroupingTestList.toggleGroup('Projects');"
+        "aiboxGroupingTestList.toggleGroup('');"));
+    pump_events(300);
+    if (!expect(envList->property("count").toInt() == 5,
+                QStringLiteral("Expanding both buckets must reveal every environment"), err))
+        return 1;
+
+    QMetaObject::invokeMethod(envList, "positionViewAtBeginning", Qt::DirectConnection);
+    QMetaObject::invokeMethod(envList, "forceLayout", Qt::DirectConnection);
+    envList->setProperty("contentY", 0.0);
+    pump_events(200);
+    const double dropX = envList->width() / 2.0;
+    double dropY = -1.0;
+    QString scanHits;
+    for (double y = 4.0; y < envList->height(); y += 8.0) {
+        const QString hit = eval(
+            QStringLiteral("aiboxGroupingTestList.groupKeyAt(%1, %2)").arg(dropX).arg(y));
+        scanHits += QStringLiteral("%1=%2;").arg(y).arg(hit);
+        if (hit == QStringLiteral("group:Projects")) {
+            dropY = y;
+            break;
+        }
+    }
+    if (!expect(dropY >= 0.0,
+                QStringLiteral("The Projects header is not visible in the list viewport (%1)")
+                    .arg(scanHits),
+                err)) {
+        QString itemDump;
+        itemDump += QStringLiteral("contentY=%1;").arg(envList->property("contentY").toDouble());
+        QQuickItem *content = envList->property("contentItem").value<QQuickItem *>();
+        if (content) {
+            for (QQuickItem *child : content->childItems()) {
+                itemDump += QStringLiteral("y=%1 h=%2 title=%3 name=%4;")
+                                .arg(child->y())
+                                .arg(child->height())
+                                .arg(child->property("groupTitle").toString(),
+                                     child->property("name").toString());
+            }
+        }
+        err += QStringLiteral(" items: %1").arg(itemDump);
+        return 1;
+    }
+    const QString dropped = eval(
+        QStringLiteral("aiboxGroupingTestList.dropEnvironmentAt('flutter-pos', %1, %2)")
+            .arg(dropX)
+            .arg(dropY));
+    if (!expect(dropped == QStringLiteral("group:Projects"),
+                QStringLiteral("Drop hit-testing resolved '%1' instead of Projects").arg(dropped),
+                err))
+        return 1;
+    pump_events(220);
+    if (!expect(envList->property("count").toInt() == 5,
+                QStringLiteral("Moving a member between groups must keep the row count"), err))
+        return 1;
+    QString rowDump;
+    for (int row = 0; row < rowsModel->rowCount(); ++row) {
+        rowDump += QStringLiteral("[%1 %2|%3|%4]")
+                       .arg(row)
+                       .arg(rowValue(row, kindRole), rowValue(row, titleRole),
+                            rowValue(row, nameRole));
+    }
+    rowDump += QStringLiteral(" notice:") + win->property("configNotice").toString();
+    rowDump += QStringLiteral(" groups:");
+    const QList<QVariant> backendGroups = backend.environment_groups();
+    for (const QVariant &groupValue : backendGroups) {
+        const QVariantMap group = groupValue.toMap();
+        rowDump += group.value(QStringLiteral("name")).toString() + QStringLiteral(",")
+                   + group.value(QStringLiteral("environments")).toStringList().join('+')
+                   + QStringLiteral(";");
+    }
+    if (!expect(rowValue(1, nameRole) == QStringLiteral("flutter-pos"),
+                QStringLiteral("The dragged environment must appear inside its group: %1")
+                    .arg(rowDump),
+                err))
+        return 1;
+
+    eval(QStringLiteral("aiboxGroupingTestList.toggleGroup('Projects')"));
+    pump_events(220);
+    if (!expect(envList->property("count").toInt() == 4,
+                QStringLiteral("Collapsing one group must hide only its member rows"), err))
+        return 1;
+    if (!expect(rowValue(0, kindRole) == QStringLiteral("group")
+                    && rowValue(1, titleRole) == QStringLiteral("Ungrouped"),
+                QStringLiteral("A collapsed group keeps its header above Ungrouped"), err))
+        return 1;
+
+    // Deleting a group from the header must ask for confirmation before the
+    // list changes; Escape cancels and keeps the group.
+    eval(QStringLiteral("aiboxGroupingTestList.requestGroupDelete('Projects')"));
+    if (!lastEvalError.isEmpty()) {
+        err = QStringLiteral("requestGroupDelete: %1").arg(lastEvalError);
+        return 1;
+    }
+    pump_events(180);
+    if (!expect(win->property("groupDeleteVisible").toBool(),
+                QStringLiteral("The group × must open the delete confirmation"), err))
+        return 1;
+    QQuickItem *deleteConfirm =
+        wait_for_visible_item(win, QStringLiteral("groupDeleteConfirmButton"));
+    if (!require_item(deleteConfirm, QStringLiteral("groupDeleteConfirmButton"), err))
+        return 1;
+    auto groupExists = [&](const QString &name) {
+        const QList<QVariant> groups = backend.environment_groups();
+        for (const QVariant &groupValue : groups) {
+            if (groupValue.toMap().value(QStringLiteral("name")).toString() == name)
+                return true;
+        }
+        return false;
+    };
+    if (!expect(groupExists(QStringLiteral("Projects")),
+                QStringLiteral("Opening the confirmation must not delete the group yet"), err))
+        return 1;
+    if (!send_platform_key(win, Qt::Key_Escape, Qt::NoModifier, QString(), err))
+        return 1;
+    pump_events(180);
+    if (!expect(!win->property("groupDeleteVisible").toBool(),
+                QStringLiteral("Escape must close the delete confirmation"), err))
+        return 1;
+    if (!expect(groupExists(QStringLiteral("Projects")),
+                QStringLiteral("Cancelling must keep the group"), err))
+        return 1;
+
+    eval(QStringLiteral("aiboxGroupingTestList.requestGroupDelete('Projects')"));
+    if (!lastEvalError.isEmpty()) {
+        err = QStringLiteral("requestGroupDelete: %1").arg(lastEvalError);
+        return 1;
+    }
+    pump_events(180);
+    deleteConfirm = wait_for_visible_item(win, QStringLiteral("groupDeleteConfirmButton"));
+    if (!require_item(deleteConfirm, QStringLiteral("groupDeleteConfirmButton"), err))
+        return 1;
+    if (!QMetaObject::invokeMethod(deleteConfirm, "clicked", Qt::DirectConnection)) {
+        err = QStringLiteral("The delete confirmation button exposes no clicked() signal");
+        return 1;
+    }
+    pump_events(240);
+    if (!expect(!groupExists(QStringLiteral("Projects")),
+                QStringLiteral("Confirming must delete the group"), err))
+        return 1;
+    if (!expect(envList->property("count").toInt() == 3,
+                QStringLiteral("Deleting the last group must restore the plain list"), err))
+        return 1;
+    return 0;
+}
+
 int scenario_environment_selection(QQuickWindow *win, Backend &backend, QString &err) {
     win->setProperty("activeTab", 0);
     backend.setSelectedIndex(0);
@@ -1479,6 +1933,8 @@ int run(const QString &name, QQuickWindow *win, Backend &backend, const QString 
         return checked(name, scenario_stop_dialog(win, backend, err), err);
     if (name == QStringLiteral("help_overlay_content"))
         return checked(name, scenario_help_overlay_content(win, backend, err), err);
+    if (name == QStringLiteral("readme_editor"))
+        return checked(name, scenario_readme_editor(win, backend, err), err);
     if (name == QStringLiteral("focus_trap"))
         return checked(name, scenario_focus_trap(win, backend, err), err);
     if (name == QStringLiteral("backups_focus_trap"))
@@ -1487,6 +1943,8 @@ int run(const QString &name, QQuickWindow *win, Backend &backend, const QString 
         return checked(name, scenario_focus_return(win, backend, err), err);
     if (name == QStringLiteral("environment_selection"))
         return checked(name, scenario_environment_selection(win, backend, err), err);
+    if (name == QStringLiteral("environment_grouping"))
+        return checked(name, scenario_environment_grouping(win, backend, err), err);
     if (name.endsWith(QStringLiteral("_keyboard")))
         return checked(name, qmlkeyboard::run(name, win, backend, err), err);
     err = QStringLiteral("Unknown QML scenario '%1'").arg(name);

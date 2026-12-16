@@ -40,6 +40,11 @@ use aibox_core::workspace::paste::{
     paste_dir_path, pasted_image_container_path, prepare_pasted_image_path,
     prune_stale_pasted_images,
 };
+use aibox_core::workspace::readme::{
+    paste_workspace_readme_image, read_workspace_readme, save_workspace_readme,
+    MAX_WORKSPACE_README_BYTES, MAX_WORKSPACE_README_IMAGE_BYTES, WORKSPACE_README_DIR,
+    WORKSPACE_README_FILE,
+};
 
 fn text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
@@ -900,6 +905,91 @@ fn diff_capping_and_exit_shaping_are_exact() {
     late_nul.push(0);
     assert!(!is_likely_binary_data(&late_nul));
     assert!(is_likely_binary_data(b"PK\x03\x04\x00"));
+}
+
+#[test]
+fn workspace_readme_stays_inside_its_bundle_and_refuses_symlinks() {
+    let dir = TempDir::new("readme");
+    let ws = dir.path().join("workspaces/box1");
+    fs::create_dir_all(&ws).unwrap();
+    let ws_path = text(&ws);
+
+    assert_eq!(read_workspace_readme(&ws_path, false).unwrap(), "");
+    assert!(ws.join(WORKSPACE_README_DIR).is_dir());
+    save_workspace_readme(&ws_path, false, "# Project\n\nNotes.\n").unwrap();
+    assert_eq!(
+        read_workspace_readme(&ws_path, false).unwrap(),
+        "# Project\n\nNotes.\n"
+    );
+    let readme = ws.join(WORKSPACE_README_DIR).join(WORKSPACE_README_FILE);
+    assert_eq!(
+        fs::read_to_string(&readme).unwrap(),
+        "# Project\n\nNotes.\n"
+    );
+
+    // Home-layout environments keep the bundle beside `home/` and `root/`.
+    let environment = dir.path().join("workspaces/box2");
+    let home = environment.join("home");
+    fs::create_dir_all(&home).unwrap();
+    save_workspace_readme(&text(&home), true, "# Beside home\n").unwrap();
+    assert_eq!(
+        fs::read_to_string(environment.join("README/README.md")).unwrap(),
+        "# Beside home\n"
+    );
+    assert!(!home.join(WORKSPACE_README_DIR).exists());
+
+    let oversized = "a".repeat(MAX_WORKSPACE_README_BYTES as usize + 1);
+    assert!(save_workspace_readme(&ws_path, false, &oversized).is_err());
+    fs::write(&readme, &oversized).unwrap();
+    let err = read_workspace_readme(&ws_path, false).unwrap_err();
+    assert!(err.contains("larger than"), "unexpected error: {err}");
+
+    // A guest process can point README.md at a host file; the preview must not
+    // follow it and Save must not replace the link with attacker content.
+    let outside = dir.path().join("outside/sentinel.txt");
+    fs::create_dir_all(outside.parent().unwrap()).unwrap();
+    fs::write(&outside, "untouched\n").unwrap();
+    fs::remove_file(&readme).unwrap();
+    symlink(&outside, &readme).unwrap();
+
+    let err = read_workspace_readme(&ws_path, false).unwrap_err();
+    assert!(err.contains("symlinked"), "unexpected error: {err}");
+    let err = save_workspace_readme(&ws_path, false, "overwritten\n").unwrap_err();
+    assert!(err.contains("symlinked"), "unexpected error: {err}");
+    assert_eq!(fs::read_to_string(&outside).unwrap(), "untouched\n");
+}
+
+#[test]
+fn workspace_readme_images_are_bounded_and_never_follow_symlinked_folders() {
+    let dir = TempDir::new("readme-images");
+    let ws = dir.path().join("workspaces/box1");
+    fs::create_dir_all(&ws).unwrap();
+    let ws_path = text(&ws);
+
+    let relative = paste_workspace_readme_image(&ws_path, false, b"\x89PNG\r\n").unwrap();
+    assert!(
+        relative.starts_with("images/"),
+        "unexpected path: {relative}"
+    );
+    let host_path = ws.join(WORKSPACE_README_DIR).join(&relative);
+    assert_eq!(fs::read(&host_path).unwrap(), b"\x89PNG\r\n");
+    assert!(paste_workspace_readme_image(&ws_path, false, &[]).is_err());
+    assert!(paste_workspace_readme_image(
+        &ws_path,
+        false,
+        &vec![b'a'; MAX_WORKSPACE_README_IMAGE_BYTES as usize + 1]
+    )
+    .is_err());
+
+    // Replacing `README/images` with a host link must not redirect the write.
+    let outside = dir.path().join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    let images = ws.join(WORKSPACE_README_DIR).join("images");
+    fs::remove_dir_all(&images).unwrap();
+    symlink(&outside, &images).unwrap();
+    let err = paste_workspace_readme_image(&ws_path, false, b"png").unwrap_err();
+    assert!(err.contains("symlinked"), "unexpected error: {err}");
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
 }
 
 #[test]

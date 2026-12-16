@@ -32,6 +32,10 @@ ApplicationWindow {
 
     property var dialogHostRef: null
 
+    // Emitted after a confirmed group delete so the list drops the matching
+    // per-group expansion state.
+    signal groupDeleted(string groupName)
+
     property int activeTab: 0
     property bool helpVisible: false
     property bool themeDebugVisible: false
@@ -77,6 +81,11 @@ ApplicationWindow {
     // Form state for Clone dialog and Network allowlist editor
     property string cloneSourceName: ""
     property string cloneNewName: ""
+    property bool groupDialogVisible: false
+    property string groupNameDraft: ""
+    property string groupFormError: ""
+    property bool groupDeleteVisible: false
+    property string groupDeleteName: ""
     property string networkDraftEnvName: ""
     property string networkAllowlistDraft: ""
     property bool isEditingNetworkAllowlist: false
@@ -152,6 +161,11 @@ ApplicationWindow {
     property bool diffEditExcludes: false
     property string diffExcludesDraft: ""
     property string diffActionError: ""
+    property bool readmeVisible: false
+    property string readmeEnvName: ""
+    property int readmeTab: 0
+    property bool readmeDraftDirty: false
+    property bool readmeDiscardArmed: false
     property bool secretsVisible: false
     property string secretsScope: "global"
     property string secretsEnvName: ""
@@ -159,7 +173,7 @@ ApplicationWindow {
     property string secretValueDraft: ""
     property string secretFormError: ""
 
-    readonly property bool anyModalOpen: helpVisible || toolsVisible || envActionsVisible || createVisible || cloneVisible || wipeVisible || stopConfirmVisible || restoreDialogVisible || changeReviewVisible || secretsVisible || staleReportVisible || settingsVisible || historyVisible || egressVisible || portsVisible || mountsVisible || editQuotasVisible || backupsVisible || backend.firstRun
+    readonly property bool anyModalOpen: helpVisible || toolsVisible || envActionsVisible || createVisible || cloneVisible || wipeVisible || stopConfirmVisible || restoreDialogVisible || changeReviewVisible || readmeVisible || secretsVisible || staleReportVisible || settingsVisible || historyVisible || egressVisible || portsVisible || mountsVisible || editQuotasVisible || backupsVisible || groupDialogVisible || groupDeleteVisible || backend.firstRun
 
     Timer {
         id: configNoticeTimer
@@ -325,6 +339,13 @@ ApplicationWindow {
         win.restoreDialogVisible = true
     }
 
+    // The backend strips whitespace when it builds the environment name, so the
+    // form mirrors that rule while typing to keep the field and path preview in
+    // sync with what will actually be created.
+    function normalizeEnvironmentName(candidate) {
+        return (candidate || "").replace(/^\s+/, "").replace(/\s+/g, "-")
+    }
+
     // Duplicate names are rejected by the backend too, but the form should not
     // offer a submit that is guaranteed to fail.
     function isEnvironmentNameTaken(candidate) {
@@ -464,10 +485,70 @@ ApplicationWindow {
         win.cloneVisible = true
     }
 
+    function openGroupDialog() {
+        win.groupNameDraft = ""
+        win.groupFormError = ""
+        win.groupDialogVisible = true
+    }
+
+    function submitGroup() {
+        const error = backend.createEnvironmentGroup(win.groupNameDraft)
+        if (error.length > 0) {
+            win.groupFormError = error
+            return
+        }
+        win.groupDialogVisible = false
+        win.groupNameDraft = ""
+    }
+
+    function requestGroupDelete(groupName) {
+        const name = groupName || ""
+        if (name.length === 0)
+            return
+        win.groupDeleteName = name
+        win.groupDeleteVisible = true
+    }
+
+    function confirmGroupDelete() {
+        const name = win.groupDeleteName
+        win.groupDeleteVisible = false
+        win.groupDeleteName = ""
+        if (name.length === 0)
+            return
+        const error = backend.deleteEnvironmentGroup(name)
+        if (error.length > 0)
+            win.showConfigNotice(error, true)
+        else
+            win.groupDeleted(name)
+    }
+
     function openEnvironmentActions() {
         if ((backend.selectedEnvironment.name || "").length === 0)
             return
         win.envActionsVisible = true
+    }
+
+    function openReadmeDialog() {
+        const name = backend.selectedEnvironment.name || ""
+        if (name.length === 0)
+            return
+        win.readmeEnvName = name
+        win.readmeTab = 0
+        win.readmeDraftDirty = false
+        win.readmeDiscardArmed = false
+        win.readmeVisible = true
+    }
+
+    // Closing with unsaved edits takes a second attempt instead of silently
+    // discarding the draft when the backdrop, Close, or Escape is used.
+    function requestCloseReadme() {
+        if (win.readmeDraftDirty && !win.readmeDiscardArmed) {
+            win.readmeDiscardArmed = true
+            return
+        }
+        win.readmeVisible = false
+        win.readmeDraftDirty = false
+        win.readmeDiscardArmed = false
     }
 
     function syncSelectedNetworkDraft() {
@@ -568,6 +649,17 @@ ApplicationWindow {
             win.showConfigNotice(error, true)
         else
             win.showConfigNotice(qsTr("OS entry removed from the catalog."), false)
+    }
+
+    function toggleOsHidden(entry) {
+        const hidden = !entry.hidden
+        const error = backend.setOsHidden(entry.id || "", hidden)
+        if (error.length > 0)
+            win.showConfigNotice(error, true)
+        else if (hidden)
+            win.showConfigNotice(qsTr("OS entry hidden from the creation dialog."), false)
+        else
+            win.showConfigNotice(qsTr("OS entry shown in the creation dialog."), false)
     }
 
     function syncCreateChoiceDrafts() {

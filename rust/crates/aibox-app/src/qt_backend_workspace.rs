@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cxx_qt::{CxxQtType, Threading};
-use cxx_qt_lib::{QList, QString, QVariant};
+use cxx_qt_lib::{QList, QString, QUrl, QVariant};
 
 use aibox_core::history::{record_operation_history, RecordOperationParams};
 use aibox_core::incus::list::environment_by_name;
@@ -35,16 +35,35 @@ use aibox_core::workspace::mounts::{
 use aibox_core::workspace::paste::{
     pasted_image_container_path, prepare_pasted_image_path, prune_stale_pasted_images,
 };
+use aibox_core::workspace::readme::{
+    list_workspace_readme_images, paste_workspace_readme_image, read_workspace_readme,
+    save_workspace_readme, workspace_readme_path,
+};
 use aibox_core::workspace::root_mount::{
     prepare_disable_root_access, prepare_enable_root_access, root_mount_target,
 };
 
-use crate::qt_backend::{find_executable, launch_command_in_terminal, qobject, spawn_detached};
+use crate::qt_backend::{
+    find_executable, launch_command_in_terminal, qobject, spawn_detached, QMapQStringQVariant,
+};
 use crate::qt_convert::{
     json_array_to_qvariant_list, serialize_to_qvariant_list, serialize_to_qvariant_map,
 };
 
 type QListQVariant = QList<QVariant>;
+
+/// Directory URL with a trailing slash so relative Markdown images resolve
+/// inside the bundle instead of its parent.
+fn readme_base_url(dir: &str) -> String {
+    if dir.is_empty() {
+        return String::new();
+    }
+    let mut url = format!("{}", QUrl::from_local_file(&QString::from(dir)));
+    if !url.ends_with('/') {
+        url.push('/');
+    }
+    url
+}
 
 impl qobject::Backend {
     pub fn open_workspace_folder(self: Pin<&mut Self>, name: &QString) {
@@ -55,6 +74,158 @@ impl qobject::Backend {
         let path = self.workspace_path_for(&name_s);
         let _ = std::fs::create_dir_all(&path);
         let _ = spawn_detached("xdg-open", &[&path], None);
+    }
+
+    /// Loads `<env>/README/README.md` for the editor dialog.
+    ///
+    /// The result carries the Markdown file path, the bundle folder used as the
+    /// preview base URL, and a user-facing error so the dialog can show a
+    /// missing file as an empty draft without treating it as a failure.
+    /// Unknown names never resolve to a path.
+    pub fn read_workspace_readme(&self, name: &QString) -> QMapQStringQVariant {
+        let name_s = name.to_string();
+        let Some(target) = self.lifecycle_target(&name_s) else {
+            return serialize_to_qvariant_map(&serde_json::json!({
+                "content": "",
+                "path": "",
+                "dir": "",
+                "baseUrl": "",
+                "images": [],
+                "error": format!("The environment '{name_s}' is not available."),
+            }));
+        };
+        let workspace_path = target.workspace_path().to_string();
+        let is_home_layout = target.is_home_layout();
+        let path = workspace_readme_path(&workspace_path, is_home_layout)
+            .map(|readme| readme.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let dir = path
+            .rsplit_once('/')
+            .map(|(parent, _)| parent.to_string())
+            .unwrap_or_default();
+        let base_url = readme_base_url(&dir);
+        if self.demo_mode {
+            return serialize_to_qvariant_map(&serde_json::json!({
+                "content": format!(
+                    "# {name_s}\n\nThis is the demo README bundle.\n\n- Preview it on this tab.\n- Switch to **Code** to edit.\n- **Paste Image** stores pictures under `README/images/`.\n- **Save** writes it to the host.\n\nUse `cargo fmt` before committing.\n\n| Check | Command |\n| --- | --- |\n| Format | `cargo fmt --all --check` |\n| Lint | `cargo clippy` |\n\n- [x] Preview\n- [ ] Save\n\n```bash\ncargo fmt --all --check\ncargo clippy -p aibox-core --all-targets -- -D warnings\n```\n"
+                ),
+                "path": path,
+                "dir": "",
+                "baseUrl": "",
+                "images": [],
+                "error": "",
+            }));
+        }
+
+        let images = list_workspace_readme_images(&workspace_path, is_home_layout);
+        match read_workspace_readme(&workspace_path, is_home_layout) {
+            Ok(content) => serialize_to_qvariant_map(&serde_json::json!({
+                "content": content,
+                "path": path,
+                "dir": dir,
+                "baseUrl": base_url,
+                "images": images,
+                "error": "",
+            })),
+            Err(err) => serialize_to_qvariant_map(&serde_json::json!({
+                "content": "",
+                "path": path,
+                "dir": dir,
+                "baseUrl": base_url,
+                "images": images,
+                "error": err,
+            })),
+        }
+    }
+
+    /// Saves `<env>/README/README.md`, returning a user-facing error.
+    pub fn save_workspace_readme(
+        mut self: Pin<&mut Self>,
+        name: &QString,
+        content: &QString,
+    ) -> QString {
+        let name_s = name.to_string();
+        let Some(target) = self.lifecycle_target(&name_s) else {
+            return QString::from(format!("The environment '{name_s}' is not available.").as_str());
+        };
+        if self.demo_mode {
+            self.as_mut()
+                .set_status_message("[Demo] README.md saved to the README folder.");
+            return QString::default();
+        }
+
+        let workspace_path = target.workspace_path().to_string();
+        match save_workspace_readme(
+            &workspace_path,
+            target.is_home_layout(),
+            &content.to_string(),
+        ) {
+            Ok(()) => {
+                self.as_mut()
+                    .set_status_message("README.md saved to the README folder.");
+                QString::default()
+            }
+            Err(err) => QString::from(err.as_str()),
+        }
+    }
+
+    /// Splits Markdown into HTML prose segments and code blocks for the preview.
+    pub fn render_workspace_readme_markdown(&self, markdown: &QString) -> QListQVariant {
+        serialize_to_qvariant_list(&aibox_core::workspace::markdown::render_markdown_segments(
+            &markdown.to_string(),
+        ))
+    }
+
+    /// Stores the clipboard image under `<env>/README/images/` and returns the
+    /// Markdown snippet plus the relative path. `status` is `no-image` when the
+    /// clipboard holds text only, so the editor can fall back to a text paste.
+    pub fn paste_workspace_readme_image(&self, name: &QString) -> QMapQStringQVariant {
+        let name_s = name.to_string();
+        let Some(target) = self.lifecycle_target(&name_s) else {
+            return serialize_to_qvariant_map(&serde_json::json!({
+                "status": "error",
+                "markdown": "",
+                "relativePath": "",
+                "error": format!("The environment '{name_s}' is not available."),
+            }));
+        };
+        if self.demo_mode {
+            let relative = "images/paste-demo.png";
+            return serialize_to_qvariant_map(&serde_json::json!({
+                "status": "ok",
+                "markdown": format!("![Pasted image]({relative})"),
+                "relativePath": relative,
+                "error": "",
+            }));
+        }
+
+        let png_bytes = qobject::aibox_clipboard_image_png();
+        if png_bytes.is_empty() {
+            return serialize_to_qvariant_map(&serde_json::json!({
+                "status": "no-image",
+                "markdown": "",
+                "relativePath": "",
+                "error": "",
+            }));
+        }
+        match paste_workspace_readme_image(
+            target.workspace_path(),
+            target.is_home_layout(),
+            &png_bytes,
+        ) {
+            Ok(relative) => serialize_to_qvariant_map(&serde_json::json!({
+                "status": "ok",
+                "markdown": format!("![Pasted image]({relative})"),
+                "relativePath": relative,
+                "error": "",
+            })),
+            Err(err) => serialize_to_qvariant_map(&serde_json::json!({
+                "status": "error",
+                "markdown": "",
+                "relativePath": "",
+                "error": err,
+            })),
+        }
     }
 
     pub fn enable_file_access(mut self: Pin<&mut Self>, name: &QString) -> QString {

@@ -6,7 +6,7 @@ pub mod safety;
 
 pub use catalog::{
     remove_os_entry, reset_create_options, reset_os_catalog, save_create_options, save_os_entry,
-    save_preset,
+    save_preset, set_os_hidden,
 };
 pub use locations::{complete_first_run, save_settings, FirstRunPaths, FirstRunRequest};
 pub use safety::{

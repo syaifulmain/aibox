@@ -592,6 +592,7 @@ int aibox_test_qml_smoke_with_theme(const char *theme_dir, char *err_buf, int er
                     "backupsVisible",
                     "restoreDialogVisible",
                     "changeReviewVisible",
+                    "readmeVisible",
                     "secretsVisible",
                 };
                 for (const char *prop : dialogs) {
@@ -627,6 +628,7 @@ int aibox_test_qml_smoke_with_theme(const char *theme_dir, char *err_buf, int er
                     "backupsVisible",
                     "restoreDialogVisible",
                     "changeReviewVisible",
+                    "readmeVisible",
                     "secretsVisible",
                 };
                 for (const char *prop : modals) {

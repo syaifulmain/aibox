@@ -155,12 +155,16 @@ if [ ! -e "$WORKSPACE" ]; then
 else
     WS_EXISTED=1
 fi
+# The `home` layout keeps the clone at `<env>/home`, so its parent does not
+# exist on a fresh clone. Create it first: otherwise the btrfs probe below
+# fails and the clone silently starts with an empty home instead of the
+# template's shell setup.
+mkdir -p "$(dirname "$WORKSPACE")"
 if [ -n "$SRC_WORKSPACE" ] && [ -e "$SRC_WORKSPACE" ] && [ ! -e "$WORKSPACE" ] \
     && command -v btrfs >/dev/null 2>&1 \
     && [[ "$(stat -f -c %T "$SRC_WORKSPACE" 2>/dev/null || true)" == "btrfs" ]] \
     && [[ "$(stat -c %i "$SRC_WORKSPACE" 2>/dev/null || true)" == "256" ]] \
     && [[ "$(stat -f -c %T "$(dirname "$WORKSPACE")" 2>/dev/null || true)" == "btrfs" ]]; then
-    mkdir -p "$(dirname "$WORKSPACE")"
     btrfs subvolume snapshot "$SRC_WORKSPACE" "$WORKSPACE" >/dev/null
 else
     {{WORKSPACE_CREATE}}

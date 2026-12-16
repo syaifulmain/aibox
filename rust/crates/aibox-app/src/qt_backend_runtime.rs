@@ -122,6 +122,12 @@ impl qobject::Backend {
         self.templates_cache.clone()
     }
 
+    /// Display-only grouping for the environment list. Read straight from the
+    /// config so the list organization cannot drift from what is on disk.
+    pub fn environment_groups(&self) -> QListQVariant {
+        serialize_to_qvariant_list(&self.engine.config.environment_groups)
+    }
+
     pub fn recent_failed_history_count(&self) -> i32 {
         self.engine.recent_failed_history_count()
     }

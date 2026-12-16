@@ -54,7 +54,7 @@ ColumnLayout {
             Layout.fillWidth: true
             placeholder: qsTr("e.g. pos-desktop, flutter-mobile, web-api")
             text: root.app.newEnvName
-            onTextChanged: root.app.newEnvName = text
+            onTextChanged: root.app.newEnvName = root.app.normalizeEnvironmentName(text)
         }
     }
 

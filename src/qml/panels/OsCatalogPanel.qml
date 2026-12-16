@@ -31,6 +31,16 @@ ColumnLayout {
                 font.pixelSize: Style.fontBody
             }
         }
+
+        Item { Layout.fillWidth: true }
+
+        ActionButton {
+            label: qsTr("Configure")
+            accessibleName: qsTr("Configure OS Catalog")
+            disabled: backend.busy
+            Layout.alignment: Qt.AlignTop
+            onClicked: app.openSettings(Style.settingsSectionOsCatalog)
+        }
     }
 
     ListView {
@@ -115,6 +125,12 @@ ColumnLayout {
                         font.family: Style.fontSans
                         font.pixelSize: Style.fontBody
                     }
+                }
+
+                TagBadge {
+                    visible: !!modelData.hidden
+                    text: qsTr("Hidden")
+                    tone: "neutral"
                 }
 
                 TagBadge {

@@ -92,6 +92,7 @@ fn dispatch(fn_name: &str, _case: &str, args: &Value) -> Value {
                     name: e["name"].as_str().unwrap_or("").to_string(),
                     badge: e["badge"].as_str().unwrap_or("").to_string(),
                     description: e["description"].as_str().unwrap_or("").to_string(),
+                    hidden: e["hidden"].as_bool().unwrap_or(false),
                 })
                 .collect();
             let images_json = args["imagesJson"].as_str().expect("imagesJson");

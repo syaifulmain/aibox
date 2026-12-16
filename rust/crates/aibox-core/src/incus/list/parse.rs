@@ -1394,24 +1394,11 @@ mod tests {
 
     #[test]
     fn huge_snapshot_sizes_and_network_counters_saturate() {
-        let json = r#"[
-            {
-                "name": "huge-box",
-                "status": "Running",
-                "type": "container",
-                "config": {},
-                "state": {
-                    "network": {
-                        "eth0": {"counters": {"bytes_received": 9223372036854775807, "bytes_sent": 9223372036854775807}},
-                        "eth1": {"counters": {"bytes_received": 9223372036854775807, "bytes_sent": 9223372036854775807}}
-                    }
-                },
-                "snapshots": [
-                    {"name": "a", "size": 9223372036854775807},
-                    {"name": "b", "size": 9223372036854775807}
-                ]
-            }
-        ]"#;
+        let json = r#"[{"name":"huge-box","status":"Running","type":"container","config":{},
+            "state":{"network":{
+                "eth0":{"counters":{"bytes_received":9223372036854775807,"bytes_sent":9223372036854775807}},
+                "eth1":{"counters":{"bytes_received":9223372036854775807,"bytes_sent":9223372036854775807}}}},
+            "snapshots":[{"name":"a","size":9223372036854775807},{"name":"b","size":9223372036854775807}]}]"#;
         let envs = parse_envs(json);
         assert_eq!(envs.len(), 1);
         assert_eq!(envs[0].snapshot_total_bytes, i64::MAX);

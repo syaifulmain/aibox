@@ -77,8 +77,19 @@ Item {
     }
 
     DialogLoader {
+        id: cloneLoader
         dialogOpen: host.app ? host.app.cloneVisible : false
         dialogSource: "dialogs/CloneDialog.qml"
+    }
+
+    DialogLoader {
+        dialogOpen: host.app ? host.app.groupDialogVisible : false
+        dialogSource: "dialogs/GroupDialog.qml"
+    }
+
+    DialogLoader {
+        dialogOpen: host.app ? host.app.groupDeleteVisible : false
+        dialogSource: "dialogs/GroupDeleteDialog.qml"
     }
 
     DialogLoader {
@@ -156,6 +167,11 @@ Item {
     DialogLoader {
         dialogOpen: host.app ? host.app.backupsVisible : false
         dialogSource: "dialogs/BackupsDialog.qml"
+    }
+
+    DialogLoader {
+        dialogOpen: host.app ? host.app.readmeVisible : false
+        dialogSource: "dialogs/WorkspaceReadmeDialog.qml"
     }
 
     DialogLoader {

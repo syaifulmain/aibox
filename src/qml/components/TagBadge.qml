@@ -36,9 +36,12 @@ Rectangle {
                             : root.tone === "danger" ? theme.dangerText
                             : theme.textMuted
 
-    height: badgeHeight
-    width: dotVisible ? dotRow.implicitWidth + horizontalPadding
-                      : plainLabel.implicitWidth + horizontalPadding
+    // Implicit sizes, not width/height: badges sit in layouts, and an explicit
+    // width is invisible to the layout, so a badge whose text arrives after the
+    // first pass grew into its neighbour instead of moving it.
+    implicitHeight: badgeHeight
+    implicitWidth: (dotVisible ? dotRow.implicitWidth : plainLabel.implicitWidth)
+                   + horizontalPadding
     radius: Math.min(badgeRadius, theme.radius)
     color: root.fillColor
     border.width: Style.hairline
