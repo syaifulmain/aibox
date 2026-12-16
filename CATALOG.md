@@ -91,9 +91,10 @@ Built with Rust (edition 2021) + `cxx-qt` + Qt Quick 6, compiled via Cargo (`mak
 
 ## 3. Changelog
 
-### Release 0.3.2 — X11 Proxy Access, Mutation Baseline Fix and Version Bump (`rust/crates/aibox-core/src/incus/list/parse.rs`, `rust/Cargo.toml`, `rust/Cargo.lock`, `rust/fuzz/Cargo.lock`, `pkgbuild/PKGBUILD`)
+### Release 0.3.2 — X11 Proxy Access, Mutation Baseline Fix and Version Bump (`rust/crates/aibox-core/src/incus/list/parse.rs`, `rust/crates/aibox-core/src/provision/clone.rs`, `rust/Cargo.toml`, `rust/Cargo.lock`, `rust/fuzz/Cargo.lock`, `pkgbuild/PKGBUILD`)
 
 - **Mutation CI failure**: the scheduled Mutation testing jobs exited with code 4 because the unmutated baseline failed the `file_size_lint` integration test: `incus/list/parse.rs` reached 1502 lines after the overflow regression test was added. The test fixture is compacted so the file stays under the 1500-line ceiling; the saturation assertions are unchanged.
+- **CI privacy lint**: replaced the demo home path in a `provision/clone.rs` test fixture with the allowed `/home/user` placeholder so `privacy_lint` passes.
 - **Version**: workspace, both lockfiles, and `PKGBUILD` bumped to `0.3.2`. The release tag `v0.3.2` must match `rust/Cargo.toml`.
 - **Verification**: `./bin/check -p aibox-core --test file_size_lint` and `./bin/check -p aibox-core --lib incus::list::parse`. The full suite was not run.
 
